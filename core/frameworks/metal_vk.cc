@@ -50,11 +50,52 @@ struct BirMtlCmdBufObj {
     bool committed = false;
     bool executed_on_vulkan = false;
 };
+struct BirMtlFunctionObj {
+    ObjcObject hdr;
+    std::string name;
+    uint64_t function_type = 0; // 1=vertex, 2=fragment, 3=kernel
+    std::string source;
+};
+struct BirMtlLibraryObj {
+    ObjcObject hdr;
+    std::string source;
+    bool is_default = false;
+    std::vector<std::pair<std::string, uint64_t>> functions;
+};
+struct BirMtlColorAttachDescObj {
+    ObjcObject hdr;
+    uint64_t pixel_format = 70; // MTLPixelFormatRGBA8Unorm
+    bool blending_enabled = false;
+};
+struct BirMtlColorAttachArrayObj {
+    ObjcObject hdr;
+    BirMtlColorAttachDescObj* slots[8]{};
+};
+struct BirMtlPipelineDescObj {
+    ObjcObject hdr;
+    BirMtlFunctionObj* vertex_fn = nullptr;
+    BirMtlFunctionObj* fragment_fn = nullptr;
+    BirMtlColorAttachArrayObj* color_attachments = nullptr;
+    std::string label;
+};
+struct BirMtlPipelineStateObj {
+    ObjcObject hdr;
+    BirMtlFunctionObj* vertex_fn = nullptr;
+    BirMtlFunctionObj* fragment_fn = nullptr;
+    uint64_t color_pixel_format = 70;
+    bool blending_enabled = false;
+    std::string label;
+};
 struct BirMtlEncoderObj {
     ObjcObject hdr;
     BirMtlCmdBufObj* parent = nullptr;
+    BirMtlPipelineStateObj* pipeline_state = nullptr;
     void* vertex_bufs[8]{};
     uint64_t vertex_offsets[8]{};
+    std::vector<uint8_t> vertex_inline_bytes[8];
+    void* fragment_bufs[8]{};
+    uint64_t fragment_offsets[8]{};
+    std::vector<uint8_t> fragment_inline_bytes[8];
     BirMtlTextureObj* color_target = nullptr;
     bool ended = false;
 };
@@ -67,6 +108,12 @@ ObjcClass* g_mtl_buf_cls = nullptr;
 ObjcClass* g_mtl_tex_desc_cls = nullptr;
 ObjcClass* g_mtl_tex_cls = nullptr;
 ObjcClass* g_mtl_rpd_cls = nullptr;
+ObjcClass* g_mtl_lib_cls = nullptr;
+ObjcClass* g_mtl_fn_cls = nullptr;
+ObjcClass* g_mtl_color_att_cls = nullptr;
+ObjcClass* g_mtl_color_att_arr_cls = nullptr;
+ObjcClass* g_mtl_pipe_desc_cls = nullptr;
+ObjcClass* g_mtl_pipe_state_cls = nullptr;
 ObjcClass* g_mtl_cmdbuf_cls = nullptr;
 ObjcClass* g_mtl_enc_cls = nullptr;
 
@@ -990,17 +1037,292 @@ bool try_vulkan_clear_renderpass(uint32_t w, uint32_t h, float r, float g, float
 
 namespace {
 
-void* imp_MTLDevice_name(void*, const char*) {
+void* make_mtl_nsstring(const std::string& text) {
     auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
     auto* cls = getCls ? static_cast<ObjcClass*>(getCls("NSString")) : nullptr;
     auto* s = static_cast<BirStringObj*>(objc_alloc_object(cls));
-    if (s) s->text = g_gpu_name;
+    if (s) s->text = text;
     return s;
+}
+
+bool is_msl_ident_start(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+bool is_msl_ident_char(char c) {
+    return is_msl_ident_start(c) || (c >= '0' && c <= '9');
+}
+
+void parse_msl_functions(const std::string& src, std::vector<std::pair<std::string, uint64_t>>& out) {
+    out.clear();
+    const size_t n = src.size();
+    size_t i = 0;
+    auto skip_ws_and_comments = [&](size_t& pos) {
+        while (pos < n) {
+            char c = src[pos];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos;
+            } else if (c == '/' && pos + 1 < n && src[pos + 1] == '/') {
+                pos += 2;
+                while (pos < n && src[pos] != '\n') ++pos;
+            } else if (c == '/' && pos + 1 < n && src[pos + 1] == '*') {
+                pos += 2;
+                while (pos + 1 < n && !(src[pos] == '*' && src[pos + 1] == '/')) ++pos;
+                if (pos + 1 < n) pos += 2;
+            } else {
+                break;
+            }
+        }
+    };
+
+    while (i < n) {
+        skip_ws_and_comments(i);
+        if (i >= n) break;
+        if (src[i] == '"' || src[i] == '\'') {
+            char q = src[i++];
+            while (i < n && src[i] != q) {
+                if (src[i] == '\\' && i + 1 < n) ++i;
+                ++i;
+            }
+            if (i < n) ++i;
+            continue;
+        }
+        if (!is_msl_ident_start(src[i])) {
+            ++i;
+            continue;
+        }
+        const size_t tok_start = i;
+        while (i < n && is_msl_ident_char(src[i])) ++i;
+        const std::string tok = src.substr(tok_start, i - tok_start);
+        uint64_t stage = 0u;
+        if (tok == "vertex") stage = 1u;
+        else if (tok == "fragment") stage = 2u;
+        else if (tok == "kernel") stage = 3u;
+        if (stage == 0u) continue;
+
+        // Scan forward until '(' to grab the function identifier right before '('
+        std::string last_ident;
+        size_t j = i;
+        int angle_depth = 0;
+        while (j < n) {
+            skip_ws_and_comments(j);
+            if (j >= n) break;
+            char c = src[j];
+            if (c == ';') break;
+            if (c == '{') break;
+            if (c == '<') { ++angle_depth; ++j; continue; }
+            if (c == '>') { if (angle_depth > 0) --angle_depth; ++j; continue; }
+            if (c == '(' && angle_depth == 0) {
+                if (!last_ident.empty()) {
+                    bool dup = false;
+                    for (const auto& kv : out) {
+                        if (kv.first == last_ident) { dup = true; break; }
+                    }
+                    if (!dup) out.emplace_back(last_ident, stage);
+                }
+                break;
+            }
+            if (is_msl_ident_start(c)) {
+                const size_t id_s = j;
+                while (j < n && is_msl_ident_char(src[j])) ++j;
+                if (angle_depth == 0) {
+                    last_ident = src.substr(id_s, j - id_s);
+                }
+            } else {
+                ++j;
+            }
+        }
+    }
+}
+
+void* imp_MTLDevice_name(void*, const char*) {
+    return make_mtl_nsstring(g_gpu_name);
 }
 
 int imp_MTLDevice_supportsVulkanHardware(void*, const char*) {
     probe_host_vulkan();
     return g_vk_hw_supported ? 1 : 0;
+}
+
+void* imp_MTLDevice_newLibraryWithSource(void*, const char*, void* ns_source, void*, void** out_error) {
+    if (out_error) *out_error = nullptr;
+    auto* lib = new BirMtlLibraryObj();
+    lib->hdr.isa = g_mtl_lib_cls;
+    lib->source = nsstring_to_cstr(ns_source);
+    lib->is_default = false;
+    parse_msl_functions(lib->source, lib->functions);
+    return lib;
+}
+
+void* imp_MTLDevice_newDefaultLibrary(void*, const char*) {
+    auto* lib = new BirMtlLibraryObj();
+    lib->hdr.isa = g_mtl_lib_cls;
+    lib->is_default = true;
+    lib->source = "vertex float4 vertex_main() { return float4(0); }\n"
+                  "fragment float4 fragment_main() { return float4(1); }\n";
+    lib->functions.emplace_back("vertex_main", 1u);
+    lib->functions.emplace_back("fragment_main", 2u);
+    return lib;
+}
+
+void* imp_MTLDevice_newRenderPipelineState(void*, const char*, void* desc_ptr, void** out_error) {
+    if (out_error) *out_error = nullptr;
+    auto* pso = new BirMtlPipelineStateObj();
+    pso->hdr.isa = g_mtl_pipe_state_cls;
+    if (desc_ptr) {
+        auto* d = static_cast<BirMtlPipelineDescObj*>(desc_ptr);
+        pso->vertex_fn = d->vertex_fn;
+        pso->fragment_fn = d->fragment_fn;
+        pso->label = d->label;
+        if (d->color_attachments && d->color_attachments->slots[0]) {
+            pso->color_pixel_format = d->color_attachments->slots[0]->pixel_format;
+            pso->blending_enabled = d->color_attachments->slots[0]->blending_enabled;
+        }
+    }
+    return pso;
+}
+
+void* imp_MTLDevice_newRenderPipelineStateNoErr(void* self, const char* sel, void* desc_ptr) {
+    return imp_MTLDevice_newRenderPipelineState(self, sel, desc_ptr, nullptr);
+}
+
+void* imp_MTLLibrary_newFunctionWithName(void* self, const char*, void* ns_name) {
+    if (!self || !ns_name) return nullptr;
+    const char* cname = nsstring_to_cstr(ns_name);
+    if (!cname || !cname[0]) return nullptr;
+    auto* lib = static_cast<BirMtlLibraryObj*>(self);
+
+    uint64_t found_stage = 0u;
+    bool found = false;
+    for (const auto& kv : lib->functions) {
+        if (kv.first == cname) {
+            found_stage = kv.second;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        if (lib->is_default) {
+            found = true;
+        } else if (!lib->source.empty()) {
+            // Fallback: check whole-identifier match inside MSL source
+            const std::string needle(cname);
+            size_t pos = lib->source.find(needle);
+            while (pos != std::string::npos) {
+                const bool left_ok = (pos == 0) || !is_msl_ident_char(lib->source[pos - 1]);
+                const size_t end = pos + needle.size();
+                const bool right_ok = (end >= lib->source.size()) || !is_msl_ident_char(lib->source[end]);
+                if (left_ok && right_ok) {
+                    found = true;
+                    break;
+                }
+                pos = lib->source.find(needle, pos + 1);
+            }
+        }
+    }
+    if (!found) return nullptr;
+
+    auto* fn = new BirMtlFunctionObj();
+    fn->hdr.isa = g_mtl_fn_cls;
+    fn->name = cname;
+    fn->function_type = found_stage;
+    fn->source = lib->source;
+    return fn;
+}
+
+void* imp_MTLLibrary_source(void* self, const char*) {
+    return make_mtl_nsstring(self ? static_cast<BirMtlLibraryObj*>(self)->source : "");
+}
+
+void* imp_MTLFunction_name(void* self, const char*) {
+    return make_mtl_nsstring(self ? static_cast<BirMtlFunctionObj*>(self)->name : "");
+}
+
+uint64_t imp_MTLFunction_type(void* self, const char*) {
+    return self ? static_cast<BirMtlFunctionObj*>(self)->function_type : 0u;
+}
+
+void imp_MTLColorAttach_setPixelFormat(void* self, const char*, uint64_t fmt) {
+    if (self) static_cast<BirMtlColorAttachDescObj*>(self)->pixel_format = fmt;
+}
+uint64_t imp_MTLColorAttach_pixelFormat(void* self, const char*) {
+    return self ? static_cast<BirMtlColorAttachDescObj*>(self)->pixel_format : 0u;
+}
+void imp_MTLColorAttach_setBlendingEnabled(void* self, const char*, int enabled) {
+    if (self) static_cast<BirMtlColorAttachDescObj*>(self)->blending_enabled = (enabled != 0);
+}
+int imp_MTLColorAttach_isBlendingEnabled(void* self, const char*) {
+    return (self && static_cast<BirMtlColorAttachDescObj*>(self)->blending_enabled) ? 1 : 0;
+}
+
+void* imp_MTLColorAttachArr_atIndex(void* self, const char*, uint64_t idx) {
+    if (!self || idx >= 8u) return nullptr;
+    auto* arr = static_cast<BirMtlColorAttachArrayObj*>(self);
+    if (!arr->slots[idx]) {
+        auto* att = new BirMtlColorAttachDescObj();
+        att->hdr.isa = g_mtl_color_att_cls;
+        arr->slots[idx] = att;
+    }
+    return arr->slots[idx];
+}
+
+void* imp_MTLPipeDesc_alloc(void*, const char*) {
+    auto* d = new BirMtlPipelineDescObj();
+    d->hdr.isa = g_mtl_pipe_desc_cls;
+    auto* arr = new BirMtlColorAttachArrayObj();
+    arr->hdr.isa = g_mtl_color_att_arr_cls;
+    auto* att0 = new BirMtlColorAttachDescObj();
+    att0->hdr.isa = g_mtl_color_att_cls;
+    arr->slots[0] = att0;
+    d->color_attachments = arr;
+    return d;
+}
+void* imp_MTLPipeDesc_init(void* self, const char*) { return self; }
+void imp_MTLPipeDesc_setVertexFn(void* self, const char*, void* fn) {
+    if (self) static_cast<BirMtlPipelineDescObj*>(self)->vertex_fn = static_cast<BirMtlFunctionObj*>(fn);
+}
+void* imp_MTLPipeDesc_vertexFn(void* self, const char*) {
+    return self ? static_cast<BirMtlPipelineDescObj*>(self)->vertex_fn : nullptr;
+}
+void imp_MTLPipeDesc_setFragmentFn(void* self, const char*, void* fn) {
+    if (self) static_cast<BirMtlPipelineDescObj*>(self)->fragment_fn = static_cast<BirMtlFunctionObj*>(fn);
+}
+void* imp_MTLPipeDesc_fragmentFn(void* self, const char*) {
+    return self ? static_cast<BirMtlPipelineDescObj*>(self)->fragment_fn : nullptr;
+}
+void* imp_MTLPipeDesc_colorAttachments(void* self, const char*) {
+    return self ? static_cast<BirMtlPipelineDescObj*>(self)->color_attachments : nullptr;
+}
+void imp_MTLPipeDesc_setColorFmt(void* self, const char*, uint64_t fmt) {
+    if (!self) return;
+    auto* d = static_cast<BirMtlPipelineDescObj*>(self);
+    if (d->color_attachments && d->color_attachments->slots[0]) {
+        d->color_attachments->slots[0]->pixel_format = fmt;
+    }
+}
+uint64_t imp_MTLPipeDesc_colorFmt(void* self, const char*) {
+    if (!self) return 0u;
+    auto* d = static_cast<BirMtlPipelineDescObj*>(self);
+    if (d->color_attachments && d->color_attachments->slots[0]) {
+        return d->color_attachments->slots[0]->pixel_format;
+    }
+    return 0u;
+}
+void imp_MTLPipeDesc_setLabel(void* self, const char*, void* ns_lbl) {
+    if (self) static_cast<BirMtlPipelineDescObj*>(self)->label = nsstring_to_cstr(ns_lbl);
+}
+void* imp_MTLPipeDesc_label(void* self, const char*) {
+    return make_mtl_nsstring(self ? static_cast<BirMtlPipelineDescObj*>(self)->label : "");
+}
+
+void* imp_MTLPipeState_label(void* self, const char*) {
+    return make_mtl_nsstring(self ? static_cast<BirMtlPipelineStateObj*>(self)->label : "");
+}
+void* imp_MTLPipeState_vertexFn(void* self, const char*) {
+    return self ? static_cast<BirMtlPipelineStateObj*>(self)->vertex_fn : nullptr;
+}
+void* imp_MTLPipeState_fragmentFn(void* self, const char*) {
+    return self ? static_cast<BirMtlPipelineStateObj*>(self)->fragment_fn : nullptr;
 }
 
 void* imp_MTLDevice_newQueue(void*, const char*) { return objc_alloc_object(g_mtl_queue_cls); }
@@ -1171,7 +1493,8 @@ float tri_edge(float ax, float ay, float bx, float by, float px, float py) {
     return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
 }
 
-void rasterize_ndc_triangle(BirMtlTextureObj* tex, RasterVert v0, RasterVert v1, RasterVert v2) {
+void rasterize_ndc_triangle(BirMtlTextureObj* tex, RasterVert v0, RasterVert v1, RasterVert v2,
+                            bool alpha_blend = false) {
     if (!tex || tex->width == 0 || tex->height == 0 || tex->rgba.empty()) return;
     const int W = static_cast<int>(tex->width);
     const int H = static_cast<int>(tex->height);
@@ -1216,11 +1539,27 @@ void rasterize_ndc_triangle(BirMtlTextureObj* tex, RasterVert v0, RasterVert v1,
                 const float b0 = w0 * inv_area;
                 const float b1 = w1 * inv_area;
                 const float b2 = w2 * inv_area;
+                const float sr = b0 * v0.r + b1 * v1.r + b2 * v2.r;
+                const float sg = b0 * v0.g + b1 * v1.g + b2 * v2.g;
+                const float sb = b0 * v0.b + b1 * v1.b + b2 * v2.b;
+                const float sa = clamp_unit_f32(b0 * v0.a + b1 * v1.a + b2 * v2.a);
                 const size_t idx = (static_cast<size_t>(py) * static_cast<size_t>(W) + static_cast<size_t>(px)) * 4u;
-                px_buf[idx + 0u] = norm_to_u8(b0 * v0.r + b1 * v1.r + b2 * v2.r);
-                px_buf[idx + 1u] = norm_to_u8(b0 * v0.g + b1 * v1.g + b2 * v2.g);
-                px_buf[idx + 2u] = norm_to_u8(b0 * v0.b + b1 * v1.b + b2 * v2.b);
-                px_buf[idx + 3u] = norm_to_u8(b0 * v0.a + b1 * v1.a + b2 * v2.a);
+                if (alpha_blend && sa < 1.0f) {
+                    const float inv_a = 1.0f - sa;
+                    const float dr = static_cast<float>(px_buf[idx + 0u]) / 255.0f;
+                    const float dg = static_cast<float>(px_buf[idx + 1u]) / 255.0f;
+                    const float db = static_cast<float>(px_buf[idx + 2u]) / 255.0f;
+                    const float da = static_cast<float>(px_buf[idx + 3u]) / 255.0f;
+                    px_buf[idx + 0u] = norm_to_u8(sr * sa + dr * inv_a);
+                    px_buf[idx + 1u] = norm_to_u8(sg * sa + dg * inv_a);
+                    px_buf[idx + 2u] = norm_to_u8(sb * sa + db * inv_a);
+                    px_buf[idx + 3u] = norm_to_u8(sa + da * inv_a);
+                } else {
+                    px_buf[idx + 0u] = norm_to_u8(sr);
+                    px_buf[idx + 1u] = norm_to_u8(sg);
+                    px_buf[idx + 2u] = norm_to_u8(sb);
+                    px_buf[idx + 3u] = norm_to_u8(sa);
+                }
             }
         }
     }
@@ -1337,13 +1676,102 @@ int imp_MTLCmdBuf_executedOnVulkan(void* self, const char*) {
     return (self && static_cast<BirMtlCmdBufObj*>(self)->executed_on_vulkan) ? 1 : 0;
 }
 
+bool read_fragment_uniform_rgba(const BirMtlEncoderObj* enc, float out_rgba[4]) {
+    if (!enc) return false;
+    for (size_t i = 0; i < 8u; ++i) {
+        const uint8_t* ptr = nullptr;
+        size_t avail = 0u;
+        if (!enc->fragment_inline_bytes[i].empty()) {
+            ptr = enc->fragment_inline_bytes[i].data();
+            avail = enc->fragment_inline_bytes[i].size();
+        } else if (enc->fragment_bufs[i]) {
+            auto* fb = static_cast<BirMtlBufferObj*>(enc->fragment_bufs[i]);
+            const uint64_t off = enc->fragment_offsets[i];
+            if (off < fb->storage.size()) {
+                ptr = fb->storage.data() + static_cast<size_t>(off);
+                avail = fb->storage.size() - static_cast<size_t>(off);
+            }
+        }
+        if (ptr && avail >= 3u * sizeof(float)) {
+            float u[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            const size_t copy_n = (avail >= 4u * sizeof(float)) ? 4u * sizeof(float) : 3u * sizeof(float);
+            memcpy(u, ptr, copy_n);
+            if (std::isfinite(u[0]) && std::isfinite(u[1]) && std::isfinite(u[2]) && std::isfinite(u[3])) {
+                out_rgba[0] = clamp_unit_f32(u[0]);
+                out_rgba[1] = clamp_unit_f32(u[1]);
+                out_rgba[2] = clamp_unit_f32(u[2]);
+                out_rgba[3] = clamp_unit_f32(u[3]);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void apply_frag_uniform_to_vert(RasterVert& v, const float frag_rgba[4], bool has_vertex_color) {
+    if (has_vertex_color) {
+        v.r *= frag_rgba[0];
+        v.g *= frag_rgba[1];
+        v.b *= frag_rgba[2];
+        v.a *= frag_rgba[3];
+    } else {
+        v.r = frag_rgba[0];
+        v.g = frag_rgba[1];
+        v.b = frag_rgba[2];
+        v.a = frag_rgba[3];
+    }
+}
+
+void imp_MTLEnc_setPipelineState(void* self, const char*, void* pso) {
+    if (self) static_cast<BirMtlEncoderObj*>(self)->pipeline_state = static_cast<BirMtlPipelineStateObj*>(pso);
+}
+
 void imp_MTLEnc_setVBuf(void* self, const char*, void* buf, uint64_t offset, uint64_t idx) {
     if (self && idx < 8u) {
         auto* enc = static_cast<BirMtlEncoderObj*>(self);
         enc->vertex_bufs[idx] = buf;
         enc->vertex_offsets[idx] = offset;
+        enc->vertex_inline_bytes[idx].clear();
     }
 }
+
+void imp_MTLEnc_setVBytes(void* self, const char*, const void* bytes, uint64_t length, uint64_t idx) {
+    if (self && idx < 8u) {
+        auto* enc = static_cast<BirMtlEncoderObj*>(self);
+        enc->vertex_bufs[idx] = nullptr;
+        enc->vertex_offsets[idx] = 0u;
+        if (bytes && length > 0u && length <= (1ull << 20)) {
+            const auto* src = static_cast<const uint8_t*>(bytes);
+            enc->vertex_inline_bytes[idx].assign(src, src + static_cast<size_t>(length));
+        } else {
+            enc->vertex_inline_bytes[idx].clear();
+        }
+    }
+}
+
+void imp_MTLEnc_setFBuf(void* self, const char*, void* buf, uint64_t offset, uint64_t idx) {
+    if (self && idx < 8u) {
+        auto* enc = static_cast<BirMtlEncoderObj*>(self);
+        enc->fragment_bufs[idx] = buf;
+        enc->fragment_offsets[idx] = offset;
+        enc->fragment_inline_bytes[idx].clear();
+    }
+}
+
+void imp_MTLEnc_setFBytes(void* self, const char*, const void* bytes, uint64_t length, uint64_t idx) {
+    if (self && idx < 8u) {
+        auto* enc = static_cast<BirMtlEncoderObj*>(self);
+        enc->fragment_bufs[idx] = nullptr;
+        enc->fragment_offsets[idx] = 0u;
+        if (bytes && length > 0u && length <= (1ull << 20)) {
+            const auto* src = static_cast<const uint8_t*>(bytes);
+            enc->fragment_inline_bytes[idx].assign(src, src + static_cast<size_t>(length));
+        } else {
+            enc->fragment_inline_bytes[idx].clear();
+        }
+    }
+}
+
 void imp_MTLEnc_draw(void* self, const char*, uint64_t primitiveType, uint64_t vertexStart, uint64_t vertexCount) {
     if (!self) return;
     auto* enc = static_cast<BirMtlEncoderObj*>(self);
@@ -1351,26 +1779,44 @@ void imp_MTLEnc_draw(void* self, const char*, uint64_t primitiveType, uint64_t v
     if (!enc->color_target || enc->color_target->width == 0 || enc->color_target->height == 0) return;
     if (vertexCount == 0u) return;
 
-    bool drew_from_vbuf = false;
-    if (enc->vertex_bufs[0] && vertexCount >= 3u &&
-        vertexStart <= (1ull << 24) && vertexCount <= (1ull << 24)) {
+    float frag_rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    const bool has_frag_tint = read_fragment_uniform_rgba(enc, frag_rgba);
+    const bool alpha_blend = (enc->pipeline_state != nullptr && enc->pipeline_state->blending_enabled);
+
+    const uint8_t* vbase = nullptr;
+    size_t vavail = 0u;
+    if (!enc->vertex_inline_bytes[0].empty()) {
+        vbase = enc->vertex_inline_bytes[0].data();
+        vavail = enc->vertex_inline_bytes[0].size();
+    } else if (enc->vertex_bufs[0]) {
         auto* vb = static_cast<BirMtlBufferObj*>(enc->vertex_bufs[0]);
         const uint64_t off = enc->vertex_offsets[0];
         if (off < vb->storage.size()) {
-            const uint8_t* base = vb->storage.data() + static_cast<size_t>(off);
-            const size_t avail = vb->storage.size() - static_cast<size_t>(off);
-            const uint64_t needed = vertexStart + vertexCount;
-            const size_t stride_floats = infer_vertex_stride_floats(base, avail, vertexStart, needed);
-            if (stride_floats >= 2u) {
-                const uint64_t step = (primitiveType == 4u) ? 1u : 3u; // TriangleStrip vs Triangle
-                for (uint64_t i = 0; i + 2u < vertexCount; i += step) {
-                    RasterVert v0, v1, v2;
-                    if (read_ndc_vertex(base, avail, vertexStart + i + 0u, stride_floats, 0u, v0) &&
-                        read_ndc_vertex(base, avail, vertexStart + i + 1u, stride_floats, 1u, v1) &&
-                        read_ndc_vertex(base, avail, vertexStart + i + 2u, stride_floats, 2u, v2)) {
-                        rasterize_ndc_triangle(enc->color_target, v0, v1, v2);
-                        drew_from_vbuf = true;
+            vbase = vb->storage.data() + static_cast<size_t>(off);
+            vavail = vb->storage.size() - static_cast<size_t>(off);
+        }
+    }
+
+    bool drew_from_vbuf = false;
+    if (vbase && vavail > 0u && vertexCount >= 3u &&
+        vertexStart <= (1ull << 24) && vertexCount <= (1ull << 24)) {
+        const uint64_t needed = vertexStart + vertexCount;
+        const size_t stride_floats = infer_vertex_stride_floats(vbase, vavail, vertexStart, needed);
+        if (stride_floats >= 2u) {
+            const bool has_vcolor = (stride_floats == 6u || stride_floats == 8u);
+            const uint64_t step = (primitiveType == 4u) ? 1u : 3u; // TriangleStrip vs Triangle
+            for (uint64_t i = 0; i + 2u < vertexCount; i += step) {
+                RasterVert v0, v1, v2;
+                if (read_ndc_vertex(vbase, vavail, vertexStart + i + 0u, stride_floats, 0u, v0) &&
+                    read_ndc_vertex(vbase, vavail, vertexStart + i + 1u, stride_floats, 1u, v1) &&
+                    read_ndc_vertex(vbase, vavail, vertexStart + i + 2u, stride_floats, 2u, v2)) {
+                    if (has_frag_tint) {
+                        apply_frag_uniform_to_vert(v0, frag_rgba, has_vcolor);
+                        apply_frag_uniform_to_vert(v1, frag_rgba, has_vcolor);
+                        apply_frag_uniform_to_vert(v2, frag_rgba, has_vcolor);
                     }
+                    rasterize_ndc_triangle(enc->color_target, v0, v1, v2, alpha_blend);
+                    drew_from_vbuf = true;
                 }
             }
         }
@@ -1381,7 +1827,12 @@ void imp_MTLEnc_draw(void* self, const char*, uint64_t primitiveType, uint64_t v
         RasterVert v0{ 0.0f,  0.6f, 1.0f, 0.0f, 0.0f, 1.0f};
         RasterVert v1{-0.6f, -0.6f, 0.0f, 1.0f, 0.0f, 1.0f};
         RasterVert v2{ 0.6f, -0.6f, 0.0f, 0.0f, 1.0f, 1.0f};
-        rasterize_ndc_triangle(enc->color_target, v0, v1, v2);
+        if (has_frag_tint) {
+            apply_frag_uniform_to_vert(v0, frag_rgba, false);
+            apply_frag_uniform_to_vert(v1, frag_rgba, false);
+            apply_frag_uniform_to_vert(v2, frag_rgba, false);
+        }
+        rasterize_ndc_triangle(enc->color_target, v0, v1, v2, alpha_blend);
     }
 }
 void imp_MTLEnc_end(void* self, const char*) { if (self) static_cast<BirMtlEncoderObj*>(self)->ended = true; }
@@ -1404,6 +1855,67 @@ void register_metal_classes() {
     objc_add_instance_method(g_mtl_dev_cls, "newBufferWithLength:options:", reinterpret_cast<void*>(imp_MTLDevice_newBufLen));
     objc_add_instance_method(g_mtl_dev_cls, "newBufferWithBytes:length:options:", reinterpret_cast<void*>(imp_MTLDevice_newBufBytes));
     objc_add_instance_method(g_mtl_dev_cls, "newTextureWithDescriptor:", reinterpret_cast<void*>(imp_MTLDevice_newTexture));
+    objc_add_instance_method(g_mtl_dev_cls, "newLibraryWithSource:options:error:",
+                             reinterpret_cast<void*>(imp_MTLDevice_newLibraryWithSource));
+    objc_add_instance_method(g_mtl_dev_cls, "newDefaultLibrary",
+                             reinterpret_cast<void*>(imp_MTLDevice_newDefaultLibrary));
+    objc_add_instance_method(g_mtl_dev_cls, "newRenderPipelineStateWithDescriptor:error:",
+                             reinterpret_cast<void*>(imp_MTLDevice_newRenderPipelineState));
+    objc_add_instance_method(g_mtl_dev_cls, "newRenderPipelineStateWithDescriptor:",
+                             reinterpret_cast<void*>(imp_MTLDevice_newRenderPipelineStateNoErr));
+
+    g_mtl_lib_cls = objc_register_builtin_class("BIRMTLLibrary", nsObj);
+    objc_add_instance_method(g_mtl_lib_cls, "newFunctionWithName:",
+                             reinterpret_cast<void*>(imp_MTLLibrary_newFunctionWithName));
+    objc_add_instance_method(g_mtl_lib_cls, "source", reinterpret_cast<void*>(imp_MTLLibrary_source));
+
+    g_mtl_fn_cls = objc_register_builtin_class("BIRMTLFunction", nsObj);
+    objc_add_instance_method(g_mtl_fn_cls, "name", reinterpret_cast<void*>(imp_MTLFunction_name));
+    objc_add_instance_method(g_mtl_fn_cls, "functionType", reinterpret_cast<void*>(imp_MTLFunction_type));
+
+    g_mtl_color_att_cls = objc_register_builtin_class("MTLRenderPipelineColorAttachmentDescriptor", nsObj);
+    objc_add_instance_method(g_mtl_color_att_cls, "setPixelFormat:",
+                             reinterpret_cast<void*>(imp_MTLColorAttach_setPixelFormat));
+    objc_add_instance_method(g_mtl_color_att_cls, "pixelFormat",
+                             reinterpret_cast<void*>(imp_MTLColorAttach_pixelFormat));
+    objc_add_instance_method(g_mtl_color_att_cls, "setBlendingEnabled:",
+                             reinterpret_cast<void*>(imp_MTLColorAttach_setBlendingEnabled));
+    objc_add_instance_method(g_mtl_color_att_cls, "isBlendingEnabled",
+                             reinterpret_cast<void*>(imp_MTLColorAttach_isBlendingEnabled));
+
+    g_mtl_color_att_arr_cls = objc_register_builtin_class("MTLRenderPipelineColorAttachmentDescriptorArray", nsObj);
+    objc_add_instance_method(g_mtl_color_att_arr_cls, "objectAtIndexedSubscript:",
+                             reinterpret_cast<void*>(imp_MTLColorAttachArr_atIndex));
+
+    g_mtl_pipe_desc_cls = objc_register_builtin_class("MTLRenderPipelineDescriptor", nsObj);
+    objc_add_class_method(g_mtl_pipe_desc_cls, "alloc", reinterpret_cast<void*>(imp_MTLPipeDesc_alloc));
+    objc_add_class_method(g_mtl_pipe_desc_cls, "new", reinterpret_cast<void*>(imp_MTLPipeDesc_alloc));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "init", reinterpret_cast<void*>(imp_MTLPipeDesc_init));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "setVertexFunction:",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_setVertexFn));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "vertexFunction",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_vertexFn));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "setFragmentFunction:",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_setFragmentFn));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "fragmentFunction",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_fragmentFn));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "colorAttachments",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_colorAttachments));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "setColorAttachmentPixelFormat:",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_setColorFmt));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "colorAttachmentPixelFormat",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_colorFmt));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "setLabel:",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_setLabel));
+    objc_add_instance_method(g_mtl_pipe_desc_cls, "label",
+                             reinterpret_cast<void*>(imp_MTLPipeDesc_label));
+
+    g_mtl_pipe_state_cls = objc_register_builtin_class("BIRMTLRenderPipelineState", nsObj);
+    objc_add_instance_method(g_mtl_pipe_state_cls, "label", reinterpret_cast<void*>(imp_MTLPipeState_label));
+    objc_add_instance_method(g_mtl_pipe_state_cls, "vertexFunction",
+                             reinterpret_cast<void*>(imp_MTLPipeState_vertexFn));
+    objc_add_instance_method(g_mtl_pipe_state_cls, "fragmentFunction",
+                             reinterpret_cast<void*>(imp_MTLPipeState_fragmentFn));
 
     g_mtl_buf_cls = objc_register_builtin_class("BIRMTLBuffer", nsObj);
     objc_add_instance_method(g_mtl_buf_cls, "contents", reinterpret_cast<void*>(imp_MTLBuffer_contents));
@@ -1451,7 +1963,15 @@ void register_metal_classes() {
                              reinterpret_cast<void*>(imp_MTLCmdBuf_executedOnVulkan));
 
     g_mtl_enc_cls = objc_register_builtin_class("BIRMTLRenderCommandEncoder", nsObj);
+    objc_add_instance_method(g_mtl_enc_cls, "setRenderPipelineState:",
+                             reinterpret_cast<void*>(imp_MTLEnc_setPipelineState));
     objc_add_instance_method(g_mtl_enc_cls, "setVertexBuffer:offset:atIndex:", reinterpret_cast<void*>(imp_MTLEnc_setVBuf));
+    objc_add_instance_method(g_mtl_enc_cls, "setVertexBytes:length:atIndex:",
+                             reinterpret_cast<void*>(imp_MTLEnc_setVBytes));
+    objc_add_instance_method(g_mtl_enc_cls, "setFragmentBuffer:offset:atIndex:",
+                             reinterpret_cast<void*>(imp_MTLEnc_setFBuf));
+    objc_add_instance_method(g_mtl_enc_cls, "setFragmentBytes:length:atIndex:",
+                             reinterpret_cast<void*>(imp_MTLEnc_setFBytes));
     objc_add_instance_method(g_mtl_enc_cls, "drawPrimitives:vertexStart:vertexCount:", reinterpret_cast<void*>(imp_MTLEnc_draw));
     objc_add_instance_method(g_mtl_enc_cls, "endEncoding", reinterpret_cast<void*>(imp_MTLEnc_end));
 }

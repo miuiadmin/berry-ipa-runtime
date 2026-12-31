@@ -295,6 +295,7 @@ int darwin_UIApplicationMain(int, char**, void*, void* delegate_name) {
                 while (!g_uikit_quit.load(std::memory_order_acquire)) {
                     runloop_pump_once();
                     if (displaylink_tick_vsync() > 0) g_uikit_dirty.store(true, std::memory_order_release);
+                    if (coreanimation_step(0.016) > 0) g_uikit_dirty.store(true, std::memory_order_release);
 
                     if (g_uikit_dirty.exchange(false, std::memory_order_acq_rel)) {
                         if (g_key_window) cg_paint_view_tree(px, rep.stride, W, H, g_key_window, 0, 0);

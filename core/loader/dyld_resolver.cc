@@ -2,6 +2,9 @@
 #include "bir/objc.h"
 #include "bir/runtime.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 namespace bir {
 void set_runtime_config(const BirRuntimeConfig* cfg);
 }
@@ -30,6 +33,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     const char* s = (darwin_sym[0] == '_') ? darwin_sym + 1 : darwin_sym;
     // 优先命中应用内嵌已装载的第三方 .framework / .dylib 导出符号
     if (void* p = bir_resolve_loaded_dylib_symbol(s)) return p;
+    if (void* p = bir_resolve_dyld_symbol(s)) return p;
     if (void* p = bir_resolve_objc_symbol(s)) return p;
     if (void* p = bir_resolve_blocks_symbol(s)) return p;
     if (void* p = bir_resolve_swift_symbol(s)) return p;
@@ -46,5 +50,12 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_security_symbol(s)) return p;
     if (void* p = bir_resolve_sqlite_symbol(s)) return p;
     if (void* p = bir_resolve_darwin_symbol(s)) return p;
+    if (void* p = bir_resolve_libc_ext_symbol(darwin_sym)) return p;
+    if (void* p = bir_resolve_libc_ext_symbol(s)) return p;
+
+    const char* stub_missing = getenv("BIR_STUB_MISSING");
+    if (stub_missing && strcmp(stub_missing, "1") == 0) {
+        return bir_get_or_create_missing_stub(darwin_sym);
+    }
     return nullptr;
 }

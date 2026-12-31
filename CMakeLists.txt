@@ -22,9 +22,11 @@ set(BIR_CORE_SOURCES
     core/loader/dylib_loader.cc
     core/loader/dyld_cache.cc
     core/loader/dyld_resolver.cc
+    core/loader/macho_stubs_arm64.cc
     core/kernel/darwin_bsd.cc
     core/kernel/darwin_syscalls.cc
     core/kernel/darwin_signal_trap.cc
+    core/kernel/darwin_libc_ext.cc
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc

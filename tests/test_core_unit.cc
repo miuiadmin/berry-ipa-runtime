@@ -11,10 +11,12 @@
 
 #include <arpa/inet.h>
 #include <atomic>
+#include <cmath>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1352,6 +1354,246 @@ int main() {
               "NSPropertyListSerialization bplist00 NSDictionary CFBundleIdentifier match");
     }
 
-    printf("[bir_unit_tests] ALL 42 M14 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 43. libdyld (_dyld_image_count, _NSGetExecutablePath, dlsym) + Wine-style missing-symbol diagnostic relay stub
+    {
+        auto dyldImgCount = reinterpret_cast<uint32_t (*)()>(bir_resolve_symbol("__dyld_image_count"));
+        auto dyldImgName = reinterpret_cast<const char* (*)(uint32_t)>(bir_resolve_symbol("__dyld_get_image_name"));
+        auto nsGetExePath = reinterpret_cast<int (*)(char*, uint32_t*)>(bir_resolve_symbol("__NSGetExecutablePath"));
+        auto dyldDlsym = reinterpret_cast<void* (*)(void*, const char*)>(bir_resolve_symbol("_dlsym"));
+        CHECK(dyldImgCount && dyldImgName && nsGetExePath && dyldDlsym, "libdyld runtime symbols resolved");
+        CHECK(dyldImgCount() >= 1u, "_dyld_image_count >= 1");
+        CHECK(dyldImgName(0) != nullptr && dyldImgName(0)[0] != '\0', "_dyld_get_image_name(0) non-empty");
+
+        char exeBuf[512]{};
+        uint32_t exeSize = static_cast<uint32_t>(sizeof(exeBuf));
+        CHECK(nsGetExePath(exeBuf, &exeSize) == 0 && exeBuf[0] != '\0' && exeSize > 1u,
+              "_NSGetExecutablePath returns executable path");
+
+        void* symSysctl = dyldDlsym(nullptr, "sysctlbyname");
+        CHECK(symSysctl != nullptr && symSysctl == bir_resolve_symbol("_sysctlbyname"),
+              "dlsym(nullptr, \"sysctlbyname\") resolves live Darwin symbol");
+
+        void* stubPtr = bir_get_or_create_missing_stub("SomeFutureAppleAPI");
+        CHECK(stubPtr != nullptr, "bir_get_or_create_missing_stub returned callable relay stub");
+        CHECK(bir_missing_stub_call_count("SomeFutureAppleAPI") == 0u, "missing stub call count starts at 0");
+        auto stubFn = reinterpret_cast<uintptr_t (*)()>(stubPtr);
+        CHECK(stubFn() == 0u, "Wine missing-symbol diagnostic relay stub returns 0");
+        CHECK(bir_missing_stub_call_count("SomeFutureAppleAPI") == 1u,
+              "bir_missing_stub_call_count == 1 after invocation");
+
+        setenv("BIR_STUB_MISSING", "1", 1);
+        void* envStub = bir_resolve_symbol("_AnotherFutureAppleAPI");
+        unsetenv("BIR_STUB_MISSING");
+        CHECK(envStub != nullptr, "BIR_STUB_MISSING=1 routes unresolved symbol to relay stub");
+        CHECK(reinterpret_cast<uintptr_t (*)()>(envStub)() == 0u &&
+              bir_missing_stub_call_count("_AnotherFutureAppleAPI") == 1u,
+              "BIR_STUB_MISSING=1 relay stub callable and tracked");
+    }
+
+    // 44. Real 60Hz CoreAnimation tweening (CABasicAnimation cornerRadius 0->20 over 0.2s) + UIView tag/hierarchy
+    {
+        void* viewCls44 = getCls("UIView");
+        void* baCls44 = getCls("CABasicAnimation");
+        void* numCls44 = getCls("NSNumber");
+        CHECK(viewCls44 && baCls44 && numCls44, "UIView, CABasicAnimation & NSNumber registered");
+
+        auto vAlloc44 = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(viewCls44, "alloc"));
+        auto* parentV = static_cast<bir::BirViewObj*>(vAlloc44(viewCls44, "alloc"));
+        auto* childV = static_cast<bir::BirViewObj*>(vAlloc44(viewCls44, "alloc"));
+        parentV->frame = {0, 0, 300, 300};
+        childV->frame = {10, 10, 100, 100};
+        childV->corner_radius = 0.0f;
+
+        auto addSubImp = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(parentV, "addSubview:"));
+        auto setTagImp = reinterpret_cast<void (*)(void*, const char*, int64_t)>(
+            bir_objc_lookup_imp(childV, "setTag:"));
+        auto getTagImp = reinterpret_cast<int64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(childV, "tag"));
+        auto viewWithTagImp = reinterpret_cast<void* (*)(void*, const char*, int64_t)>(
+            bir_objc_lookup_imp(parentV, "viewWithTag:"));
+        auto superviewImp = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(childV, "superview"));
+        auto removeSubImp = reinterpret_cast<void (*)(void*, const char*)>(
+            bir_objc_lookup_imp(childV, "removeFromSuperview"));
+        CHECK(addSubImp && setTagImp && getTagImp && viewWithTagImp && superviewImp && removeSubImp,
+              "UIView tag & hierarchy selectors resolved");
+
+        addSubImp(parentV, "addSubview:", childV);
+        setTagImp(childV, "setTag:", 4401);
+        CHECK(getTagImp(childV, "tag") == 4401 && viewWithTagImp(parentV, "viewWithTag:", 4401) == childV &&
+              superviewImp(childV, "superview") == parentV,
+              "UIView -setTag: / -viewWithTag: / -superview");
+
+        auto numWithDbl = reinterpret_cast<void* (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(numCls44, "numberWithDouble:"));
+        auto baMake = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(baCls44, "animationWithKeyPath:"));
+        void* anim44 = baMake(baCls44, "animationWithKeyPath:", cfCreate(nullptr, "cornerRadius", 0));
+        auto setFrom44 = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(anim44, "setFromValue:"));
+        auto setTo44 = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(anim44, "setToValue:"));
+        auto setDur44 = reinterpret_cast<void (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(anim44, "setDuration:"));
+        auto addAnim44 = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(childV, "addAnimation:forKey:"));
+        CHECK(numWithDbl && anim44 && setFrom44 && setTo44 && setDur44 && addAnim44,
+              "CABasicAnimation & UIView -addAnimation:forKey: resolved");
+
+        setFrom44(anim44, "setFromValue:", numWithDbl(numCls44, "numberWithDouble:", 0.0));
+        setTo44(anim44, "setToValue:", numWithDbl(numCls44, "numberWithDouble:", 20.0));
+        setDur44(anim44, "setDuration:", 0.2);
+        addAnim44(childV, "addAnimation:forKey:", anim44, cfCreate(nullptr, "crTween", 0));
+
+        CHECK(bir::coreanimation_step(0.1) >= 1u, "coreanimation_step(0.1) ticked active animation");
+        CHECK(std::fabs(childV->corner_radius - 10.0f) < 0.5f,
+              "coreanimation_step(0.1) tweened corner_radius to ~10.0");
+        CHECK(bir::coreanimation_step(0.1) >= 1u, "coreanimation_step(0.1) completed animation");
+        CHECK(std::fabs(childV->corner_radius - 20.0f) < 1e-4f,
+              "coreanimation_step(0.1) reached final corner_radius == 20.0");
+        CHECK(bir::coreanimation_step(0.016) == 0u, "finished animation automatically removed");
+
+        removeSubImp(childV, "removeFromSuperview");
+        CHECK(parentV->subviews.empty() && superviewImp(childV, "superview") == nullptr &&
+              viewWithTagImp(parentV, "viewWithTag:", 4401) == nullptr,
+              "UIView -removeFromSuperview detaches child and clears viewWithTag:");
+    }
+
+    // 45. Metal MTLLibrary / MTLFunction / MTLRenderPipelineDescriptor / PipelineState + setFragmentBytes green tint
+    {
+        const char* msl_src =
+            "#include <metal_stdlib>\n"
+            "using namespace metal;\n"
+            "vertex float4 v_main(const device float2* verts [[buffer(0)]], uint vid [[vertex_id]]) {\n"
+            "    return float4(verts[vid], 0.0, 1.0);\n"
+            "}\n"
+            "fragment float4 f_tint(constant float4& tint [[buffer(0)]]) {\n"
+            "    return tint;\n"
+            "}\n";
+
+        auto newLibImp = reinterpret_cast<void* (*)(void*, const char*, void*, void*, void**)>(
+            bir_objc_lookup_imp(mtlDev, "newLibraryWithSource:options:error:"));
+        CHECK(newLibImp != nullptr, "MTLDevice newLibraryWithSource:options:error: resolved");
+        void* libErr = nullptr;
+        void* mtlLib = newLibImp(mtlDev, "newLibraryWithSource:options:error:",
+                                 cfCreate(nullptr, msl_src, 0), nullptr, &libErr);
+        CHECK(mtlLib != nullptr && libErr == nullptr, "MTLLibrary compiled from MSL source");
+
+        auto newFnImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(mtlLib, "newFunctionWithName:"));
+        CHECK(newFnImp != nullptr, "MTLLibrary newFunctionWithName: resolved");
+        void* vFn = newFnImp(mtlLib, "newFunctionWithName:", cfCreate(nullptr, "v_main", 0));
+        void* fFn = newFnImp(mtlLib, "newFunctionWithName:", cfCreate(nullptr, "f_tint", 0));
+        void* badFn = newFnImp(mtlLib, "newFunctionWithName:", cfCreate(nullptr, "missing_shader", 0));
+        CHECK(vFn != nullptr && fFn != nullptr && badFn == nullptr,
+              "MTLLibrary newFunctionWithName: resolves v_main & f_tint and rejects unknown");
+
+        void* pDescCls = getCls("MTLRenderPipelineDescriptor");
+        CHECK(pDescCls != nullptr, "MTLRenderPipelineDescriptor class registered");
+        auto pDescNew = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(pDescCls, "new"));
+        void* pDesc = pDescNew(pDescCls, "new");
+        auto pSetV = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(pDesc, "setVertexFunction:"));
+        auto pSetF = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(pDesc, "setFragmentFunction:"));
+        auto pSetFmt = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(pDesc, "setColorAttachmentPixelFormat:"));
+        CHECK(pDesc && pSetV && pSetF && pSetFmt, "MTLRenderPipelineDescriptor setters resolved");
+        pSetV(pDesc, "setVertexFunction:", vFn);
+        pSetF(pDesc, "setFragmentFunction:", fFn);
+        pSetFmt(pDesc, "setColorAttachmentPixelFormat:", 70u);
+
+        auto newPsoImp = reinterpret_cast<void* (*)(void*, const char*, void*, void**)>(
+            bir_objc_lookup_imp(mtlDev, "newRenderPipelineStateWithDescriptor:error:"));
+        CHECK(newPsoImp != nullptr, "MTLDevice newRenderPipelineStateWithDescriptor:error: resolved");
+        void* psoErr = nullptr;
+        void* pso = newPsoImp(mtlDev, "newRenderPipelineStateWithDescriptor:error:", pDesc, &psoErr);
+        CHECK(pso != nullptr && psoErr == nullptr, "MTLRenderPipelineState created");
+
+        void* texDesc45 = tdMake(tdCls, "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", 70, 32, 32, 0);
+        void* tex45 = newTexImp(mtlDev, "newTextureWithDescriptor:", texDesc45);
+        void* rpd45 = rpdMake(rpdCls, "renderPassDescriptor");
+        rpdSetTex(rpd45, "setColorAttachmentTexture:", tex45);
+        rpdSetClr(rpd45, "setClearColorRed:green:blue:alpha:", 0.0, 0.0, 0.0, 1.0);
+
+        void* cb45 = cmdBufImp(mq, "commandBuffer");
+        void* enc45 = encImp(cb45, "renderCommandEncoderWithDescriptor:", rpd45);
+        auto setPsoImp = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(enc45, "setRenderPipelineState:"));
+        auto setFBytesImp = reinterpret_cast<void (*)(void*, const char*, const void*, uint64_t, uint64_t)>(
+            bir_objc_lookup_imp(enc45, "setFragmentBytes:length:atIndex:"));
+        CHECK(setPsoImp && setFBytesImp, "MTLRenderCommandEncoder setRenderPipelineState: & setFragmentBytes: resolved");
+
+        const float greenTint[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+        setPsoImp(enc45, "setRenderPipelineState:", pso);
+        setVbImp(enc45, "setVertexBuffer:offset:atIndex:", triBuf, 0, 0);
+        setFBytesImp(enc45, "setFragmentBytes:length:atIndex:", greenTint, sizeof(greenTint), 0);
+        drawImp(enc45, "drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+        endImp(enc45, "endEncoding");
+        comImp(cb45, "commit");
+
+        const uint8_t* px45 = pixDataImp(tex45, "pixelData");
+        CHECK(px45 && px45[0] == 0 && px45[1] == 0 && px45[2] == 0 && px45[3] == 255,
+              "Metal pipeline test clearColor black at (0,0)");
+        const uint8_t* ctr45 = px45 + (16 * 32 + 16) * 4;
+        CHECK(ctr45[0] == 0 && ctr45[1] >= 250 && ctr45[2] == 0 && ctr45[3] == 255,
+              "Metal pipeline + setFragmentBytes green-tinted triangle pixel verified at center (16,16)");
+    }
+
+    // 46. Darwin libSystem.B.dylib ABI symbols (__error, __memcpy_chk, __snprintf_chk, os_unfair_lock, arc4random_uniform, strlcpy, 1-arg pthread_setname_np)
+    {
+        auto fnError = reinterpret_cast<int* (*)()>(bir_resolve_symbol("___error"));
+        auto fnMemcpyChk = reinterpret_cast<void* (*)(void*, const void*, size_t, size_t)>(
+            bir_resolve_symbol("___memcpy_chk"));
+        auto fnSnprintfChk = reinterpret_cast<int (*)(char*, size_t, int, size_t, const char*, ...)>(
+            bir_resolve_symbol("___snprintf_chk"));
+        auto fnUnfairLock = reinterpret_cast<void (*)(uint32_t*)>(bir_resolve_symbol("_os_unfair_lock_lock"));
+        auto fnUnfairTry = reinterpret_cast<bool (*)(uint32_t*)>(bir_resolve_symbol("_os_unfair_lock_trylock"));
+        auto fnUnfairUnlock = reinterpret_cast<void (*)(uint32_t*)>(bir_resolve_symbol("_os_unfair_lock_unlock"));
+        auto fnArc4Uni = reinterpret_cast<uint32_t (*)(uint32_t)>(bir_resolve_symbol("_arc4random_uniform"));
+        auto fnStrlcpy = reinterpret_cast<size_t (*)(char*, const char*, size_t)>(bir_resolve_symbol("_strlcpy"));
+        auto fnSetName = reinterpret_cast<int (*)(const char*)>(bir_resolve_symbol("_pthread_setname_np"));
+        CHECK(fnError && fnMemcpyChk && fnSnprintfChk && fnUnfairLock && fnUnfairTry &&
+              fnUnfairUnlock && fnArc4Uni && fnStrlcpy && fnSetName,
+              "Darwin libSystem.B.dylib ABI symbols resolved");
+        CHECK(bir_resolve_symbol("__error") == reinterpret_cast<void*>(fnError),
+              "bir_resolve_symbol resolves __error with or without extra Mach-O underscore");
+
+        errno = ENOENT;
+        CHECK(*fnError() == 2, "__error() translates host ENOENT to Darwin ENOENT (2)");
+        *fnError() = 35;
+        CHECK(*fnError() == 35, "__error() preserves explicit guest write");
+        *fnError() = 0;
+
+        char chkBuf[16]{};
+        fnMemcpyChk(chkBuf, "BerryABI", 9u, sizeof(chkBuf));
+        CHECK(strcmp(chkBuf, "BerryABI") == 0, "__memcpy_chk copies bytes safely");
+
+        char fmtBuf[32]{};
+        int fmtLen = fnSnprintfChk(fmtBuf, sizeof(fmtBuf), 0, sizeof(fmtBuf), "m%d-%s", 15, "ok");
+        CHECK(fmtLen == 6 && strcmp(fmtBuf, "m15-ok") == 0, "__snprintf_chk formats string safely");
+
+        uint32_t unfair = 0u;
+        fnUnfairLock(&unfair);
+        CHECK(!fnUnfairTry(&unfair), "os_unfair_lock_trylock returns false while locked");
+        fnUnfairUnlock(&unfair);
+        CHECK(fnUnfairTry(&unfair), "os_unfair_lock_trylock succeeds after unlock");
+        fnUnfairUnlock(&unfair);
+
+        bool arc4_ok = true;
+        for (int i = 0; i < 64; ++i) {
+            if (fnArc4Uni(10u) >= 10u) arc4_ok = false;
+        }
+        CHECK(arc4_ok && fnArc4Uni(1u) == 0u, "arc4random_uniform strictly bounded");
+
+        char slBuf[6]{};
+        size_t slRet = fnStrlcpy(slBuf, "BerryWine", sizeof(slBuf));
+        CHECK(slRet == 9u && strcmp(slBuf, "Berry") == 0, "strlcpy truncates with NUL and returns source length");
+
+        CHECK(fnSetName("bir.m15.worker") == 0, "1-arg Darwin pthread_setname_np succeeds");
+    }
+
+    printf("[bir_unit_tests] ALL 46 M15 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }
