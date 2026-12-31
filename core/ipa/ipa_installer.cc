@@ -1,4 +1,5 @@
 // 纯 C++20 .ipa 安装器与虚拟空间容器管理（零 Java 逻辑，直接被 CLI 与 Android JNI 调用）
+#include "bir/cgbi.h"
 #include "bir/ipa.h"
 #include "bir/macho.h"
 #include "bir/plist.h"
@@ -179,10 +180,33 @@ bool install_ipa_into_space(
     mkdir_p(data_root + "/Library/Preferences");
     mkdir_p(data_root + "/tmp");
 
+    // 自动挑取最高清应用图标（@3x > @2x > 普通 PNG）并把 Apple CgBI 转为标准 RGBA PNG 落盘
+    std::string icon_host_path;
+    const ZipEntryInfo* best_icon = nullptr;
+    uint64_t best_score = 0;
+    for (const auto& e : entries) {
+        if (e.name.rfind(app_prefix, 0) != 0) continue;
+        std::string fn = e.name.substr(app_prefix.size());
+        if (fn.find('/') != std::string::npos || fn.size() < 5) continue;
+        if (fn.compare(fn.size() - 4, 4, ".png") != 0 && fn.compare(fn.size() - 4, 4, ".PNG") != 0) continue;
+        if (fn.find("Icon") == std::string::npos && fn.find("icon") == std::string::npos) continue;
+        uint64_t score = e.uncomp_size;
+        if (fn.find("@3x") != std::string::npos) score += 300000u;
+        else if (fn.find("@2x") != std::string::npos) score += 200000u;
+        if (score >= best_score) { best_score = score; best_icon = &e; }
+    }
+    if (best_icon) {
+        std::vector<uint8_t> raw_icon, norm_icon;
+        if (extract_entry(zip, *best_icon, raw_icon) && normalize_cgbi_header(raw_icon.data(), raw_icon.size(), norm_icon)) {
+            icon_host_path = sp_dir + "/apps/" + bundle_id + "/icon.png";
+            write_file_all(icon_host_path, norm_icon.data(), norm_icon.size());
+        }
+    }
+
     out_meta = {
         bundle_id, label, exe, app_dir, ver,
         mi.min_ios.empty() ? min_ios : mi.min_ios,
-        uuid, bdl_root + "/" + app_dir + "/" + exe, mi.is_arm64e
+        uuid, bdl_root + "/" + app_dir + "/" + exe, icon_host_path, mi.is_arm64e
     };
 
     std::ostringstream kv;
@@ -194,6 +218,7 @@ bool install_ipa_into_space(
        << "minIos=" << out_meta.min_ios << "\n"
        << "dataUuid=" << out_meta.data_uuid << "\n"
        << "machoPath=" << out_meta.macho_host_path << "\n"
+       << "iconPath=" << out_meta.icon_host_path << "\n"
        << "isArm64e=" << (out_meta.is_arm64e ? "1" : "0") << "\n";
     std::string kv_str = kv.str();
     write_file_all(sp_dir + "/apps/" + bundle_id + "/meta.kv",
@@ -224,6 +249,7 @@ std::vector<InstalledIpaMeta> list_space_apps(const std::string& base_dir, const
             else if (k == "minIos") m.min_ios = v;
             else if (k == "dataUuid") m.data_uuid = v;
             else if (k == "machoPath") m.macho_host_path = v;
+            else if (k == "iconPath") m.icon_host_path = v;
             else if (k == "isArm64e") m.is_arm64e = (v == "1");
         }
         if (!m.bundle_id.empty()) out.push_back(std::move(m));

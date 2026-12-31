@@ -19,6 +19,7 @@ struct InstalledIpaMeta {
     std::string min_ios;
     std::string data_uuid;
     std::string macho_host_path;
+    std::string icon_host_path;
     bool is_arm64e = false;
 };
 

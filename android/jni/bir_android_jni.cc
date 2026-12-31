@@ -3,6 +3,7 @@
 #include "bir/display.h"
 #include "bir/ipa.h"
 #include "bir/macho.h"
+#include "bir/objc.h"
 #include "bir/runtime.h"
 
 #include <android/hardware_buffer.h>
@@ -201,7 +202,7 @@ JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_installIpa(
     env->ReleaseStringUTFChars(jSpace, s);
     env->ReleaseStringUTFChars(jIpaPath, p);
     std::string res = ok
-        ? ("OK|" + meta.bundle_id + "|" + meta.label + "|" + meta.version + "|" + meta.min_ios + "|" + meta.macho_host_path)
+        ? ("OK|" + meta.bundle_id + "|" + meta.label + "|" + meta.version + "|" + meta.min_ios + "|" + meta.macho_host_path + "|" + meta.icon_host_path)
         : ("ERR|" + err);
     return env->NewStringUTF(res.c_str());
 }
@@ -215,9 +216,21 @@ JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_listApps(
     env->ReleaseStringUTFChars(jSpace, s);
     std::string out;
     for (const auto& a : apps) {
-        out += a.bundle_id + "|" + a.label + "|" + a.version + "|" + a.min_ios + "|" + a.macho_host_path + "\n";
+        out += a.bundle_id + "|" + a.label + "|" + a.version + "|" + a.min_ios + "|" + a.macho_host_path + "|" + a.icon_host_path + "\n";
     }
     return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jlong JNICALL Java_com_berry_iparuntime_BirNative_presentedFrames(JNIEnv*, jclass) {
+    return (jlong)g.frames.load(std::memory_order_acquire);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_sendTouch(JNIEnv*, jclass, jint x, jint y) {
+    return bir::uikit_dispatch_touch((int)x, (int)y) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_requestQuit(JNIEnv*, jclass) {
+    bir::uikit_request_quit();
 }
 
 JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_clearAppData(

@@ -20,5 +20,9 @@ docker run --rm --platform linux/arm64 \
     OUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/test_arm64.macho 2>&1)"
     echo "$OUT"
     echo "$OUT" | grep -q "Hello from real ARM64 Mach-O inside Berry iOS Wine!"
-    echo "=== ALL ARM64 iOS WINE C++20 + REAL MACH-O TESTS PASSED ==="
+
+    echo "=== M8: End-to-End Real ARM64 Mach-O UIKit GUI IPA -> CgBI -> Host Pixels ==="
+    python3 /work/tools/build-demo-ipa.py /tmp/bir-build/BerryUIKitDemo.ipa
+    su-exec nobody /tmp/bir-build/bir_uikit_e2e /tmp/bir-build/BerryUIKitDemo.ipa
+    echo "=== ALL ARM64 iOS WINE C++20 + REAL MACH-O UIKIT GUI TESTS PASSED ==="
   '

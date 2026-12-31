@@ -1,10 +1,13 @@
 package com.berry.iparuntime
 
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.view.Surface
 import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import java.util.concurrent.Executors
 import androidx.activity.ComponentActivity
@@ -86,6 +89,9 @@ object BirNative {
     @JvmStatic external fun startDisplay(spaceId: String, width: Int, height: Int): Boolean
     @JvmStatic external fun attachSurface(surface: Surface?)
     @JvmStatic external fun runMachO(path: String, spaceId: String, dataDir: String): Int
+    @JvmStatic external fun presentedFrames(): Long
+    @JvmStatic external fun sendTouch(x: Int, y: Int): Boolean
+    @JvmStatic external fun requestQuit()
     @JvmStatic external fun installIpa(baseDir: String, spaceId: String, ipaPath: String): String
     @JvmStatic external fun listApps(baseDir: String, spaceId: String): String
     @JvmStatic external fun clearAppData(baseDir: String, spaceId: String, bundleId: String): Boolean
@@ -93,7 +99,14 @@ object BirNative {
 }
 
 data class SpaceUiItem(val id: String, val name: String)
-data class AppUiItem(val bundleId: String, val label: String, val version: String, val minIos: String, val machoPath: String)
+data class AppUiItem(
+    val bundleId: String,
+    val label: String,
+    val version: String,
+    val minIos: String,
+    val machoPath: String,
+    val iconPath: String = "",
+)
 
 /**
  * 极薄 Material Design 3 Expressive + Monet 动态取色 Android 宿主壳：
@@ -119,7 +132,7 @@ class MainActivity : ComponentActivity() {
         val raw = BirNative.listApps(filesDir.absolutePath, spaceId)
         appsState = raw.lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
             val p = line.split('|')
-            if (p.size >= 5) AppUiItem(p[0], p[1], p[2], p[3], p[4]) else null
+            if (p.size >= 5) AppUiItem(p[0], p[1], p[2], p[3], p[4], p.getOrElse(5) { "" }) else null
         }.toList()
     }
 
@@ -382,18 +395,27 @@ private fun SpaceHomeScreen(
                                 onLongClick = { managingApp = app },
                             ),
                         ) {
+                            val iconBmp = remember(app.iconPath) {
+                                if (app.iconPath.isNotBlank() && File(app.iconPath).isFile) {
+                                    BitmapFactory.decodeFile(app.iconPath)?.asImageBitmap()
+                                } else null
+                            }
                             ComposeSurface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier.size(64.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = app.label.take(1).uppercase(),
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
+                                if (iconBmp != null) {
+                                    Image(bitmap = iconBmp, contentDescription = app.label, modifier = Modifier.fillMaxSize())
+                                } else {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = app.label.take(1).uppercase(),
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(6.dp))

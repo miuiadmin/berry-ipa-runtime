@@ -3,6 +3,7 @@
 #include "bir/display.h"
 #include "bir/objc.h"
 
+#include <atomic>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,8 @@ struct ViewControllerObj { ObjcObject hdr; BirViewObj* view = nullptr; bool load
 namespace {
 
 BirViewObj* g_key_window = nullptr;
+std::atomic<bool> g_uikit_quit{false};
+std::atomic<bool> g_uikit_dirty{true};
 ObjcObject* g_main_screen = nullptr;
 ObjcObject* g_shared_app = nullptr;
 ObjcClass*  g_uiview_cls = nullptr;
@@ -236,15 +239,30 @@ int darwin_UIApplicationMain(int, char**, void*, void* delegate_name) {
             size_t sz = (size_t)rep.stride * (size_t)H;
             auto* px = static_cast<uint8_t*>(mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0));
             if (px != MAP_FAILED) {
-                if (g_key_window) cg_paint_view_tree(px, rep.stride, W, H, g_key_window, 0, 0);
-                BirDispMsg sh{}; sh.abi_version = BIR_DISP_ABI_VERSION; sh.op = BIR_OP_SHOW;
-                sh.seq = 1; sh.layer_count = 1;
-                sh.layers[0].buffer_id = rep.buffer_id;
-                sh.layers[0].dst[2] = W; sh.layers[0].dst[3] = H;
-                sh.layers[0].crop[2] = W; sh.layers[0].crop[3] = H;
-                sh.layers[0].alpha = 1.f; sh.layers[0].fence_idx = -1;
-                send(dfd, &sh, BIR_DISP_HEAD_SIZE + sizeof(BirDispLayer), MSG_NOSIGNAL);
-                BirDispMsg dn{}; int df = -1; recv_disp(dfd, dn, df); if (df >= 0) close(df);
+                g_uikit_quit.store(false, std::memory_order_release);
+                g_uikit_dirty.store(true, std::memory_order_release);
+                const char* oneshot = getenv("BIR_ONESHOT");
+                bool is_oneshot = (oneshot && strcmp(oneshot, "1") == 0);
+                uint64_t seq = 1;
+
+                while (!g_uikit_quit.load(std::memory_order_acquire)) {
+                    runloop_pump_once();
+                    if (displaylink_tick_vsync() > 0) g_uikit_dirty.store(true, std::memory_order_release);
+
+                    if (g_uikit_dirty.exchange(false, std::memory_order_acq_rel)) {
+                        if (g_key_window) cg_paint_view_tree(px, rep.stride, W, H, g_key_window, 0, 0);
+                        BirDispMsg sh{}; sh.abi_version = BIR_DISP_ABI_VERSION; sh.op = BIR_OP_SHOW;
+                        sh.seq = seq++; sh.layer_count = 1;
+                        sh.layers[0].buffer_id = rep.buffer_id;
+                        sh.layers[0].dst[2] = W; sh.layers[0].dst[3] = H;
+                        sh.layers[0].crop[2] = W; sh.layers[0].crop[3] = H;
+                        sh.layers[0].alpha = 1.f; sh.layers[0].fence_idx = -1;
+                        send(dfd, &sh, BIR_DISP_HEAD_SIZE + sizeof(BirDispLayer), MSG_NOSIGNAL);
+                        BirDispMsg dn{}; int df = -1; recv_disp(dfd, dn, df); if (df >= 0) close(df);
+                    }
+                    if (is_oneshot) break;
+                    usleep(16000);
+                }
                 munmap(px, sz);
             }
             close(mfd);
@@ -258,9 +276,14 @@ int darwin_UIApplicationMain(int, char**, void*, void* delegate_name) {
 
 } // namespace
 
-void uikit_set_key_window(BirViewObj* win) { g_key_window = win; }
+void uikit_set_key_window(BirViewObj* win) { g_key_window = win; g_uikit_dirty.store(true); }
 BirViewObj* uikit_get_key_window() { return g_key_window; }
-bool uikit_dispatch_touch(int x, int y) { return hit_test_and_fire(g_key_window, x, y, 0, 0); }
+bool uikit_dispatch_touch(int x, int y) {
+    bool hit = hit_test_and_fire(g_key_window, x, y, 0, 0);
+    if (hit) g_uikit_dirty.store(true, std::memory_order_release);
+    return hit;
+}
+void uikit_request_quit() { g_uikit_quit.store(true, std::memory_order_release); }
 
 void register_uikit_classes() {
     auto* nsObj = objc_register_builtin_class("NSObject", nullptr);

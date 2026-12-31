@@ -57,6 +57,7 @@ size_t displaylink_tick_vsync();
 void uikit_set_key_window(BirViewObj* win);
 BirViewObj* uikit_get_key_window();
 bool uikit_dispatch_touch(int x, int y);
+void uikit_request_quit();
 const char* nsstring_to_cstr(const void* obj);
 void cg_paint_view_tree(uint8_t* px, uint32_t stride, int W, int H, const BirViewObj* v, int ox, int oy);
 

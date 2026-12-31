@@ -1,6 +1,8 @@
 package com.berry.iparuntime
 
 import android.os.Bundle
+import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
@@ -32,16 +34,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.berry.iparuntime.ui.BerryMaterialTheme
+import java.io.File
+import java.util.concurrent.Executors
 
-/** 全屏沉浸式 iOS 应用会话窗口：Edge-to-Edge SurfaceView + M3 Tonal 启动过渡层。 */
-class AppSessionActivity : ComponentActivity() {
+/** 全屏沉浸式 iOS 应用会话窗口：Edge-to-Edge SurfaceView + 实时 Mach-O 启动、触摸回传与首帧淡出。 */
+class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
     companion object {
         const val EXTRA_SPACE_ID = "space_id"
         const val EXTRA_LABEL = "label"
         const val EXTRA_MACHO_PATH = "macho_path"
     }
 
+    private val runner = Executors.newSingleThreadExecutor()
     private var ready by mutableStateOf(false)
+    private var baseFrames = 0L
+    private var vsyncActive = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,9 +56,19 @@ class AppSessionActivity : ComponentActivity() {
 
         val spaceId = intent.getStringExtra(EXTRA_SPACE_ID) ?: "default"
         val label = intent.getStringExtra(EXTRA_LABEL) ?: "iOS App"
+        val machoPath = intent.getStringExtra(EXTRA_MACHO_PATH) ?: ""
         val dm = resources.displayMetrics
         if (BirNative.loaded) {
             BirNative.startDisplay(spaceId, dm.widthPixels, dm.heightPixels)
+            baseFrames = BirNative.presentedFrames()
+        }
+
+        if (BirNative.loaded && machoPath.isNotBlank() && File(machoPath).isFile) {
+            val dataDir = File(filesDir, "spaces/$spaceId/root/var/mobile/Containers/Data/Application").apply { mkdirs() }
+            runner.execute {
+                BirNative.runMachO(machoPath, spaceId, dataDir.absolutePath)
+                runOnUiThread { if (!isFinishing) finish() }
+            }
         }
 
         setContent {
@@ -64,12 +81,23 @@ class AppSessionActivity : ComponentActivity() {
                                 holder.addCallback(object : SurfaceHolder.Callback {
                                     override fun surfaceCreated(h: SurfaceHolder) {
                                         if (BirNative.loaded) BirNative.attachSurface(h.surface)
+                                        if (!vsyncActive) {
+                                            vsyncActive = true
+                                            Choreographer.getInstance().postFrameCallback(this@AppSessionActivity)
+                                        }
                                     }
                                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) = Unit
                                     override fun surfaceDestroyed(h: SurfaceHolder) {
+                                        vsyncActive = false
                                         if (BirNative.loaded) BirNative.attachSurface(null)
                                     }
                                 })
+                                setOnTouchListener { _, ev ->
+                                    if (BirNative.loaded && ev.actionMasked == MotionEvent.ACTION_UP) {
+                                        BirNative.sendTouch(ev.x.toInt(), ev.y.toInt())
+                                    }
+                                    true
+                                }
                             }
                         },
                     )
@@ -105,8 +133,21 @@ class AppSessionActivity : ComponentActivity() {
         }
     }
 
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!vsyncActive) return
+        if (BirNative.loaded && !ready && BirNative.presentedFrames() > baseFrames) {
+            ready = true
+        }
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
     override fun onDestroy() {
-        if (BirNative.loaded) BirNative.attachSurface(null)
+        vsyncActive = false
+        if (BirNative.loaded) {
+            BirNative.requestQuit()
+            BirNative.attachSurface(null)
+        }
+        runner.shutdownNow()
         super.onDestroy()
     }
 }
