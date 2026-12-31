@@ -521,6 +521,159 @@ int main() {
     bir::cg_paint_view_tree(ivfb.data(), 8 * 4, 8, 8, iv, 0, 0);
     CHECK(ivfb[0] == 10 && ivfb[1] == 20 && ivfb[2] == 30 && ivfb[3] == 255, "UIImageView RGBA blit");
 
-    printf("[bir_unit_tests] ALL 26 M10 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 27. Security.framework Keychain 磁盘持久化（Library/Keychain/items.kv）+ CommonCrypto RFC 1321 CC_MD5
+    auto pMd5 = reinterpret_cast<uint8_t* (*)(const void*, uint32_t, uint8_t*)>(bir_resolve_symbol("_CC_MD5"));
+    uint8_t md5_out[16]{};
+    CHECK(pMd5 && pMd5("abc", 3, md5_out) == md5_out &&
+          md5_out[0] == 0x90u && md5_out[1] == 0x01u && md5_out[2] == 0x50u && md5_out[15] == 0x72u,
+          "CC_MD5 RFC 1321 vector");
+
+    std::string kc_dir = "/tmp/bir_kc_test_" + std::to_string(getpid());
+    std::string kc_other = "/tmp/bir_kc_other_" + std::to_string(getpid());
+    mkdir(kc_dir.c_str(), 0755);
+    mkdir(kc_other.c_str(), 0755);
+    BirRuntimeConfig cfg_kc{"kc_test", "", kc_dir.c_str(), ""};
+    bir_runtime_init(&cfg_kc);
+    const uint8_t kc_tok[] = {'M','1','1','_','T','O','K','E','N',0x00,0xAB,0xCD};
+    void* kq = cfDictNew(nullptr, 0, nullptr, nullptr);
+    cfDictSet(kq, cfCreate(nullptr, "svce", 0), cfCreate(nullptr, "com.berry.m11", 0));
+    cfDictSet(kq, cfCreate(nullptr, "acct", 0), cfCreate(nullptr, "oauth", 0));
+    cfDictSet(kq, cfCreate(nullptr, "v_Data", 0), mkData(nsDataCls, "dataWithBytes:length:", kc_tok, sizeof(kc_tok)));
+    CHECK(kcAdd(kq, nullptr) == 0, "Keychain SecItemAdd to disk");
+    std::string kc_file = kc_dir + "/Library/Keychain/items.kv";
+    CHECK(access(kc_file.c_str(), R_OK) == 0, "Library/Keychain/items.kv exists on disk");
+
+    // 切换空目录清空内存状态，再切回原目录重新初始化，验证从磁盘精准恢复原始字节
+    BirRuntimeConfig cfg_kc_empty{"kc_other", "", kc_other.c_str(), ""};
+    bir_runtime_init(&cfg_kc_empty);
+    void* kc_miss = nullptr;
+    CHECK(kcGet(kq, &kc_miss) == -25300, "Keychain isolated per virtual space");
+    bir_runtime_init(&cfg_kc);
+    void* kc_reloaded = nullptr;
+    CHECK(kcGet(kq, &kc_reloaded) == 0 && kc_reloaded != nullptr, "Keychain SecItemCopyMatching after re-init");
+    auto dataBytesImp = reinterpret_cast<const void* (*)(void*, const char*)>(bir_objc_lookup_imp(kc_reloaded, "bytes"));
+    CHECK(dLen(kc_reloaded, "length") == sizeof(kc_tok) && dataBytesImp &&
+          memcmp(dataBytesImp(kc_reloaded, "bytes"), kc_tok, sizeof(kc_tok)) == 0,
+          "Keychain persisted exact binary bytes");
+    unlink(kc_file.c_str());
+    rmdir((kc_dir + "/Library/Keychain").c_str());
+    rmdir((kc_dir + "/Library").c_str());
+    rmdir(kc_dir.c_str());
+    rmdir(kc_other.c_str());
+
+    // 28. UITextField 键盘输入 + UISwitch 开关 + UIAlertController / UIAlertAction Apple Block 回调
+    void* tfCls = getCls("UITextField");
+    CHECK(tfCls != nullptr, "UITextField class registered");
+    auto tfNew = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(tfCls, "new"));
+    auto* tf = static_cast<bir::BirViewObj*>(tfNew(tfCls, "new"));
+    CHECK(tf != nullptr, "UITextField new");
+    auto tfBecome = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(tf, "becomeFirstResponder"));
+    auto tfIsFirst = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(tf, "isFirstResponder"));
+    auto tfText = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(tf, "text"));
+    CHECK(tfBecome(tf, "becomeFirstResponder") == 1 && tfIsFirst(tf, "isFirstResponder") == 1,
+          "UITextField becomeFirstResponder");
+    bir::uikit_dispatch_text("HI");
+    void* tfOut = tfText(tf, "text");
+    CHECK(tfOut && strcmp(bir::nsstring_to_cstr(tfOut), "HI") == 0 && tf->text == "HI",
+          "UITextField live uikit_dispatch_text");
+    bir::uikit_dispatch_text("\b!");
+    CHECK(strcmp(bir::nsstring_to_cstr(tfText(tf, "text")), "H!") == 0, "UITextField UTF-8 backspace");
+
+    void* swCls = getCls("UISwitch");
+    CHECK(swCls != nullptr, "UISwitch class registered");
+    auto swNew = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(swCls, "new"));
+    auto* sw = static_cast<bir::BirViewObj*>(swNew(swCls, "new"));
+    auto swIsOn = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(sw, "isOn"));
+    auto swSetOn = reinterpret_cast<void (*)(void*, const char*, int)>(bir_objc_lookup_imp(sw, "setOn:"));
+    CHECK(sw && swIsOn(sw, "isOn") == 0, "UISwitch default OFF");
+    swSetOn(sw, "setOn:", 1);
+    CHECK(swIsOn(sw, "isOn") == 1, "UISwitch setOn:YES");
+    swSetOn(sw, "setOn:", 0);
+    CHECK(swIsOn(sw, "isOn") == 0, "UISwitch setOn:NO");
+
+    struct AlertBlkDesc { uintptr_t res, sz; } alertDesc{0, sizeof(void*) * 7};
+    struct AlertBlk {
+        void* isa; int32_t flags, res;
+        void (*invoke)(void*, void*);
+        AlertBlkDesc* d;
+        int* hits;
+        void** got_action;
+    };
+    int alert_hits = 0;
+    void* alert_got_act = nullptr;
+    AlertBlk alertBlk{
+        bir_resolve_symbol("__NSConcreteStackBlock"), 0, 0,
+        +[](void* b, void* action_obj) {
+            auto* ab = static_cast<AlertBlk*>(b);
+            (*ab->hits)++;
+            *ab->got_action = action_obj;
+        },
+        &alertDesc, &alert_hits, &alert_got_act
+    };
+    void* actCls = getCls("UIAlertAction");
+    void* acCls = getCls("UIAlertController");
+    CHECK(actCls && acCls, "UIAlertAction & UIAlertController registered");
+    auto actMake = reinterpret_cast<void* (*)(void*, const char*, void*, int64_t, void*)>(
+        bir_objc_lookup_imp(actCls, "actionWithTitle:style:handler:"));
+    void* okAct = actMake(actCls, "actionWithTitle:style:handler:", cfCreate(nullptr, "OK", 0), 0, &alertBlk);
+    auto acMake = reinterpret_cast<void* (*)(void*, const char*, void*, void*, int64_t)>(
+        bir_objc_lookup_imp(acCls, "alertControllerWithTitle:message:preferredStyle:"));
+    void* ac = acMake(acCls, "alertControllerWithTitle:message:preferredStyle:",
+                      cfCreate(nullptr, "Notice", 0), cfCreate(nullptr, "M11 Ready", 0), 1);
+    auto acAdd = reinterpret_cast<void (*)(void*, const char*, void*)>(bir_objc_lookup_imp(ac, "addAction:"));
+    auto acTrig = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(
+        bir_objc_lookup_imp(ac, "triggerActionAtIndex:"));
+    acAdd(ac, "addAction:", okAct);
+    acTrig(ac, "triggerActionAtIndex:", 0);
+    CHECK(alert_hits == 1 && alert_got_act == okAct, "UIAlertController triggered UIAlertAction Apple Block");
+
+    // 29. Metal MTLTextureDescriptor + MTLTexture + MTLRenderPassDescriptor (clearColor) + 2D 三角形光栅化
+    void* tdCls = getCls("MTLTextureDescriptor");
+    void* rpdCls = getCls("MTLRenderPassDescriptor");
+    CHECK(tdCls && rpdCls, "MTLTextureDescriptor & MTLRenderPassDescriptor registered");
+    auto tdMake = reinterpret_cast<void* (*)(void*, const char*, uint64_t, uint64_t, uint64_t, int)>(
+        bir_objc_lookup_imp(tdCls, "texture2DDescriptorWithPixelFormat:width:height:mipmapped:"));
+    void* texDesc = tdMake(tdCls, "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", 70, 32, 32, 0);
+    auto newTexImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+        bir_objc_lookup_imp(mtlDev, "newTextureWithDescriptor:"));
+    void* tex = newTexImp(mtlDev, "newTextureWithDescriptor:", texDesc);
+    auto texW = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(tex, "width"));
+    auto texH = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(tex, "height"));
+    CHECK(tex && texW(tex, "width") == 32 && texH(tex, "height") == 32, "MTLDevice newTextureWithDescriptor:");
+
+    auto rpdMake = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(rpdCls, "renderPassDescriptor"));
+    void* rpd = rpdMake(rpdCls, "renderPassDescriptor");
+    auto rpdSetTex = reinterpret_cast<void (*)(void*, const char*, void*)>(
+        bir_objc_lookup_imp(rpd, "setColorAttachmentTexture:"));
+    auto rpdSetClr = reinterpret_cast<void (*)(void*, const char*, double, double, double, double)>(
+        bir_objc_lookup_imp(rpd, "setClearColorRed:green:blue:alpha:"));
+    rpdSetTex(rpd, "setColorAttachmentTexture:", tex);
+    rpdSetClr(rpd, "setClearColorRed:green:blue:alpha:", 0.0, 0.0, 1.0, 1.0);
+
+    const float tri_ndc[6] = {0.0f, 0.6f, -0.6f, -0.6f, 0.6f, -0.6f};
+    void* triBuf = newB(mtlDev, "newBufferWithBytes:length:options:", tri_ndc, sizeof(tri_ndc), 0);
+    void* cb2 = cmdBufImp(mq, "commandBuffer");
+    void* enc2 = encImp(cb2, "renderCommandEncoderWithDescriptor:", rpd);
+    auto setVbImp = reinterpret_cast<void (*)(void*, const char*, void*, uint64_t, uint64_t)>(
+        bir_objc_lookup_imp(enc2, "setVertexBuffer:offset:atIndex:"));
+    setVbImp(enc2, "setVertexBuffer:offset:atIndex:", triBuf, 0, 0);
+    drawImp(enc2, "drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+    endImp(enc2, "endEncoding");
+    comImp(cb2, "commit");
+
+    auto pixDataImp = reinterpret_cast<uint8_t* (*)(void*, const char*)>(bir_objc_lookup_imp(tex, "pixelData"));
+    const uint8_t* raw_px = pixDataImp(tex, "pixelData");
+    CHECK(raw_px && raw_px[0] == 0 && raw_px[1] == 0 && raw_px[2] == 255 && raw_px[3] == 255,
+          "MTLRenderPassDescriptor clearColor at corner (0,0)");
+    struct TestMtlRegion { uint64_t ox, oy, oz, w, h, d; } full_reg{0, 0, 0, 32, 32, 1};
+    std::vector<uint8_t> readback(32 * 32 * 4, 0);
+    auto getBytesImp = reinterpret_cast<void (*)(void*, const char*, void*, uint64_t, const TestMtlRegion*, uint64_t)>(
+        bir_objc_lookup_imp(tex, "getBytes:bytesPerRow:fromRegion:mipmapLevel:"));
+    getBytesImp(tex, "getBytes:bytesPerRow:fromRegion:mipmapLevel:", readback.data(), 32 * 4, &full_reg, 0);
+    const uint8_t* tri_center = readback.data() + (16 * 32 + 16) * 4;
+    CHECK(tri_center[0] > 40 && tri_center[1] > 40 && tri_center[2] > 40 && tri_center[3] == 255,
+          "MTLRenderCommandEncoder rasterized Gouraud triangle at center (16,16)");
+
+    printf("[bir_unit_tests] ALL 29 M11 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

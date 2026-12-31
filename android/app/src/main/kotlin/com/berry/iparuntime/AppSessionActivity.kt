@@ -16,26 +16,55 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.berry.iparuntime.ui.BerryMaterialTheme
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
+import kotlinx.coroutines.launch
 
 /** 全屏沉浸式 iOS 应用会话窗口：Edge-to-Edge SurfaceView + 实时 Mach-O 启动、触摸回传与首帧淡出。 */
 class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
@@ -73,6 +102,9 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
 
         setContent {
             BerryMaterialTheme {
+                var showKeyboardSheet by remember { mutableStateOf(false) }
+                val isZh = remember { Locale.getDefault().language.equals("zh", ignoreCase = true) }
+
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -128,6 +160,39 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
                             }
                         }
                     }
+
+                    // M3 Expressive 顶部右侧悬浮软键盘胶囊按钮（透明安全区适配）
+                    FilledTonalIconButton(
+                        onClick = { showKeyboardSheet = true },
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(top = 8.dp, end = 12.dp)
+                            .size(width = 48.dp, height = 36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = if (isZh) "打开软键盘" else "Open keyboard",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    if (showKeyboardSheet) {
+                        SoftKeyboardSheet(
+                            isZh = isZh,
+                            onSend = { input ->
+                                if (BirNative.loaded) {
+                                    BirNative.sendText(input)
+                                }
+                            },
+                            onDismiss = { showKeyboardSheet = false },
+                        )
+                    }
                 }
             }
         }
@@ -149,5 +214,89 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
         }
         runner.shutdownNow()
         super.onDestroy()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SoftKeyboardSheet(
+    isZh: Boolean,
+    onSend: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val focusRequester = remember { FocusRequester() }
+    var input by remember { mutableStateOf("") }
+
+    val submitAndClose: () -> Unit = {
+        val text = input
+        if (text.isNotEmpty()) {
+            onSend(text)
+            input = ""
+            scope.launch {
+                sheetState.hide()
+            }.invokeOnCompletion {
+                onDismiss()
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        LaunchedEffect(Unit) {
+            runCatching { focusRequester.requestFocus() }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = if (isZh) "软键盘输入" else "Soft Keyboard",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+                shape = RoundedCornerShape(18.dp),
+                placeholder = {
+                    Text(if (isZh) "输入要发送到应用的文本…" else "Type text to send…")
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitAndClose() }),
+            )
+            FilledTonalButton(
+                onClick = submitAndClose,
+                enabled = input.isNotEmpty(),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (isZh) "发送" else "Send",
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
     }
 }

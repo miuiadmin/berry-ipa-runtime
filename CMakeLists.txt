@@ -36,6 +36,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
     core/frameworks/uikit.cc
+    core/frameworks/uikit_controls.cc
     core/frameworks/metal_vk.cc
     core/frameworks/coreaudio.cc
     core/frameworks/security_crypto.cc

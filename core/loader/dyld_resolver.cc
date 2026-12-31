@@ -14,6 +14,7 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_network_and_runloop_classes();
     bir::register_coregraphics_classes();
     bir::register_uikit_classes();
+    bir::register_uikit_controls_classes();
     bir::register_metal_classes();
     bir::register_security_and_displaylink_classes();
 }

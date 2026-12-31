@@ -229,6 +229,15 @@ JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_sendTouch(JNIEnv*
     return bir::uikit_dispatch_touch((int)x, (int)y) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_sendText(JNIEnv* env, jclass, jstring jText) {
+    if (!jText) return;
+    const char* s = env->GetStringUTFChars(jText, nullptr);
+    if (s) {
+        bir::uikit_dispatch_text(s);
+        env->ReleaseStringUTFChars(jText, s);
+    }
+}
+
 JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_requestQuit(JNIEnv*, jclass) {
     bir::uikit_request_quit();
 }

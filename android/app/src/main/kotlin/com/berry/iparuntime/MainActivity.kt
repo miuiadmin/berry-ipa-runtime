@@ -91,6 +91,7 @@ object BirNative {
     @JvmStatic external fun runMachO(path: String, spaceId: String, dataDir: String): Int
     @JvmStatic external fun presentedFrames(): Long
     @JvmStatic external fun sendTouch(x: Int, y: Int): Boolean
+    @JvmStatic external fun sendText(text: String)
     @JvmStatic external fun requestQuit()
     @JvmStatic external fun installIpa(baseDir: String, spaceId: String, ipaPath: String): String
     @JvmStatic external fun listApps(baseDir: String, spaceId: String): String

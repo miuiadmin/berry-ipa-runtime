@@ -1,10 +1,13 @@
-// Security.framework Keychain 垫片 + CommonCrypto (纯 C++20 FIPS 180-4 SHA-256) +
+// Security.framework 持久化 Keychain 垫片 + CommonCrypto (纯 C++20 FIPS 180-4 SHA-256 / RFC 1321 MD5) +
 // QuartzCore CADisplayLink 60Hz 帧回调支持
+#include "bir/darwin.h"
 #include "bir/objc.h"
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -30,6 +33,7 @@ constexpr uint32_t kSha256K[64] = {
 };
 
 inline uint32_t rotr32(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+inline uint32_t rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
 
 uint8_t* darwin_CC_SHA256(const void* data, uint32_t len, uint8_t* md) {
     static uint8_t fallback[32];
@@ -81,9 +85,171 @@ uint8_t* darwin_CC_SHA256(const void* data, uint32_t len, uint8_t* md) {
     return out;
 }
 
-// ---- Security.framework Keychain（按虚拟空间内存态存储）----
+// ---- CommonCrypto: 标准 RFC 1321 MD5（零外部加密库依赖）----
+constexpr uint32_t kMd5K[64] = {
+    0xd76aa478u,0xe8c7b756u,0x242070dbu,0xc1bdceeeu,0xf57c0fafu,0x4787c62au,0xa8304613u,0xfd469501u,
+    0x698098d8u,0x8b44f7afu,0xffff5bb1u,0x895cd7beu,0x6b901122u,0xfd987193u,0xa679438eu,0x49b40821u,
+    0xf61e2562u,0xc040b340u,0x265e5a51u,0xe9b6c7aau,0xd62f105du,0x02441453u,0xd8a1e681u,0xe7d3fbc8u,
+    0x21e1cde6u,0xc33707d6u,0xf4d50d87u,0x455a14edu,0xa9e3e905u,0xfcefa3f8u,0x676f02d9u,0x8d2a4c8au,
+    0xfffa3942u,0x8771f681u,0x6d9d6122u,0xfde5380cu,0xa4beea44u,0x4bdecfa9u,0xf6bb4b60u,0xbebfbc70u,
+    0x289b7ec6u,0xeaa127fau,0xd4ef3085u,0x04881d05u,0xd9d4d039u,0xe6db99e5u,0x1fa27cf8u,0xc4ac5665u,
+    0xf4292244u,0x432aff97u,0xab9423a7u,0xfc93a039u,0x655b59c3u,0x8f0ccc92u,0xffeff47du,0x85845dd1u,
+    0x6fa87e4fu,0xfe2ce6e0u,0xa3014314u,0x4e0811a1u,0xf7537e82u,0xbd3af235u,0x2ad7d2bbu,0xeb86d391u
+};
+
+constexpr int kMd5S[64] = {
+    7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,
+    5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,
+    4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,
+    6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21
+};
+
+uint8_t* darwin_CC_MD5(const void* data, uint32_t len, uint8_t* md) {
+    static uint8_t fallback[16];
+    uint8_t* out = md ? md : fallback;
+
+    uint32_t h[4] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u};
+
+    std::vector<uint8_t> msg(len);
+    if (data && len) memcpy(msg.data(), data, len);
+    msg.push_back(0x80u);
+    while ((msg.size() % 64u) != 56u) msg.push_back(0u);
+    uint64_t bit_len = static_cast<uint64_t>(len) * 8ull;
+    for (int i = 0; i < 8; i++) msg.push_back(static_cast<uint8_t>((bit_len >> (i * 8)) & 0xffu));
+
+    for (size_t off = 0; off < msg.size(); off += 64u) {
+        uint32_t m[16];
+        for (int i = 0; i < 16; i++) {
+            const uint8_t* p = msg.data() + off + static_cast<size_t>(i) * 4u;
+            m[i] = static_cast<uint32_t>(p[0]) |
+                   (static_cast<uint32_t>(p[1]) << 8) |
+                   (static_cast<uint32_t>(p[2]) << 16) |
+                   (static_cast<uint32_t>(p[3]) << 24);
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+        for (int i = 0; i < 64; i++) {
+            uint32_t f = 0;
+            int g = 0;
+            if (i < 16) {
+                f = (b & c) | ((~b) & d);
+                g = i;
+            } else if (i < 32) {
+                f = (d & b) | ((~d) & c);
+                g = (5 * i + 1) % 16;
+            } else if (i < 48) {
+                f = b ^ c ^ d;
+                g = (3 * i + 5) % 16;
+            } else {
+                f = c ^ (b | (~d));
+                g = (7 * i) % 16;
+            }
+            uint32_t tmp = d;
+            d = c;
+            c = b;
+            b = b + rotl32(a + f + kMd5K[i] + m[g], kMd5S[i]);
+            a = tmp;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    }
+
+    for (int i = 0; i < 4; i++) {
+        out[i * 4 + 0] = static_cast<uint8_t>(h[i]);
+        out[i * 4 + 1] = static_cast<uint8_t>(h[i] >> 8);
+        out[i * 4 + 2] = static_cast<uint8_t>(h[i] >> 16);
+        out[i * 4 + 3] = static_cast<uint8_t>(h[i] >> 24);
+    }
+    return out;
+}
+
+// ---- Security.framework Keychain（按虚拟空间持久化存储 Library/Keychain/items.kv）----
 std::mutex g_kc_mu;
 std::unordered_map<std::string, std::vector<uint8_t>> g_keychain;
+std::string g_kc_loaded_dir;
+bool g_kc_loaded = false;
+
+void kc_mkdir_p(const std::string& path) {
+    if (path.empty()) return;
+    for (size_t i = 1; i < path.size(); ++i) {
+        if (path[i] == '/') {
+            std::string sub = path.substr(0, i);
+            if (!sub.empty()) mkdir(sub.c_str(), 0755);
+        }
+    }
+    mkdir(path.c_str(), 0755);
+}
+
+std::string kc_hex_encode(const std::vector<uint8_t>& bytes) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2u);
+    for (uint8_t byte_val : bytes) {
+        out.push_back(kHex[(byte_val >> 4) & 0x0fu]);
+        out.push_back(kHex[byte_val & 0x0fu]);
+    }
+    return out;
+}
+
+int kc_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool kc_hex_decode(const std::string& hex, std::vector<uint8_t>& out) {
+    if ((hex.size() & 1u) != 0u) return false;
+    out.clear();
+    out.reserve(hex.size() / 2u);
+    for (size_t i = 0; i < hex.size(); i += 2u) {
+        int hi = kc_hex_nibble(hex[i]);
+        int lo = kc_hex_nibble(hex[i + 1u]);
+        if (hi < 0 || lo < 0) return false;
+        out.push_back(static_cast<uint8_t>((hi << 4) | lo));
+    }
+    return true;
+}
+
+void kc_load_from_disk_locked(const std::string& dd) {
+    g_keychain.clear();
+    g_kc_loaded_dir = dd;
+    g_kc_loaded = true;
+    if (dd.empty()) return;
+    std::string path = dd + "/Library/Keychain/items.kv";
+    std::ifstream f(path);
+    if (!f.is_open()) return;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t eq = line.rfind('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string hex = line.substr(eq + 1u);
+        std::vector<uint8_t> raw_bytes;
+        if (kc_hex_decode(hex, raw_bytes)) {
+            g_keychain[std::move(key)] = std::move(raw_bytes);
+        }
+    }
+}
+
+void kc_ensure_loaded_locked() {
+    const std::string& dd = runtime_data_dir();
+    if (!g_kc_loaded || g_kc_loaded_dir != dd) {
+        kc_load_from_disk_locked(dd);
+    }
+}
+
+void kc_save_to_disk_locked() {
+    const std::string& dd = runtime_data_dir();
+    if (dd.empty()) return;
+    std::string kc_dir = dd + "/Library/Keychain";
+    kc_mkdir_p(kc_dir);
+    std::string path = kc_dir + "/items.kv";
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    for (const auto& entry : g_keychain) {
+        f << entry.first << '=' << kc_hex_encode(entry.second) << '\n';
+    }
+}
 
 std::string kc_key(const void* query) {
     if (!query) return "";
@@ -101,8 +267,10 @@ int32_t sec_SecItemAdd(const void* attrs, void**) {
     if (it == m.end() || !it->second) return -50;
     std::string k = kc_key(attrs);
     std::lock_guard<std::mutex> lk(g_kc_mu);
+    kc_ensure_loaded_locked();
     if (g_keychain.count(k)) return -25299; // errSecDuplicateItem
     g_keychain[k] = static_cast<const BirDataObj*>(it->second)->bytes;
+    kc_save_to_disk_locked();
     return 0;
 }
 
@@ -110,6 +278,7 @@ int32_t sec_SecItemCopyMatching(const void* query, void** result) {
     if (!query) return -50;
     std::string k = kc_key(query);
     std::lock_guard<std::mutex> lk(g_kc_mu);
+    kc_ensure_loaded_locked();
     auto it = g_keychain.find(k);
     if (it == g_keychain.end()) return -25300; // errSecItemNotFound
     if (result) {
@@ -129,8 +298,10 @@ int32_t sec_SecItemUpdate(const void* query, const void* attrs) {
     if (vit == m.end() || !vit->second) return -50;
     std::string k = kc_key(query);
     std::lock_guard<std::mutex> lk(g_kc_mu);
+    kc_ensure_loaded_locked();
     if (!g_keychain.count(k)) return -25300;
     g_keychain[k] = static_cast<const BirDataObj*>(vit->second)->bytes;
+    kc_save_to_disk_locked();
     return 0;
 }
 
@@ -138,7 +309,10 @@ int32_t sec_SecItemDelete(const void* query) {
     if (!query) return -50;
     std::string k = kc_key(query);
     std::lock_guard<std::mutex> lk(g_kc_mu);
-    return g_keychain.erase(k) ? 0 : -25300;
+    kc_ensure_loaded_locked();
+    if (!g_keychain.erase(k)) return -25300;
+    kc_save_to_disk_locked();
+    return 0;
 }
 
 // ---- QuartzCore CADisplayLink ----
@@ -169,6 +343,10 @@ void imp_DL_invalidate(void* self, const char*) {
 } // namespace
 
 void register_security_and_displaylink_classes() {
+    {
+        std::lock_guard<std::mutex> lk(g_kc_mu);
+        kc_load_from_disk_locked(runtime_data_dir());
+    }
     auto* nsObj = objc_register_builtin_class("NSObject", nullptr);
     g_dl_cls = objc_register_builtin_class("CADisplayLink", nsObj);
     objc_add_class_method(g_dl_cls, "displayLinkWithTarget:selector:", reinterpret_cast<void*>(imp_DL_make));
@@ -193,6 +371,7 @@ size_t displaylink_tick_vsync() {
 
 extern "C" void* bir_resolve_security_symbol(const char* s) {
     if (strcmp(s, "CC_SHA256") == 0) return reinterpret_cast<void*>(bir::darwin_CC_SHA256);
+    if (strcmp(s, "CC_MD5") == 0) return reinterpret_cast<void*>(bir::darwin_CC_MD5);
     if (strcmp(s, "SecItemAdd") == 0) return reinterpret_cast<void*>(bir::sec_SecItemAdd);
     if (strcmp(s, "SecItemCopyMatching") == 0) return reinterpret_cast<void*>(bir::sec_SecItemCopyMatching);
     if (strcmp(s, "SecItemUpdate") == 0) return reinterpret_cast<void*>(bir::sec_SecItemUpdate);
