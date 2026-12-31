@@ -25,14 +25,14 @@ struct DyldChainedStartsInImage {
     // uint32_t seg_info_offset[seg_count];
 };
 
-struct DyldChainedStartsInSegment {
+struct __attribute__((packed)) DyldChainedStartsInSegment {
     uint32_t size;
     uint16_t page_size;
     uint16_t pointer_format;
     uint64_t segment_offset;
     uint32_t max_valid_pointer;
     uint16_t page_count;
-    // uint16_t page_start[page_count];
+    // uint16_t page_start[page_count] 紧随其后（精确偏移 +22，符合 Apple <mach-o/fixup-chains.h>）
 };
 
 struct LinkeditDataCommand {

@@ -10,10 +10,12 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::set_runtime_config(cfg);
     bir::objc_init_runtime();
     bir::register_foundation_classes();
+    bir::register_foundation_ext_classes();
     bir::register_network_and_runloop_classes();
     bir::register_coregraphics_classes();
     bir::register_uikit_classes();
     bir::register_metal_classes();
+    bir::register_security_and_displaylink_classes();
 }
 
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
@@ -22,6 +24,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     // 优先命中应用内嵌已装载的第三方 .framework / .dylib 导出符号
     if (void* p = bir_resolve_loaded_dylib_symbol(s)) return p;
     if (void* p = bir_resolve_objc_symbol(s)) return p;
+    if (void* p = bir_resolve_blocks_symbol(s)) return p;
     if (void* p = bir_resolve_swift_symbol(s)) return p;
     if (void* p = bir_resolve_mach_symbol(s)) return p;
     if (void* p = bir_resolve_dispatch_symbol(s)) return p;
@@ -31,6 +34,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_uikit_symbol(s)) return p;
     if (void* p = bir_resolve_metal_symbol(s)) return p;
     if (void* p = bir_resolve_audio_symbol(s)) return p;
+    if (void* p = bir_resolve_security_symbol(s)) return p;
     if (void* p = bir_resolve_darwin_symbol(s)) return p;
     return nullptr;
 }

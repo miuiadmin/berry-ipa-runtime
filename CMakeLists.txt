@@ -11,10 +11,12 @@ option(BIR_BUILD_ANDROID_JNI "Build Android NDK JNI bridge library" OFF)
 
 set(BIR_CORE_SOURCES
     core/ipa/zip_reader.cc
+    core/ipa/deflate_min.cc
     core/ipa/plist.cc
     core/ipa/cgbi.cc
     core/ipa/macho_inspect.cc
     core/ipa/ipa_bundle.cc
+    core/ipa/ipa_installer.cc
     core/loader/macho_loader.cc
     core/loader/chained_fixups.cc
     core/loader/dylib_loader.cc
@@ -26,17 +28,20 @@ set(BIR_CORE_SOURCES
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
     core/objc/objc_sections.cc
+    core/objc/blocks.cc
     core/swift/swift_runtime.cc
     core/frameworks/corefoundation.cc
     core/frameworks/foundation.cc
+    core/frameworks/foundation_ext.cc
     core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
     core/frameworks/uikit.cc
     core/frameworks/metal_vk.cc
     core/frameworks/coreaudio.cc
+    core/frameworks/security_crypto.cc
 )
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)
     list(APPEND BIR_CORE_SOURCES core/objc/objc_msg_arm64.S)
     add_compile_definitions(BIR_ARCH_ARM64=1)
 endif()

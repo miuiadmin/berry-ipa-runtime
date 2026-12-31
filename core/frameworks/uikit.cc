@@ -14,6 +14,10 @@
 #include <unordered_map>
 #include <vector>
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
 namespace bir {
 
 const std::string& runtime_space_id();
@@ -54,13 +58,52 @@ void imp_UIView_addSubview(void* self, const char*, void* sub) {
     if (self && sub) static_cast<BirViewObj*>(self)->subviews.push_back(static_cast<BirViewObj*>(sub));
 }
 
-// UILabel / UIButton
+// UILabel / UIButton（直接写入 BirViewObj::text，由 CoreGraphics 内建字体光栅化上屏）
 void imp_UILabel_setText(void* self, const char*, void* ns_str) {
-    if (self) g_view_texts[static_cast<BirViewObj*>(self)] = nsstring_to_cstr(ns_str);
+    if (self) static_cast<BirViewObj*>(self)->text = nsstring_to_cstr(ns_str);
+}
+void imp_UILabel_setTextColor(void* self, const char*, void* color) {
+    if (!self || !color) return;
+    auto* c = static_cast<BirColorObj*>(color);
+    auto ch = [](float f) -> uint32_t {
+        int v = (int)(f * 255.f + 0.5f);
+        return (uint32_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
+    };
+    static_cast<BirViewObj*>(self)->text_rgba = ch(c->r) | (ch(c->g) << 8) | (ch(c->b) << 16) | (ch(c->a) << 24);
 }
 void imp_UIButton_setTitle(void* self, const char*, void* ns_str, uint64_t) {
-    if (self) g_view_texts[static_cast<BirViewObj*>(self)] = nsstring_to_cstr(ns_str);
+    if (self) static_cast<BirViewObj*>(self)->text = nsstring_to_cstr(ns_str);
 }
+void* imp_UIView_layer(void* self, const char*) { return self; }
+void  imp_UIView_setCornerRadius(void* self, const char*, double r) {
+    if (self) static_cast<BirViewObj*>(self)->corner_radius = (float)r;
+}
+
+// UINavigationController
+struct NavControllerObj { ViewControllerObj base; std::vector<void*> stack; };
+void* imp_Nav_alloc(void* cls, const char*) {
+    auto* n = new NavControllerObj(); n->base.hdr.isa = static_cast<ObjcClass*>(cls); return n;
+}
+void* imp_Nav_initWithRoot(void* self, const char*, void* root_vc) {
+    auto* n = static_cast<NavControllerObj*>(self);
+    if (root_vc) n->stack.push_back(root_vc);
+    return n;
+}
+void imp_Nav_push(void* self, const char*, void* vc, int) {
+    if (self && vc) static_cast<NavControllerObj*>(self)->stack.push_back(vc);
+}
+void* imp_Nav_pop(void* self, const char*, int) {
+    auto* n = static_cast<NavControllerObj*>(self);
+    if (n->stack.size() <= 1) return nullptr;
+    void* popped = n->stack.back();
+    n->stack.pop_back();
+    return popped;
+}
+void* imp_Nav_top(void* self, const char*) {
+    auto* n = static_cast<NavControllerObj*>(self);
+    return n->stack.empty() ? nullptr : n->stack.back();
+}
+void imp_Table_reloadData(void*, const char*) {}
 void imp_UIButton_addTarget(void* self, const char*, void* target, const char* action, uint64_t events) {
     if (self && target && action) {
         g_btn_actions[static_cast<BirViewObj*>(self)].push_back({target, action, events});
@@ -134,7 +177,12 @@ bool hit_test_and_fire(const BirViewObj* v, int tx, int ty, int ox, int oy) {
 }
 
 int connect_host() {
+#ifdef SOCK_CLOEXEC
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+#else
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
     if (fd < 0) return -1;
     sockaddr_un addr{}; addr.sun_family = AF_UNIX;
     std::string nm = "bir_disp_" + runtime_space_id();
@@ -227,9 +275,16 @@ void register_uikit_classes() {
     objc_add_instance_method(g_uiview_cls, "initWithFrame:", reinterpret_cast<void*>(imp_UIView_initWithFrame));
     objc_add_instance_method(g_uiview_cls, "setBackgroundColor:", reinterpret_cast<void*>(imp_UIView_setBg));
     objc_add_instance_method(g_uiview_cls, "addSubview:", reinterpret_cast<void*>(imp_UIView_addSubview));
+    objc_add_instance_method(g_uiview_cls, "layer", reinterpret_cast<void*>(imp_UIView_layer));
+    objc_add_instance_method(g_uiview_cls, "setCornerRadius:", reinterpret_cast<void*>(imp_UIView_setCornerRadius));
 
     auto* lbl = objc_register_builtin_class("UILabel", g_uiview_cls);
     objc_add_instance_method(lbl, "setText:", reinterpret_cast<void*>(imp_UILabel_setText));
+    objc_add_instance_method(lbl, "setTextColor:", reinterpret_cast<void*>(imp_UILabel_setTextColor));
+
+    auto* scroll = objc_register_builtin_class("UIScrollView", g_uiview_cls);
+    auto* table  = objc_register_builtin_class("UITableView", scroll);
+    objc_add_instance_method(table, "reloadData", reinterpret_cast<void*>(imp_Table_reloadData));
 
     auto* ctrl = objc_register_builtin_class("UIControl", g_uiview_cls);
     objc_add_instance_method(ctrl, "addTarget:action:forControlEvents:", reinterpret_cast<void*>(imp_UIButton_addTarget));
@@ -242,6 +297,13 @@ void register_uikit_classes() {
     objc_add_instance_method(vc, "viewDidLoad", reinterpret_cast<void*>(imp_VC_viewDidLoad));
     objc_add_instance_method(vc, "view", reinterpret_cast<void*>(imp_VC_view));
     objc_add_instance_method(vc, "setView:", reinterpret_cast<void*>(imp_VC_setView));
+
+    auto* nav = objc_register_builtin_class("UINavigationController", vc);
+    objc_add_class_method(nav, "alloc", reinterpret_cast<void*>(imp_Nav_alloc));
+    objc_add_instance_method(nav, "initWithRootViewController:", reinterpret_cast<void*>(imp_Nav_initWithRoot));
+    objc_add_instance_method(nav, "pushViewController:animated:", reinterpret_cast<void*>(imp_Nav_push));
+    objc_add_instance_method(nav, "popViewControllerAnimated:", reinterpret_cast<void*>(imp_Nav_pop));
+    objc_add_instance_method(nav, "topViewController", reinterpret_cast<void*>(imp_Nav_top));
 
     auto* win = objc_register_builtin_class("UIWindow", g_uiview_cls);
     objc_add_instance_method(win, "setRootViewController:", reinterpret_cast<void*>(imp_UIWindow_setRootVC));

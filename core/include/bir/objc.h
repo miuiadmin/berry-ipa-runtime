@@ -32,7 +32,9 @@ struct BirViewObj   {
     ObjcObject hdr;
     BirRect frame{0, 0, 1080, 2400};
     uint32_t bg_rgba = 0xFF26100Bu;
+    uint32_t text_rgba = 0xFFFFFFFFu;
     float corner_radius = 0.f;
+    std::string text;
     std::vector<BirViewObj*> subviews;
 };
 
@@ -43,11 +45,14 @@ void objc_add_class_method(ObjcClass* cls, const char* sel, void* imp);
 void* objc_alloc_object(ObjcClass* cls);
 
 void register_foundation_classes();
+void register_foundation_ext_classes();
 void register_network_and_runloop_classes();
 void register_coregraphics_classes();
 void register_uikit_classes();
 void register_metal_classes();
+void register_security_and_displaylink_classes();
 size_t runloop_pump_once();
+size_t displaylink_tick_vsync();
 
 void uikit_set_key_window(BirViewObj* win);
 BirViewObj* uikit_get_key_window();
@@ -64,6 +69,7 @@ void* bir_objc_lookup_imp(void* obj, const char* sel);
 void* bir_objc_lookup_super2_imp(void* super_struct, const char* sel);
 void* bir_resolve_symbol(const char* darwin_sym);
 void* bir_resolve_objc_symbol(const char* sym);
+void* bir_resolve_blocks_symbol(const char* sym);
 void* bir_resolve_darwin_symbol(const char* sym);
 void* bir_resolve_mach_symbol(const char* sym);
 void* bir_resolve_dispatch_symbol(const char* sym);
@@ -73,6 +79,7 @@ void* bir_resolve_cg_symbol(const char* sym);
 void* bir_resolve_uikit_symbol(const char* sym);
 void* bir_resolve_metal_symbol(const char* sym);
 void* bir_resolve_audio_symbol(const char* sym);
+void* bir_resolve_security_symbol(const char* sym);
 void* bir_resolve_swift_symbol(const char* sym);
 void* bir_resolve_loaded_dylib_symbol(const char* sym);
 }

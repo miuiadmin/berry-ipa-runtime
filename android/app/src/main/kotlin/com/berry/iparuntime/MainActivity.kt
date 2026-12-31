@@ -1,8 +1,12 @@
 package com.berry.iparuntime
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.Surface
+import android.widget.Toast
+import java.io.File
+import java.util.concurrent.Executors
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -82,6 +86,10 @@ object BirNative {
     @JvmStatic external fun startDisplay(spaceId: String, width: Int, height: Int): Boolean
     @JvmStatic external fun attachSurface(surface: Surface?)
     @JvmStatic external fun runMachO(path: String, spaceId: String, dataDir: String): Int
+    @JvmStatic external fun installIpa(baseDir: String, spaceId: String, ipaPath: String): String
+    @JvmStatic external fun listApps(baseDir: String, spaceId: String): String
+    @JvmStatic external fun clearAppData(baseDir: String, spaceId: String, bundleId: String): Boolean
+    @JvmStatic external fun uninstallApp(baseDir: String, spaceId: String, bundleId: String): Boolean
 }
 
 data class SpaceUiItem(val id: String, val name: String)
@@ -89,24 +97,59 @@ data class AppUiItem(val bundleId: String, val label: String, val version: Strin
 
 /**
  * 极薄 Material Design 3 Expressive + Monet 动态取色 Android 宿主壳：
- * 遵循 docs/ui-design.md 规范；所有 iOS 解析与运行逻辑全部交由 C++20 `core/`（BirNative）执行。
+ * 遵循 docs/ui-design.md 规范；所有 .ipa 解析、安装与执行全部交由 C++20 `core/`（BirNative）完成。
  */
 class MainActivity : ComponentActivity() {
+    private val io = Executors.newSingleThreadExecutor()
+    private var activeSpaceIdState by mutableStateOf("default")
+    private var appsState by mutableStateOf<List<AppUiItem>>(emptyList())
+
     private val pickIpa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            // 后续由 C++20 core/ipa/ 直接接管流式解包与校验
-        }
+        if (uri != null) handleImportIpa(uri)
     }
 
     private val pickBase = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            // 可选导入用户自备 iOS IPSW / dyld_shared_cache 底座
+            Toast.makeText(this, "iOS base queued for space $activeSpaceIdState", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun reloadApps(spaceId: String) {
+        if (!BirNative.loaded) { appsState = emptyList(); return }
+        val raw = BirNative.listApps(filesDir.absolutePath, spaceId)
+        appsState = raw.lineSequence().filter { it.isNotBlank() }.mapNotNull { line ->
+            val p = line.split('|')
+            if (p.size >= 5) AppUiItem(p[0], p[1], p[2], p[3], p[4]) else null
+        }.toList()
+    }
+
+    private fun handleImportIpa(uri: Uri) {
+        val sid = activeSpaceIdState
+        io.execute {
+            val tmp = File(cacheDir, "import-${System.currentTimeMillis()}.ipa")
+            val msg = try {
+                contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it, 65536) } }
+                if (BirNative.loaded) BirNative.installIpa(filesDir.absolutePath, sid, tmp.absolutePath) else "ERR|native unavailable"
+            } catch (t: Throwable) {
+                "ERR|${t.message}"
+            } finally {
+                tmp.delete()
+            }
+            runOnUiThread {
+                if (msg.startsWith("OK|")) {
+                    reloadApps(sid)
+                    Toast.makeText(this, "Installed ${msg.split('|').getOrNull(2) ?: "IPA"}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, msg.removePrefix("ERR|"), Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        reloadApps(activeSpaceIdState)
 
         val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.0-ios-wine"
         val defaultLabel = getString(R.string.default_space)
@@ -116,9 +159,18 @@ class MainActivity : ComponentActivity() {
                 SpaceHomeScreen(
                     coreVersion = coreVersion,
                     initialSpaces = remember { listOf(SpaceUiItem("default", defaultLabel)) },
-                    apps = emptyList(),
+                    apps = appsState,
+                    onSpaceChanged = { sid -> activeSpaceIdState = sid; reloadApps(sid) },
                     onImportIpa = { pickIpa.launch(arrayOf("*/*")) },
                     onImportBase = { pickBase.launch(arrayOf("*/*")) },
+                    onClearAppData = { app, sid ->
+                        if (BirNative.loaded) BirNative.clearAppData(filesDir.absolutePath, sid, app.bundleId)
+                        reloadApps(sid)
+                    },
+                    onUninstallApp = { app, sid ->
+                        if (BirNative.loaded) BirNative.uninstallApp(filesDir.absolutePath, sid, app.bundleId)
+                        reloadApps(sid)
+                    },
                     onLaunchApp = { app, spaceId ->
                         startActivity(
                             Intent(this, AppSessionActivity::class.java).apply {
@@ -140,8 +192,11 @@ private fun SpaceHomeScreen(
     coreVersion: String,
     initialSpaces: List<SpaceUiItem>,
     apps: List<AppUiItem>,
+    onSpaceChanged: (String) -> Unit,
     onImportIpa: () -> Unit,
     onImportBase: () -> Unit,
+    onClearAppData: (AppUiItem, String) -> Unit,
+    onUninstallApp: (AppUiItem, String) -> Unit,
     onLaunchApp: (AppUiItem, String) -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -244,7 +299,7 @@ private fun SpaceHomeScreen(
                 for (sp in spaces) {
                     FilterChip(
                         selected = sp.id == activeSpaceId,
-                        onClick = { activeSpaceId = sp.id },
+                        onClick = { activeSpaceId = sp.id; onSpaceChanged(sp.id) },
                         label = { Text(sp.name) },
                         leadingIcon = if (sp.id == activeSpaceId) {
                             { Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) }
@@ -259,6 +314,7 @@ private fun SpaceHomeScreen(
                         val ns = SpaceUiItem("space-$idx", "Space $idx")
                         spaces = spaces + ns
                         activeSpaceId = ns.id
+                        onSpaceChanged(ns.id)
                     },
                     label = { Text(stringResource(R.string.new_space)) },
                     leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -433,7 +489,7 @@ private fun SpaceHomeScreen(
                     Text(stringResource(R.string.launch_app))
                 }
                 FilledTonalButton(
-                    onClick = { managingApp = null },
+                    onClick = { onClearAppData(app, activeSpaceId); managingApp = null },
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -442,7 +498,7 @@ private fun SpaceHomeScreen(
                     Text(stringResource(R.string.clear_data))
                 }
                 FilledTonalButton(
-                    onClick = { managingApp = null },
+                    onClick = { onUninstallApp(app, activeSpaceId); managingApp = null },
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {

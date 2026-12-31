@@ -2,6 +2,7 @@
 // dyld_shared_cache 校验、Darwin sysctl / Mach / GCD、ObjC 2.0、Metal 与 CoreGraphics 2D 绘制。
 #include "bir/cgbi.h"
 #include "bir/darwin.h"
+#include "bir/ipa.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
 #include "bir/plist.h"
@@ -287,6 +288,137 @@ int main() {
     CHECK(center[0] == 255 && center[1] == 0 && center[2] >= 127 && center[3] == 255, "CGContextFillEllipseInRect center");
     CHECK(cgbuf[3] == 0, "CGContextFillEllipseInRect corner transparent");
 
-    printf("[bir_unit_tests] ALL 15 M3 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 16. Apple Blocks 运行时 (_Block_copy / _Block_release) + GCD dispatch_sync
+    struct TestDesc { uintptr_t res, sz; } desc{0, 48};
+    struct TestBlock { void* isa; int32_t flags, res; void (*invoke)(void*); TestDesc* d; int* counter; };
+    int blk_hits = 0;
+    TestBlock sblk{bir_resolve_symbol("__NSConcreteStackBlock"), 0, 0,
+                   +[](void* p) { (*static_cast<TestBlock*>(p)->counter)++; }, &desc, &blk_hits};
+    auto pBcopy = reinterpret_cast<void* (*)(const void*)>(bir_resolve_symbol("__Block_copy"));
+    auto pBrel  = reinterpret_cast<void (*)(const void*)>(bir_resolve_symbol("__Block_release"));
+    auto pSync  = reinterpret_cast<void (*)(void*, void*)>(bir_resolve_symbol("_dispatch_sync"));
+    void* hblk = pBcopy(&sblk);
+    CHECK(hblk && hblk != &sblk, "stack block promoted to heap");
+    pSync(nullptr, hblk);
+    pBrel(hblk);
+    CHECK(blk_hits == 1, "dispatch_sync executed Apple Block");
+
+    // 17. NSJSONSerialization 双向 JSON 解析与序列化
+    const char* jtxt = "{\"app\":\"BerryWine\",\"ver\":2}";
+    void* nsDataCls = getCls("NSData");
+    auto mkData = reinterpret_cast<void* (*)(void*, const char*, const void*, uint64_t)>(
+        bir_objc_lookup_imp(nsDataCls, "dataWithBytes:length:"));
+    void* jdata = mkData(nsDataCls, "dataWithBytes:length:", jtxt, strlen(jtxt));
+    void* jcls = getCls("NSJSONSerialization");
+    auto jParse = reinterpret_cast<void* (*)(void*, const char*, void*, uint64_t, void**)>(
+        bir_objc_lookup_imp(jcls, "JSONObjectWithData:options:error:"));
+    auto jDump = reinterpret_cast<void* (*)(void*, const char*, void*, uint64_t, void**)>(
+        bir_objc_lookup_imp(jcls, "dataWithJSONObject:options:error:"));
+    void* jobj = jParse(jcls, "JSONObjectWithData:options:error:", jdata, 0, nullptr);
+    auto dictGet = reinterpret_cast<void* (*)(void*, const char*, void*)>(bir_objc_lookup_imp(jobj, "objectForKey:"));
+    void* japp = dictGet(jobj, "objectForKey:", cfCreate(nullptr, "app", 0));
+    CHECK(japp && strcmp(bir::nsstring_to_cstr(japp), "BerryWine") == 0, "NSJSONSerialization parse");
+    void* dumped = jDump(jcls, "dataWithJSONObject:options:error:", jobj, 0, nullptr);
+    auto dLen = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(dumped, "length"));
+    CHECK(dumped && dLen(dumped, "length") > 10, "NSJSONSerialization dump");
+
+    // 18. CoreGraphics 内建 5x7 点阵字渲染到 UILabel + UINavigationController 栈
+    std::vector<uint8_t> txtfb(128 * 48 * 4, 0);
+    auto* lbl = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(getCls("UILabel"))));
+    lbl->frame = {0, 0, 128, 48}; lbl->bg_rgba = 0xFF000000u; lbl->text = "IOS"; lbl->text_rgba = 0xFFFFFFFFu;
+    bir::cg_paint_view_tree(txtfb.data(), 128 * 4, 128, 48, lbl, 0, 0);
+    int white_px = 0;
+    for (size_t i = 0; i < txtfb.size(); i += 4) if (txtfb[i] == 255 && txtfb[i + 1] == 255) white_px++;
+    CHECK(white_px > 20, "5x7 bitmap font rasterized UILabel text");
+
+    // 19. 纯 C++20 RFC1951 Inflate（Stored + Fixed Huffman 验证）
+    const uint8_t fixed_hello[] = {0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}; // raw deflate("Hello")
+    std::vector<uint8_t> inf_out;
+    CHECK(bir::inflate_raw_deflate(fixed_hello, sizeof(fixed_hello), inf_out) &&
+          std::string(inf_out.begin(), inf_out.end()) == "Hello", "pure C++20 RFC1951 inflate");
+
+    // 20. CommonCrypto FIPS 180-4 CC_SHA256("abc") 标准向量核验
+    auto pSha256 = reinterpret_cast<uint8_t* (*)(const void*, uint32_t, uint8_t*)>(bir_resolve_symbol("_CC_SHA256"));
+    uint8_t digest[32]{};
+    pSha256("abc", 3, digest);
+    CHECK(digest[0] == 0xba && digest[1] == 0x78 && digest[2] == 0x16 && digest[3] == 0xbf && digest[31] == 0xad,
+          "CC_SHA256 NIST vector");
+
+    // 21. Security.framework Keychain (Add / CopyMatching / Delete) + CADisplayLink VSync
+    auto kcAdd = reinterpret_cast<int32_t (*)(const void*, void**)>(bir_resolve_symbol("_SecItemAdd"));
+    auto kcGet = reinterpret_cast<int32_t (*)(const void*, void**)>(bir_resolve_symbol("_SecItemCopyMatching"));
+    auto kcDel = reinterpret_cast<int32_t (*)(const void*)>(bir_resolve_symbol("_SecItemDelete"));
+    auto cfDictNew = reinterpret_cast<void* (*)(void*, int64_t, const void*, const void*)>(bir_resolve_symbol("_CFDictionaryCreateMutable"));
+    auto cfDictSet = reinterpret_cast<void (*)(void*, const void*, const void*)>(bir_resolve_symbol("_CFDictionarySetValue"));
+    void* q = cfDictNew(nullptr, 0, nullptr, nullptr);
+    cfDictSet(q, cfCreate(nullptr, "svce", 0), cfCreate(nullptr, "com.berry.app", 0));
+    cfDictSet(q, cfCreate(nullptr, "acct", 0), cfCreate(nullptr, "token", 0));
+    cfDictSet(q, cfCreate(nullptr, "v_Data", 0), mkData(nsDataCls, "dataWithBytes:length:", "secret99", 8));
+    CHECK(kcAdd(q, nullptr) == 0, "SecItemAdd");
+    void* got_sec = nullptr;
+    CHECK(kcGet(q, &got_sec) == 0 && got_sec && dLen(got_sec, "length") == 8, "SecItemCopyMatching");
+    CHECK(kcDel(q) == 0 && kcGet(q, &got_sec) == -25300, "SecItemDelete");
+
+    static int g_vsync_ticks = 0;
+    void* dlCls = getCls("CADisplayLink");
+    auto dlMake = reinterpret_cast<void* (*)(void*, const char*, void*, const char*)>(
+        bir_objc_lookup_imp(dlCls, "displayLinkWithTarget:selector:"));
+    void* vsHandlerCls = allocPair(getCls("NSObject"), "VsyncTarget", 0);
+    auto onVs = +[](void*, const char*, void*) { g_vsync_ticks++; };
+    addMeth(vsHandlerCls, "onVsync:", reinterpret_cast<void*>(onVs), "v@:@");
+    void* vsObj = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(vsHandlerCls));
+    void* dl = dlMake(dlCls, "displayLinkWithTarget:selector:", vsObj, "onVsync:");
+    CHECK(dl && bir::displaylink_tick_vsync() == 1 && g_vsync_ticks == 1, "CADisplayLink VSync tick");
+
+    // 22. 端到端纯 C++20 .ipa 安装器（构造合法 STORED .ipa -> install -> list -> clearData -> uninstall）
+    auto make_stored_zip = [](const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files) {
+        std::vector<uint8_t> out, cd;
+        auto w16 = [](std::vector<uint8_t>& v, uint16_t x) { v.push_back(x & 0xff); v.push_back(x >> 8); };
+        auto w32 = [](std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; i++) v.push_back((x >> (i * 8)) & 0xff); };
+        for (const auto& f : files) {
+            uint32_t loff = (uint32_t)out.size();
+            w32(out, 0x04034b50u); w16(out, 20); w16(out, 0); w16(out, 0); w16(out, 0); w16(out, 0);
+            w32(out, 0); w32(out, (uint32_t)f.second.size()); w32(out, (uint32_t)f.second.size());
+            w16(out, (uint16_t)f.first.size()); w16(out, 0);
+            out.insert(out.end(), f.first.begin(), f.first.end());
+            out.insert(out.end(), f.second.begin(), f.second.end());
+
+            w32(cd, 0x02014b50u); w16(cd, 20); w16(cd, 20); w16(cd, 0); w16(cd, 0); w16(cd, 0); w16(cd, 0);
+            w32(cd, 0); w32(cd, (uint32_t)f.second.size()); w32(cd, (uint32_t)f.second.size());
+            w16(cd, (uint16_t)f.first.size()); w16(cd, 0); w16(cd, 0); w16(cd, 0); w16(cd, 0); w32(cd, 0);
+            w32(cd, loff);
+            cd.insert(cd.end(), f.first.begin(), f.first.end());
+        }
+        uint32_t cdoff = (uint32_t)out.size();
+        out.insert(out.end(), cd.begin(), cd.end());
+        w32(out, 0x06054b50u); w16(out, 0); w16(out, 0);
+        w16(out, (uint16_t)files.size()); w16(out, (uint16_t)files.size());
+        w32(out, (uint32_t)cd.size()); w32(out, cdoff); w16(out, 0);
+        return out;
+    };
+    const char* ipa_plist = "<plist><dict><key>CFBundleIdentifier</key><string>com.berry.cppipa</string>"
+                            "<key>CFBundleDisplayName</key><string>BerryIPA</string>"
+                            "<key>CFBundleExecutable</key><string>BerryIPA</string>"
+                            "<key>CFBundleShortVersionString</key><string>2.0</string></dict></plist>";
+    auto ipa_bytes = make_stored_zip({
+        {"Payload/BerryIPA.app/Info.plist", std::vector<uint8_t>(ipa_plist, ipa_plist + strlen(ipa_plist))},
+        {"Payload/BerryIPA.app/BerryIPA", make_synthetic_macho(false, false)},
+    });
+    std::string tmp_base = "/tmp/bir_ipa_test_" + std::to_string(getpid());
+    std::string tmp_ipa = tmp_base + ".ipa";
+    int ifd = open(tmp_ipa.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(ifd >= 0 && write(ifd, ipa_bytes.data(), ipa_bytes.size()) == (ssize_t)ipa_bytes.size(), "write temp ipa");
+    close(ifd);
+    bir::InstalledIpaMeta imeta{};
+    std::string ierr;
+    CHECK(bir::install_ipa_into_space(tmp_base, "default", tmp_ipa, imeta, ierr), "install_ipa_into_space");
+    CHECK(imeta.bundle_id == "com.berry.cppipa" && imeta.label == "BerryIPA" && imeta.min_ios == "17.2", "installed meta");
+    CHECK(bir::list_space_apps(tmp_base, "default").size() == 1, "list_space_apps");
+    CHECK(bir::clear_space_app_data(tmp_base, "default", "com.berry.cppipa"), "clear_space_app_data");
+    CHECK(bir::uninstall_space_app(tmp_base, "default", "com.berry.cppipa") &&
+          bir::list_space_apps(tmp_base, "default").empty(), "uninstall_space_app");
+    unlink(tmp_ipa.c_str());
+
+    printf("[bir_unit_tests] ALL 22 M4-M7 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

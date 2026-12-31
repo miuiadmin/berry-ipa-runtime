@@ -212,7 +212,11 @@ int64_t dispatch_darwin_syscall(int32_t num, const uint64_t a[6]) {
             return (r < 0) ? -linux_errno_to_darwin(errno) : 0;
         }
         case kDarwinSysThreadSelf:
+#ifdef __linux__
             return (int64_t)syscall(SYS_gettid);
+#else
+            return (int64_t)getpid();
+#endif
         default:
             return -78; // Darwin ENOSYS
     }

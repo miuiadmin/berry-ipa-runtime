@@ -66,6 +66,49 @@ void fill_rounded_rect(
     }
 }
 
+// 内建精简 5x7 ASCII 点阵字体（确保 UILabel / UIButton 无需外部 TTF 即可清晰渲染文字）
+const uint8_t* glyph_5x7(char c) {
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    static const uint8_t kBlank[7] = {0,0,0,0,0,0,0};
+    static const uint8_t kDot[7]   = {0,0,0,0,0,12,12};
+    static const uint8_t kDash[7]  = {0,0,0,31,0,0,0};
+    static const uint8_t kDigits[10][7] = {
+        {14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,6,8,16,31},{30,1,1,14,1,1,30},
+        {2,6,10,18,31,2,2},{31,16,30,1,1,17,14},{14,16,30,17,17,17,14},{31,1,2,4,8,8,8},
+        {14,17,17,14,17,17,14},{14,17,17,15,1,2,12}
+    };
+    static const uint8_t kLetters[26][7] = {
+        {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},{28,18,17,17,17,18,28},
+        {31,16,16,30,16,16,31},{31,16,16,30,16,16,16},{14,17,16,23,17,17,15},{17,17,17,31,17,17,17},
+        {14,4,4,4,4,4,14},{7,2,2,2,18,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},
+        {17,27,21,21,17,17,17},{17,25,21,19,17,17,17},{14,17,17,17,17,17,14},{30,17,17,30,16,16,16},
+        {14,17,17,17,21,18,13},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},{31,4,4,4,4,4,4},
+        {17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,27,17},{17,17,10,4,10,17,17},
+        {17,17,10,4,4,4,4},{31,1,2,4,8,16,31}
+    };
+    if (c >= '0' && c <= '9') return kDigits[c - '0'];
+    if (c >= 'A' && c <= 'Z') return kLetters[c - 'A'];
+    if (c == '.') return kDot;
+    if (c == '-') return kDash;
+    return kBlank;
+}
+
+void draw_bitmap_text(
+    uint8_t* px, uint32_t stride, int W, int H, int x, int y, const std::string& text, int scale, uint32_t rgba) {
+    if (!px || text.empty() || scale < 1) return;
+    int cx = x;
+    for (char ch : text) {
+        const uint8_t* g = glyph_5x7(ch);
+        for (int row = 0; row < 7; row++) {
+            for (int col = 0; col < 5; col++) {
+                if ((g[row] & (1u << (4 - col))) == 0) continue;
+                fill_rounded_rect(px, stride, W, H, cx + col * scale, y + row * scale, scale, scale, 0.f, rgba);
+            }
+        }
+        cx += 6 * scale;
+    }
+}
+
 void* cg_ColorSpaceCreateDeviceRGB() { return reinterpret_cast<void*>(0xC601); }
 void  cg_ColorSpaceRelease(void*) {}
 
@@ -171,6 +214,11 @@ void cg_paint_view_tree(uint8_t* px, uint32_t stride, int W, int H, const BirVie
     int x0 = ox + (int)v->frame.x;
     int y0 = oy + (int)v->frame.y;
     fill_rounded_rect(px, stride, W, H, x0, y0, (int)v->frame.w, (int)v->frame.h, v->corner_radius, v->bg_rgba);
+    if (!v->text.empty()) {
+        int sc = (v->frame.h >= 48) ? 3 : 2;
+        int ty = y0 + ((int)v->frame.h - 7 * sc) / 2;
+        draw_bitmap_text(px, stride, W, H, x0 + 12, ty < y0 ? y0 : ty, v->text, sc, v->text_rgba);
+    }
     for (const auto* child : v->subviews) cg_paint_view_tree(px, stride, W, H, child, x0, y0);
 }
 

@@ -1,6 +1,7 @@
 // 极薄 Android NDK JNI 桥（libbir_android.so）：
-// 将 Android SurfaceView / MotionEvent / AAudio 桥接到纯 C++20 iOS Wine 核心（core/）
+// 将 Android SurfaceView / MotionEvent / AAudio 与 .ipa 导入操作桥接到纯 C++20 iOS Wine 核心（core/）
 #include "bir/display.h"
+#include "bir/ipa.h"
 #include "bir/macho.h"
 #include "bir/runtime.h"
 
@@ -186,6 +187,61 @@ JNIEXPORT jint JNICALL Java_com_berry_iparuntime_BirNative_runMachO(
     env->ReleaseStringUTFChars(jSpace, sp);
     env->ReleaseStringUTFChars(jDataDir, dd);
     return rc;
+}
+
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_installIpa(
+    JNIEnv* env, jclass, jstring jBaseDir, jstring jSpace, jstring jIpaPath) {
+    const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
+    const char* s = env->GetStringUTFChars(jSpace, nullptr);
+    const char* p = env->GetStringUTFChars(jIpaPath, nullptr);
+    bir::InstalledIpaMeta meta{};
+    std::string err;
+    bool ok = bir::install_ipa_into_space(b ? b : "", s ? s : "default", p ? p : "", meta, err);
+    env->ReleaseStringUTFChars(jBaseDir, b);
+    env->ReleaseStringUTFChars(jSpace, s);
+    env->ReleaseStringUTFChars(jIpaPath, p);
+    std::string res = ok
+        ? ("OK|" + meta.bundle_id + "|" + meta.label + "|" + meta.version + "|" + meta.min_ios + "|" + meta.macho_host_path)
+        : ("ERR|" + err);
+    return env->NewStringUTF(res.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_listApps(
+    JNIEnv* env, jclass, jstring jBaseDir, jstring jSpace) {
+    const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
+    const char* s = env->GetStringUTFChars(jSpace, nullptr);
+    auto apps = bir::list_space_apps(b ? b : "", s ? s : "default");
+    env->ReleaseStringUTFChars(jBaseDir, b);
+    env->ReleaseStringUTFChars(jSpace, s);
+    std::string out;
+    for (const auto& a : apps) {
+        out += a.bundle_id + "|" + a.label + "|" + a.version + "|" + a.min_ios + "|" + a.macho_host_path + "\n";
+    }
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_clearAppData(
+    JNIEnv* env, jclass, jstring jBaseDir, jstring jSpace, jstring jBundle) {
+    const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
+    const char* s = env->GetStringUTFChars(jSpace, nullptr);
+    const char* id = env->GetStringUTFChars(jBundle, nullptr);
+    bool ok = bir::clear_space_app_data(b ? b : "", s ? s : "default", id ? id : "");
+    env->ReleaseStringUTFChars(jBaseDir, b);
+    env->ReleaseStringUTFChars(jSpace, s);
+    env->ReleaseStringUTFChars(jBundle, id);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_uninstallApp(
+    JNIEnv* env, jclass, jstring jBaseDir, jstring jSpace, jstring jBundle) {
+    const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
+    const char* s = env->GetStringUTFChars(jSpace, nullptr);
+    const char* id = env->GetStringUTFChars(jBundle, nullptr);
+    bool ok = bir::uninstall_space_app(b ? b : "", s ? s : "default", id ? id : "");
+    env->ReleaseStringUTFChars(jBaseDir, b);
+    env->ReleaseStringUTFChars(jSpace, s);
+    env->ReleaseStringUTFChars(jBundle, id);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 } // extern "C"
