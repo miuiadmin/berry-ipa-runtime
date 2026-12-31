@@ -37,9 +37,11 @@ set(BIR_CORE_SOURCES
     core/frameworks/coregraphics.cc
     core/frameworks/uikit.cc
     core/frameworks/uikit_controls.cc
+    core/frameworks/quartzcore_anim.cc
     core/frameworks/metal_vk.cc
     core/frameworks/coreaudio.cc
     core/frameworks/security_crypto.cc
+    core/frameworks/platform_services.cc
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)
@@ -52,6 +54,7 @@ target_include_directories(bir_core PUBLIC core/include)
 target_compile_options(bir_core PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
 
 if(ANDROID)
+    target_link_libraries(bir_core PUBLIC aaudio)
     target_link_options(bir_core INTERFACE -Wl,-z,max-page-size=16384)
 endif()
 

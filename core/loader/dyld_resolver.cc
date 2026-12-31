@@ -15,8 +15,10 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_coregraphics_classes();
     bir::register_uikit_classes();
     bir::register_uikit_controls_classes();
+    bir::register_quartzcore_anim_classes();
     bir::register_metal_classes();
     bir::register_security_and_displaylink_classes();
+    bir::register_platform_service_classes();
 }
 
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {

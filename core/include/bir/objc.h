@@ -52,8 +52,10 @@ void register_network_and_runloop_classes();
 void register_coregraphics_classes();
 void register_uikit_classes();
 void register_uikit_controls_classes();
+void register_quartzcore_anim_classes();
 void register_metal_classes();
 void register_security_and_displaylink_classes();
+void register_platform_service_classes();
 size_t runloop_pump_once();
 size_t displaylink_tick_vsync();
 

@@ -674,6 +674,156 @@ int main() {
     CHECK(tri_center[0] > 40 && tri_center[1] > 40 && tri_center[2] > 40 && tri_center[3] == 255,
           "MTLRenderCommandEncoder rasterized Gouraud triangle at center (16,16)");
 
-    printf("[bir_unit_tests] ALL 29 M11 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 30. CoreAudio AudioUnit 48kHz RenderCallback 渲染泵 + AudioQueue 符号检查
+    auto caFind = reinterpret_cast<void* (*)(void*, const void*)>(bir_resolve_symbol("_AudioComponentFindNext"));
+    auto caNew = reinterpret_cast<int32_t (*)(void*, void**)>(bir_resolve_symbol("_AudioComponentInstanceNew"));
+    auto caSetProp = reinterpret_cast<int32_t (*)(void*, uint32_t, uint32_t, uint32_t, const void*, uint32_t)>(
+        bir_resolve_symbol("_AudioUnitSetProperty"));
+    auto caStart = reinterpret_cast<int32_t (*)(void*)>(bir_resolve_symbol("_AudioOutputUnitStart"));
+    auto caStop = reinterpret_cast<int32_t (*)(void*)>(bir_resolve_symbol("_AudioOutputUnitStop"));
+    auto caDisp = reinterpret_cast<int32_t (*)(void*)>(bir_resolve_symbol("_AudioComponentInstanceDispose"));
+    auto aqNew = reinterpret_cast<int32_t (*)(const void*, void*, void*, void*, void*, uint32_t, void**)>(
+        bir_resolve_symbol("_AudioQueueNewOutput"));
+    auto aqDisp = reinterpret_cast<int32_t (*)(void*, uint8_t)>(bir_resolve_symbol("_AudioQueueDispose"));
+    CHECK(caFind && caNew && caSetProp && caStart && caStop && caDisp && aqNew && aqDisp,
+          "CoreAudio & AudioQueue symbols resolved");
+
+    void* caComp = caFind(nullptr, nullptr);
+    void* caInst = nullptr;
+    CHECK(caComp != nullptr && caNew(caComp, &caInst) == 0 && caInst != nullptr, "AudioComponentInstanceNew");
+    static std::atomic<int> g_ca_cb_hits{0};
+    static std::atomic<uint32_t> g_ca_cb_frames{0};
+    struct TestAURenderCb {
+        int32_t (*inputProc)(void*, uint32_t*, const void*, uint32_t, uint32_t, void*);
+        void* inputProcRefCon;
+    };
+    TestAURenderCb rc{
+        +[](void* ref, uint32_t*, const void*, uint32_t, uint32_t nframes, void*) -> int32_t {
+            if (ref == &g_ca_cb_hits) {
+                g_ca_cb_hits.fetch_add(1, std::memory_order_release);
+                g_ca_cb_frames.fetch_add(nframes, std::memory_order_release);
+            }
+            return 0;
+        },
+        &g_ca_cb_hits
+    };
+    CHECK(caSetProp(caInst, 23u, 0u, 0u, &rc, sizeof(rc)) == 0, "AudioUnitSetProperty(SetRenderCallback)");
+    CHECK(caStart(caInst) == 0, "AudioOutputUnitStart");
+    for (int i = 0; i < 100 && g_ca_cb_hits.load(std::memory_order_acquire) == 0; ++i) {
+        usleep(5000);
+    }
+    CHECK(caStop(caInst) == 0, "AudioOutputUnitStop");
+    CHECK(caDisp(caInst) == 0, "AudioComponentInstanceDispose");
+    CHECK(g_ca_cb_hits.load(std::memory_order_acquire) >= 1 &&
+          g_ca_cb_frames.load(std::memory_order_acquire) > 0,
+          "CoreAudio AURenderCallback fired");
+    void* aqInst = nullptr;
+    CHECK(aqNew(nullptr, nullptr, nullptr, nullptr, nullptr, 0u, &aqInst) == 0 && aqInst != nullptr &&
+          aqDisp(aqInst, 1u) == 0, "AudioQueueNewOutput + AudioQueueDispose");
+
+    // 31. QuartzCore CABasicAnimation + CATransaction 嵌套事务 + UIView +animateWithDuration:animations:completion:
+    void* baCls = getCls("CABasicAnimation");
+    void* txCls = getCls("CATransaction");
+    void* viewCls = getCls("UIView");
+    CHECK(baCls && txCls && viewCls, "CABasicAnimation, CATransaction & UIView registered");
+    auto baWithKey = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+        bir_objc_lookup_imp(baCls, "animationWithKeyPath:"));
+    void* baObj = baWithKey(baCls, "animationWithKeyPath:", cfCreate(nullptr, "opacity", 0));
+    auto baKeyPath = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(baObj, "keyPath"));
+    auto baSetDur = reinterpret_cast<void (*)(void*, const char*, double)>(bir_objc_lookup_imp(baObj, "setDuration:"));
+    auto baDur = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(baObj, "duration"));
+    baSetDur(baObj, "setDuration:", 0.5);
+    CHECK(baObj && strcmp(bir::nsstring_to_cstr(baKeyPath(baObj, "keyPath")), "opacity") == 0 &&
+          baDur(baObj, "duration") == 0.5, "CABasicAnimation keyPath & duration");
+
+    auto txBegin = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(txCls, "begin"));
+    auto txCommit = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(txCls, "commit"));
+    auto txSetDur = reinterpret_cast<void (*)(void*, const char*, double)>(
+        bir_objc_lookup_imp(txCls, "setAnimationDuration:"));
+    auto txDur = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(txCls, "animationDuration"));
+    txBegin(txCls, "begin");
+    txSetDur(txCls, "setAnimationDuration:", 0.75);
+    CHECK(txDur(txCls, "animationDuration") == 0.75, "CATransaction setAnimationDuration:");
+    txCommit(txCls, "commit");
+    CHECK(txDur(txCls, "animationDuration") == 0.25, "CATransaction commit restores default duration");
+
+    struct AnimVoidBlk { void* isa; int32_t flags, res; void (*invoke)(void*); int* hits; };
+    struct AnimDoneBlk { void* isa; int32_t flags, res; void (*invoke)(void*, int); int* hits; int* done_val; };
+    int uiv_anim_hits = 0, uiv_done_hits = 0, uiv_done_val = 0;
+    AnimVoidBlk uivAnimBlk{bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+                           +[](void* b) { (*static_cast<AnimVoidBlk*>(b)->hits)++; }, &uiv_anim_hits};
+    AnimDoneBlk uivDoneBlk{bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+                           +[](void* b, int fin) {
+                               auto* db = static_cast<AnimDoneBlk*>(b);
+                               (*db->hits)++;
+                               *db->done_val = fin;
+                           }, &uiv_done_hits, &uiv_done_val};
+    auto uivAnimImp = reinterpret_cast<void (*)(void*, const char*, double, void*, void*)>(
+        bir_objc_lookup_imp(viewCls, "animateWithDuration:animations:completion:"));
+    CHECK(uivAnimImp != nullptr, "UIView +animateWithDuration:animations:completion: lookup");
+    uivAnimImp(viewCls, "animateWithDuration:animations:completion:", 0.3, &uivAnimBlk, &uivDoneBlk);
+    CHECK(uiv_anim_hits == 1 && uiv_done_hits == 1 && uiv_done_val == 1,
+          "UIView +animateWithDuration:animations:completion: invoked both Apple Blocks");
+
+    // 32. 平台服务：UIDevice / NSLocale / CLLocationManager / AVAudioSession
+    void* devCls = getCls("UIDevice");
+    void* locCls = getCls("NSLocale");
+    void* clCls = getCls("CLLocationManager");
+    void* avCls = getCls("AVAudioSession");
+    CHECK(devCls && locCls && clCls && avCls, "Platform service classes registered");
+    auto curDevImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(devCls, "currentDevice"));
+    void* curDev = curDevImp(devCls, "currentDevice");
+    auto sysNameImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(curDev, "systemName"));
+    auto sysVerImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(curDev, "systemVersion"));
+    CHECK(curDev && strcmp(bir::nsstring_to_cstr(sysNameImp(curDev, "systemName")), "iOS") == 0 &&
+          strcmp(bir::nsstring_to_cstr(sysVerImp(curDev, "systemVersion")), "18.0") == 0,
+          "UIDevice currentDevice systemName/systemVersion");
+
+    auto curLocImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(locCls, "currentLocale"));
+    void* curLoc = curLocImp(locCls, "currentLocale");
+    auto locIdImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(curLoc, "localeIdentifier"));
+    CHECK(curLoc && strlen(bir::nsstring_to_cstr(locIdImp(curLoc, "localeIdentifier"))) > 0,
+          "NSLocale currentLocale localeIdentifier");
+
+    auto clAuthImp = reinterpret_cast<int32_t (*)(void*, const char*)>(bir_objc_lookup_imp(clCls, "authorizationStatus"));
+    CHECK(clAuthImp && clAuthImp(clCls, "authorizationStatus") == 4, "CLLocationManager authorizationStatus == 4");
+
+    auto avSharedImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(avCls, "sharedInstance"));
+    void* avSess = avSharedImp(avCls, "sharedInstance");
+    auto avActiveImp = reinterpret_cast<int (*)(void*, const char*, int, void**)>(
+        bir_objc_lookup_imp(avSess, "setActive:error:"));
+    CHECK(avSess && avActiveImp && avActiveImp(avSess, "setActive:error:", 1, nullptr) == 1,
+          "AVAudioSession sharedInstance setActive:error:");
+
+    // 33. UNUserNotificationCenter requestAuthorizationWithOptions:completionHandler: Apple Block 回调
+    void* unCls = getCls("UNUserNotificationCenter");
+    CHECK(unCls != nullptr, "UNUserNotificationCenter registered");
+    auto unCurImp = reinterpret_cast<void* (*)(void*, const char*)>(
+        bir_objc_lookup_imp(unCls, "currentNotificationCenter"));
+    void* unCenter = unCurImp(unCls, "currentNotificationCenter");
+    auto unReqImp = reinterpret_cast<void (*)(void*, const char*, uint64_t, void*)>(
+        bir_objc_lookup_imp(unCenter, "requestAuthorizationWithOptions:completionHandler:"));
+    struct NotifAuthBlk {
+        void* isa; int32_t flags, res;
+        void (*invoke)(void*, int, void*);
+        int* hits;
+        int* granted_out;
+        void** err_out;
+    };
+    int un_hits = 0, un_granted = 0;
+    void* un_err = reinterpret_cast<void*>(0x1);
+    NotifAuthBlk unBlk{bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+                       +[](void* b, int granted, void* err_obj) {
+                           auto* nb = static_cast<NotifAuthBlk*>(b);
+                           (*nb->hits)++;
+                           *nb->granted_out = granted;
+                           *nb->err_out = err_obj;
+                       }, &un_hits, &un_granted, &un_err};
+    CHECK(unCenter && unReqImp, "UNUserNotificationCenter methods resolved");
+    unReqImp(unCenter, "requestAuthorizationWithOptions:completionHandler:", 7ull, &unBlk);
+    CHECK(un_hits == 1 && un_granted == 1 && un_err == nullptr,
+          "UNUserNotificationCenter invoked Apple Block with granted==1");
+
+    printf("[bir_unit_tests] ALL 33 M12 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }
