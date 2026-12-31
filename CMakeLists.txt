@@ -17,17 +17,21 @@ set(BIR_CORE_SOURCES
     core/ipa/ipa_bundle.cc
     core/loader/macho_loader.cc
     core/loader/chained_fixups.cc
+    core/loader/dyld_cache.cc
     core/loader/dyld_resolver.cc
     core/kernel/darwin_bsd.cc
+    core/kernel/darwin_syscalls.cc
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
     core/objc/objc_sections.cc
+    core/swift/swift_runtime.cc
     core/frameworks/corefoundation.cc
     core/frameworks/foundation.cc
     core/frameworks/coregraphics.cc
     core/frameworks/uikit.cc
     core/frameworks/metal_vk.cc
+    core/frameworks/coreaudio.cc
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")

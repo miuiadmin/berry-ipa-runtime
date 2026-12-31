@@ -80,4 +80,20 @@ void apply_dyld_info_binds(
 void register_macho_objc_sections(
     const std::vector<const Section64*>& all_sections, int64_t slide);
 
+struct DyldCacheMappingInfo {
+    uint64_t address;
+    uint64_t size;
+    uint64_t file_offset;
+    uint32_t max_prot;
+    uint32_t init_prot;
+};
+struct DyldCacheImageEntry { uint64_t address; std::string path; };
+struct DyldCacheIndex {
+    bool ok = false;
+    std::string arch;
+    std::vector<DyldCacheMappingInfo> mappings;
+    std::vector<DyldCacheImageEntry> images;
+};
+DyldCacheIndex parse_dyld_shared_cache_index(const uint8_t* data, size_t size);
+
 } // namespace bir

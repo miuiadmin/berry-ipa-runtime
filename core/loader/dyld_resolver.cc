@@ -19,12 +19,14 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (!darwin_sym) return nullptr;
     const char* s = (darwin_sym[0] == '_') ? darwin_sym + 1 : darwin_sym;
     if (void* p = bir_resolve_objc_symbol(s)) return p;
+    if (void* p = bir_resolve_swift_symbol(s)) return p;
     if (void* p = bir_resolve_mach_symbol(s)) return p;
     if (void* p = bir_resolve_dispatch_symbol(s)) return p;
     if (void* p = bir_resolve_cf_symbol(s)) return p;
     if (void* p = bir_resolve_foundation_symbol(s)) return p;
     if (void* p = bir_resolve_uikit_symbol(s)) return p;
     if (void* p = bir_resolve_metal_symbol(s)) return p;
+    if (void* p = bir_resolve_audio_symbol(s)) return p;
     if (void* p = bir_resolve_darwin_symbol(s)) return p;
     return nullptr;
 }

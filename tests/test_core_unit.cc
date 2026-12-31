@@ -1,11 +1,17 @@
 // 纯 C++20 单元测试（零 JVM）：覆盖 bplist00 / XML Plist、CgBI PNG、ARM64 Mach-O & FairPlay、
 // dyld_shared_cache 校验、Darwin sysctl / Mach / GCD、ObjC 2.0、Metal 与 CoreGraphics 2D 绘制。
 #include "bir/cgbi.h"
+#include "bir/darwin.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
 #include "bir/plist.h"
 #include "bir/runtime.h"
 #include "bir/zip.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -183,6 +189,58 @@ int main() {
     CHECK(out0 == reinterpret_cast<uint64_t>(bir_resolve_symbol("_sysctlbyname")), "chained bind resolved _sysctlbyname");
     CHECK(out1 == 0x300001234ull, "chained rebase applied slide");
 
-    printf("[bir_unit_tests] ALL C++20 iOS WINE CORE TESTS PASSED (incl. chained fixups, CF/Foundation, UIButton hit-test)!\n");
+    // 9. Darwin XNU 沙箱路径映射 + O_*/MAP_*/errno 翻译 + BSD/Mach svc #0x80 分发
+    BirRuntimeConfig cfg2{"s1", "/host/bundle", "/host/data", "/host/iosbase"};
+    bir_runtime_init(&cfg2);
+    std::string hp;
+    CHECK(bir::translate_darwin_path("/private/var/mobile/Containers/Data/Application/UUID-1/Documents/a.db", hp) &&
+          hp == "/host/data/Documents/a.db", "Darwin Data container path remap");
+    CHECK(bir::translate_darwin_path("/System/Library/Frameworks/UIKit.framework/UIKit", hp) &&
+          hp == "/host/iosbase/System/Library/Frameworks/UIKit.framework/UIKit", "Darwin optional base path remap");
+    CHECK((bir::darwin_open_flags_to_linux(0x200 | 0x400) & (O_CREAT | O_TRUNC)) == (O_CREAT | O_TRUNC), "Darwin O_* flags");
+    CHECK((bir::darwin_mmap_flags_to_linux(0x1002) & (MAP_PRIVATE | MAP_ANONYMOUS)) == (MAP_PRIVATE | MAP_ANONYMOUS), "Darwin MAP_ANON");
+    CHECK(bir::linux_errno_to_darwin(EAGAIN) == 35 && bir::linux_errno_to_darwin(ECONNREFUSED) == 61, "Darwin errno map");
+    uint64_t sc_args[6]{};
+    CHECK(bir::dispatch_darwin_syscall(bir::kDarwinSysGetuid, sc_args) == 501, "Darwin getuid -> mobile(501)");
+    CHECK(bir::dispatch_darwin_syscall(bir::kMachTrapTaskSelf, sc_args) == 0x103, "Mach task_self_trap");
+
+    // 10. Swift 5/6 运行时 ABI（swift_allocObject + ARC + swift_once）
+    auto swAlloc = reinterpret_cast<void* (*)(const void*, size_t, size_t)>(bir_resolve_symbol("_swift_allocObject"));
+    auto swRet   = reinterpret_cast<void* (*)(void*)>(bir_resolve_symbol("_swift_retain"));
+    auto swRel   = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_swift_release"));
+    auto swOnce  = reinterpret_cast<void (*)(int64_t*, void (*)(void*), void*)>(bir_resolve_symbol("_swift_once"));
+    void* swObj = swAlloc(reinterpret_cast<const void*>(0x1234), 64, 15);
+    CHECK(swObj != nullptr, "swift_allocObject");
+    swRet(swObj); swRel(swObj); swRel(swObj);
+    int64_t swPred = 0; int swHits = 0;
+    swOnce(&swPred, [](void* p) { (*static_cast<int*>(p))++; }, &swHits);
+    swOnce(&swPred, [](void* p) { (*static_cast<int*>(p))++; }, &swHits);
+    CHECK(swHits == 1, "swift_once runs once");
+
+    // 11. Metal 命令队列/缓冲/编码器完整链路
+    void* mtlDev = pMtl();
+    auto newQ = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mtlDev, "newCommandQueue"));
+    auto newB = reinterpret_cast<void* (*)(void*, const char*, const void*, uint64_t, uint64_t)>(
+        bir_objc_lookup_imp(mtlDev, "newBufferWithBytes:length:options:"));
+    void* mq = newQ(mtlDev, "newCommandQueue");
+    const uint32_t vtx[3] = {1, 2, 3};
+    void* mb = newB(mtlDev, "newBufferWithBytes:length:options:", vtx, sizeof(vtx), 0);
+    auto bLen = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(mb, "length"));
+    CHECK(mq && mb && bLen(mb, "length") == sizeof(vtx), "Metal device -> queue -> buffer");
+
+    // 12. dyld_shared_cache 头部 + 映像列表索引解析
+    std::vector<uint8_t> dsc_buf(256, 0);
+    memcpy(dsc_buf.data(), "dyld_v1  arm64e", 15);
+    uint32_t m_off = 64, m_cnt = 1, i_off = 96, i_cnt = 1;
+    memcpy(dsc_buf.data() + 0x10, &m_off, 4); memcpy(dsc_buf.data() + 0x14, &m_cnt, 4);
+    memcpy(dsc_buf.data() + 0x18, &i_off, 4); memcpy(dsc_buf.data() + 0x1C, &i_cnt, 4);
+    uint64_t i_addr = 0x180000000ull; uint32_t p_off = 144;
+    memcpy(dsc_buf.data() + 96, &i_addr, 8); memcpy(dsc_buf.data() + 96 + 24, &p_off, 4);
+    strcpy(reinterpret_cast<char*>(dsc_buf.data() + 144), "/System/Library/Frameworks/UIKit.framework/UIKit");
+    auto dsc_idx = bir::parse_dyld_shared_cache_index(dsc_buf.data(), dsc_buf.size());
+    CHECK(dsc_idx.ok && dsc_idx.arch == "arm64e" && dsc_idx.images.size() == 1 &&
+          dsc_idx.images[0].path == "/System/Library/Frameworks/UIKit.framework/UIKit", "dyld_shared_cache index");
+
+    printf("[bir_unit_tests] ALL M2 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

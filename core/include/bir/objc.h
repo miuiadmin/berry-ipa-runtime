@@ -68,4 +68,6 @@ void* bir_resolve_cf_symbol(const char* sym);
 void* bir_resolve_foundation_symbol(const char* sym);
 void* bir_resolve_uikit_symbol(const char* sym);
 void* bir_resolve_metal_symbol(const char* sym);
+void* bir_resolve_audio_symbol(const char* sym);
+void* bir_resolve_swift_symbol(const char* sym);
 }
