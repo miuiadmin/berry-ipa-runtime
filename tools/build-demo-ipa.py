@@ -93,19 +93,32 @@ def build_uikit_macho() -> bytes:
         emit(ldr_d_uoff(dreg, 20, idx * 8))
 
     def make_color(dst_reg: int, r_idx: int, g_idx: int, b_idx: int) -> None:
-        # [UIColor colorWithRed:r green:g blue:b alpha:1.0]
-        emit(mov_reg(0, 24))  # x24 = UIColor
+        # 务必先调用 get_sel（会改写 x0），再装载 x0 = UIColor！
         get_sel(1, "colorWithRed:green:blue:alpha:")
+        emit(mov_reg(0, 24))  # x24 = UIColor
         load_d(0, r_idx); load_d(1, g_idx); load_d(2, b_idx); load_d(3, 1)
         call_got(2)
         emit(mov_reg(dst_reg, 0))
 
     def make_nsstr(dst_reg: int, text: str) -> None:
-        emit(mov_reg(0, 25))  # x25 = NSString
         get_sel(1, "stringWithUTF8String:")
+        emit(mov_reg(0, 25))  # x25 = NSString
         load_addr(2, str_addrs[text])
         call_got(2)
         emit(mov_reg(dst_reg, 0))
+
+    def alloc_class(dst_reg: int, cls_name: str) -> None:
+        get_class(27, cls_name)
+        get_sel(1, "alloc")
+        emit(mov_reg(0, 27))
+        call_got(2)
+        emit(mov_reg(dst_reg, 0))
+
+    def msg_void_1(recv_reg: int, sel_name: str, arg2_reg: int) -> None:
+        get_sel(1, sel_name)
+        emit(mov_reg(0, recv_reg))
+        emit(mov_reg(2, arg2_reg))
+        call_got(2)
 
     # 保存被调用者寄存器 x19..x28, x29, x30
     emit(0xA9B87BFD)  # stp x29, x30, [sp, #-128]!
@@ -121,42 +134,39 @@ def build_uikit_macho() -> bytes:
     get_class(25, "NSString")
 
     # 1. x21 = [[UIWindow alloc] initWithFrame:(0, 0, 1080, 2400)]
-    get_class(0, "UIWindow"); get_sel(1, "alloc"); call_got(2)
-    emit(mov_reg(21, 0))
+    alloc_class(21, "UIWindow")
     get_sel(1, "initWithFrame:"); emit(mov_reg(0, 21))
     load_d(0, 0); load_d(1, 0); load_d(2, 11); load_d(3, 12); call_got(2)
     emit(mov_reg(21, 0))
     make_color(26, 2, 3, 4)
-    emit(mov_reg(0, 21)); get_sel(1, "setBackgroundColor:"); emit(mov_reg(2, 26)); call_got(2)
+    msg_void_1(21, "setBackgroundColor:", 26)
 
     # 2. x22 = UILabel("IOS WINE") @ (32, 64, 440, 80), #4F46E5, radius=16
-    get_class(0, "UILabel"); get_sel(1, "alloc"); call_got(2)
-    emit(mov_reg(22, 0))
+    alloc_class(22, "UILabel")
     get_sel(1, "initWithFrame:"); emit(mov_reg(0, 22))
     load_d(0, 13); load_d(1, 14); load_d(2, 15); load_d(3, 16); call_got(2)
     emit(mov_reg(22, 0))
     make_color(26, 5, 6, 7)
-    emit(mov_reg(0, 22)); get_sel(1, "setBackgroundColor:"); emit(mov_reg(2, 26)); call_got(2)
-    emit(mov_reg(0, 22)); get_sel(1, "setCornerRadius:"); load_d(0, 17); call_got(2)
+    msg_void_1(22, "setBackgroundColor:", 26)
+    get_sel(1, "setCornerRadius:"); emit(mov_reg(0, 22)); load_d(0, 17); call_got(2)
     make_nsstr(26, "IOS WINE")
-    emit(mov_reg(0, 22)); get_sel(1, "setText:"); emit(mov_reg(2, 26)); call_got(2)
-    emit(mov_reg(0, 21)); get_sel(1, "addSubview:"); emit(mov_reg(2, 22)); call_got(2)
+    msg_void_1(22, "setText:", 26)
+    msg_void_1(21, "addSubview:", 22)
 
     # 3. x23 = UIButton("TAP") @ (64, 200, 260, 72), #FB7185, radius=18
-    get_class(0, "UIButton"); get_sel(1, "alloc"); call_got(2)
-    emit(mov_reg(23, 0))
+    alloc_class(23, "UIButton")
     get_sel(1, "initWithFrame:"); emit(mov_reg(0, 23))
     load_d(0, 18); load_d(1, 19); load_d(2, 20); load_d(3, 21); call_got(2)
     emit(mov_reg(23, 0))
     make_color(26, 8, 9, 10)
-    emit(mov_reg(0, 23)); get_sel(1, "setBackgroundColor:"); emit(mov_reg(2, 26)); call_got(2)
-    emit(mov_reg(0, 23)); get_sel(1, "setCornerRadius:"); load_d(0, 22); call_got(2)
+    msg_void_1(23, "setBackgroundColor:", 26)
+    get_sel(1, "setCornerRadius:"); emit(mov_reg(0, 23)); load_d(0, 22); call_got(2)
     make_nsstr(26, "TAP")
-    emit(mov_reg(0, 23)); get_sel(1, "setTitle:forState:"); emit(mov_reg(2, 26)); emit(movz_x(3, 0)); call_got(2)
-    emit(mov_reg(0, 21)); get_sel(1, "addSubview:"); emit(mov_reg(2, 23)); call_got(2)
+    get_sel(1, "setTitle:forState:"); emit(mov_reg(0, 23)); emit(mov_reg(2, 26)); emit(movz_x(3, 0)); call_got(2)
+    msg_void_1(21, "addSubview:", 23)
 
     # 4. [win makeKeyAndVisible] -> UIApplicationMain(0, nil, nil, nil)
-    emit(mov_reg(0, 21)); get_sel(1, "makeKeyAndVisible"); call_got(2)
+    get_sel(1, "makeKeyAndVisible"); emit(mov_reg(0, 21)); call_got(2)
     emit(movz_x(0, 0)); emit(movz_x(1, 0)); emit(movz_x(2, 0)); emit(movz_x(3, 0))
     call_got(3)
 
