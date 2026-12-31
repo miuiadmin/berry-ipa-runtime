@@ -196,4 +196,80 @@ bool normalize_cgbi_header(const uint8_t* data, size_t size, std::vector<uint8_t
     return true;
 }
 
+bool decode_png_rgba(const uint8_t* data, size_t size, int& out_w, int& out_h, std::vector<uint8_t>& out_rgba) {
+    out_w = 0; out_h = 0; out_rgba.clear();
+    if (!data || size < 33 || memcmp(data, kPngSig, 8) != 0) return false;
+
+    std::vector<uint8_t> normalized;
+    const uint8_t* src = data;
+    size_t src_sz = size;
+    if (is_cgbi_png(data, size)) {
+        if (!normalize_cgbi_header(data, size, normalized)) return false;
+        src = normalized.data();
+        src_sz = normalized.size();
+    }
+
+    uint32_t width = 0, height = 0;
+    uint8_t bit_depth = 8, color_type = 6;
+    std::vector<uint8_t> idat;
+    size_t p = 8;
+    while (p + 12 <= src_sz) {
+        uint32_t len = u32be(src + p);
+        if (p + 12u + len > src_sz) return false;
+        const uint8_t* type = src + p + 4;
+        const uint8_t* payload = src + p + 8;
+        if (memcmp(type, "IHDR", 4) == 0 && len >= 13) {
+            width = u32be(payload); height = u32be(payload + 4);
+            bit_depth = payload[8]; color_type = payload[9];
+        } else if (memcmp(type, "IDAT", 4) == 0) {
+            idat.insert(idat.end(), payload, payload + len);
+        } else if (memcmp(type, "IEND", 4) == 0) break;
+        p += 12u + len;
+    }
+
+    if (width == 0 || height == 0 || width > 4096 || height > 4096 ||
+        bit_depth != 8 || (color_type != 6 && color_type != 2) || idat.size() < 6) return false;
+
+    // 跳过 2 字节 zlib 头与 4 字节 Adler32 尾，用纯 C++20 inflate_raw_deflate 解压
+    size_t bpp = (color_type == 6) ? 4u : 3u;
+    size_t stride = (size_t)width * bpp;
+    std::vector<uint8_t> raw_scan;
+    if (!inflate_raw_deflate(idat.data() + 2, idat.size() - 6, raw_scan, (size_t)height * (stride + 1u) + 64u)) {
+        return false;
+    }
+
+    out_w = (int)width;
+    out_h = (int)height;
+    out_rgba.assign((size_t)width * (size_t)height * 4u, 255u);
+    std::vector<uint8_t> prev(stride, 0), cur(stride, 0);
+
+    for (uint32_t y = 0; y < height; y++) {
+        size_t in_row = (size_t)y * (stride + 1u);
+        if (in_row + stride >= raw_scan.size()) break;
+        uint8_t flt = raw_scan[in_row];
+        for (size_t x = 0; x < stride; x++) {
+            int raw = raw_scan[in_row + 1u + x];
+            int a = (x >= bpp) ? cur[x - bpp] : 0;
+            int b = prev[x];
+            int c = (x >= bpp) ? prev[x - bpp] : 0;
+            int recon = raw;
+            if (flt == 1) recon = (raw + a) & 0xff;
+            else if (flt == 2) recon = (raw + b) & 0xff;
+            else if (flt == 3) recon = (raw + ((a + b) >> 1)) & 0xff;
+            else if (flt == 4) recon = (raw + paeth(a, b, c)) & 0xff;
+            cur[x] = (uint8_t)recon;
+        }
+        prev = cur;
+
+        uint8_t* dst = out_rgba.data() + (size_t)y * width * 4u;
+        for (uint32_t x = 0; x < width; x++) {
+            dst[x * 4 + 0] = cur[x * bpp + 0];
+            dst[x * 4 + 1] = cur[x * bpp + 1];
+            dst[x * 4 + 2] = cur[x * bpp + 2];
+            dst[x * 4 + 3] = (bpp == 4) ? cur[x * bpp + 3] : 255u;
+        }
+    }
+    return true;
+}
+
 } // namespace bir

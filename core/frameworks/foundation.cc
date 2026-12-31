@@ -2,9 +2,11 @@
 // NSBundle / NSUserDefaults / NSNotificationCenter / NSLog）
 #include "bir/objc.h"
 
+#include <fstream>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -113,8 +115,38 @@ uint64_t imp_NSData_len(void* self, const char*) { return self ? static_cast<Bir
 void* imp_NSBundle_main(void*, const char*) { return g_main_bundle; }
 void* imp_NSBundle_path(void*, const char*) { return make_nsstring(runtime_data_dir()); }
 
+std::string ud_store_path() {
+    const std::string& dd = runtime_data_dir();
+    if (dd.empty()) return "";
+    return dd + "/Library/Preferences/standard.kv";
+}
+
+void ud_load_from_disk() {
+    std::string p = ud_store_path();
+    if (p.empty() || !g_user_defaults) return;
+    std::ifstream f(p);
+    std::string line;
+    while (std::getline(f, line)) {
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        g_user_defaults->kv[line.substr(0, eq)] = make_nsstring(line.substr(eq + 1));
+    }
+}
+
 void* imp_NSUD_std(void*, const char*) { return g_user_defaults; }
-int   imp_NSUD_sync(void*, const char*) { return 1; }
+int   imp_NSUD_sync(void*, const char*) {
+    std::string p = ud_store_path();
+    if (p.empty() || !g_user_defaults) return 1;
+    std::string dir = runtime_data_dir() + "/Library";
+    mkdir(dir.c_str(), 0755);
+    mkdir((dir + "/Preferences").c_str(), 0755);
+    std::ofstream f(p, std::ios::trunc);
+    if (!f) return 0;
+    for (const auto& kv : g_user_defaults->kv) {
+        f << kv.first << "=" << nsstring_to_cstr(kv.second) << "\n";
+    }
+    return 1;
+}
 
 void* imp_NSNC_def(void*, const char*) { return g_notif_center; }
 void  imp_NSNC_add(void*, const char*, void* target, const char* sel, void* name, void*) {
@@ -200,6 +232,7 @@ void register_foundation_classes() {
     g_user_defaults = new BirDictObj();
     g_user_defaults->hdr.isa = nsUD;
     g_user_defaults->hdr.refcount = 1000000;
+    ud_load_from_disk();
 
     auto* nsNC = objc_register_builtin_class("NSNotificationCenter", nsObj);
     objc_add_class_method(nsNC, "defaultCenter", reinterpret_cast<void*>(imp_NSNC_def));

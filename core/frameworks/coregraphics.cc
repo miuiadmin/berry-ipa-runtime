@@ -213,7 +213,23 @@ void cg_paint_view_tree(uint8_t* px, uint32_t stride, int W, int H, const BirVie
     if (!v || !px) return;
     int x0 = ox + (int)v->frame.x;
     int y0 = oy + (int)v->frame.y;
-    fill_rounded_rect(px, stride, W, H, x0, y0, (int)v->frame.w, (int)v->frame.h, v->corner_radius, v->bg_rgba);
+    int vw = (int)v->frame.w, vh = (int)v->frame.h;
+    fill_rounded_rect(px, stride, W, H, x0, y0, vw, vh, v->corner_radius, v->bg_rgba);
+    if (v->image && v->image->width > 0 && v->image->height > 0 && !v->image->rgba.empty() && vw > 0 && vh > 0) {
+        int cx0 = x0 < 0 ? 0 : x0, cy0 = y0 < 0 ? 0 : y0;
+        int cx1 = (x0 + vw > W) ? W : (x0 + vw), cy1 = (y0 + vh > H) ? H : (y0 + vh);
+        for (int y = cy0; y < cy1; y++) {
+            int sy = ((y - y0) * v->image->height) / vh;
+            auto* row = reinterpret_cast<uint32_t*>(px + (size_t)y * stride);
+            const uint8_t* srow = v->image->rgba.data() + (size_t)sy * (size_t)v->image->width * 4u;
+            for (int x = cx0; x < cx1; x++) {
+                int sx = ((x - x0) * v->image->width) / vw;
+                const uint8_t* sp = srow + (size_t)sx * 4u;
+                uint32_t rgba = (uint32_t)sp[0] | ((uint32_t)sp[1] << 8) | ((uint32_t)sp[2] << 16) | ((uint32_t)sp[3] << 24);
+                row[x] = blend_src_over(row[x], rgba);
+            }
+        }
+    }
     if (!v->text.empty()) {
         int sc = (v->frame.h >= 48) ? 3 : 2;
         int ty = y0 + ((int)v->frame.h - 7 * sc) / 2;

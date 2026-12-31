@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <stdio.h>
@@ -496,6 +497,30 @@ int main() {
     CHECK(g_http_done.load() && g_http_code.load() == 200 && g_http_body == "OK-FROM-HTTP11",
           "NSURLSession live HTTP/1.1 + Apple Block completion");
 
-    printf("[bir_unit_tests] ALL 24 M9 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 25. NSUserDefaults 磁盘持久化到 iOS Data/Library/Preferences
+    std::string ud_dir = "/tmp/bir_ud_test_" + std::to_string(getpid());
+    mkdir(ud_dir.c_str(), 0755);
+    BirRuntimeConfig cfg_ud{"ud_test", "", ud_dir.c_str(), ""};
+    bir_runtime_init(&cfg_ud);
+    void* udCls = getCls("NSUserDefaults");
+    auto stdUdImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(udCls, "standardUserDefaults"));
+    void* ud = stdUdImp(udCls, "standardUserDefaults");
+    auto udSet = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(bir_objc_lookup_imp(ud, "setObject:forKey:"));
+    auto udSync = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(ud, "synchronize"));
+    udSet(ud, "setObject:forKey:", cfCreate(nullptr, "dark_m3", 0), cfCreate(nullptr, "theme", 0));
+    CHECK(udSync(ud, "synchronize") == 1, "NSUserDefaults synchronize to disk");
+    CHECK(access((ud_dir + "/Library/Preferences/standard.kv").c_str(), R_OK) == 0, "standard.kv persisted on disk");
+
+    // 26. UIImageView 位图 Blit 到 CoreGraphics 帧缓冲
+    auto* iv = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(getCls("UIImageView"))));
+    auto* im = new bir::BirImageObj();
+    im->width = 2; im->height = 2;
+    im->rgba = {10,20,30,255, 10,20,30,255, 10,20,30,255, 10,20,30,255};
+    iv->frame = {0, 0, 8, 8}; iv->bg_rgba = 0; iv->image = im;
+    std::vector<uint8_t> ivfb(8 * 8 * 4, 0);
+    bir::cg_paint_view_tree(ivfb.data(), 8 * 4, 8, 8, iv, 0, 0);
+    CHECK(ivfb[0] == 10 && ivfb[1] == 20 && ivfb[2] == 30 && ivfb[3] == 255, "UIImageView RGBA blit");
+
+    printf("[bir_unit_tests] ALL 26 M10 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

@@ -1,5 +1,7 @@
 // UIKit 洁净室实现：UIResponder / UIScreen / UIColor / UIFont / UIView / UILabel / UIButton(触摸命中路由) /
 // UIViewController / UIWindow / UIApplication / UIApplicationMain -> display.h 呈像到 Android ASurfaceControl
+#include "bir/cgbi.h"
+#include "bir/darwin.h"
 #include "bir/display.h"
 #include "bir/objc.h"
 
@@ -76,6 +78,51 @@ void imp_UILabel_setTextColor(void* self, const char*, void* color) {
 }
 void imp_UIButton_setTitle(void* self, const char*, void* ns_str, uint64_t) {
     if (self) static_cast<BirViewObj*>(self)->text = nsstring_to_cstr(ns_str);
+}
+
+// UIImage / UIImageView（支持标准 PNG 与 Apple CgBI PNG 实时解码上屏）
+struct BirDataObjView { ObjcObject hdr; std::vector<uint8_t> bytes; };
+ObjcClass* g_uiimage_cls = nullptr;
+void* imp_UIImage_withData(void*, const char*, void* ns_data) {
+    if (!ns_data) return nullptr;
+    const auto& bytes = static_cast<const BirDataObjView*>(ns_data)->bytes;
+    auto* img = new BirImageObj();
+    img->hdr.isa = g_uiimage_cls;
+    if (!decode_png_rgba(bytes.data(), bytes.size(), img->width, img->height, img->rgba)) {
+        delete img;
+        return nullptr;
+    }
+    return img;
+}
+void* imp_UIImage_withFile(void* cls, const char*, void* ns_path) {
+    std::string hp;
+    if (!translate_darwin_path(nsstring_to_cstr(ns_path), hp)) return nullptr;
+    int fd = open(hp.c_str(), O_RDONLY);
+    if (fd < 0) return nullptr;
+    std::vector<uint8_t> raw;
+    uint8_t buf[8192];
+    ssize_t n;
+    while ((n = read(fd, buf, sizeof(buf))) > 0) raw.insert(raw.end(), buf, buf + n);
+    close(fd);
+    auto* img = new BirImageObj();
+    img->hdr.isa = static_cast<ObjcClass*>(cls);
+    if (!decode_png_rgba(raw.data(), raw.size(), img->width, img->height, img->rgba)) {
+        delete img;
+        return nullptr;
+    }
+    return img;
+}
+void imp_UIImageView_setImage(void* self, const char*, void* img) {
+    if (self) static_cast<BirViewObj*>(self)->image = static_cast<BirImageObj*>(img);
+}
+void* imp_UIImageView_initWithImage(void* self, const char*, void* img) {
+    if (self && img) {
+        auto* v = static_cast<BirViewObj*>(self);
+        auto* im = static_cast<BirImageObj*>(img);
+        v->image = im;
+        v->frame = {0, 0, (double)im->width, (double)im->height};
+    }
+    return self;
 }
 void* imp_UIView_layer(void* self, const char*) { return self; }
 void  imp_UIView_setCornerRadius(void* self, const char*, double r) {
@@ -304,6 +351,14 @@ void register_uikit_classes() {
     auto* lbl = objc_register_builtin_class("UILabel", g_uiview_cls);
     objc_add_instance_method(lbl, "setText:", reinterpret_cast<void*>(imp_UILabel_setText));
     objc_add_instance_method(lbl, "setTextColor:", reinterpret_cast<void*>(imp_UILabel_setTextColor));
+
+    g_uiimage_cls = objc_register_builtin_class("UIImage", nsObj);
+    objc_add_class_method(g_uiimage_cls, "imageWithData:", reinterpret_cast<void*>(imp_UIImage_withData));
+    objc_add_class_method(g_uiimage_cls, "imageWithContentsOfFile:", reinterpret_cast<void*>(imp_UIImage_withFile));
+
+    auto* imgv = objc_register_builtin_class("UIImageView", g_uiview_cls);
+    objc_add_instance_method(imgv, "setImage:", reinterpret_cast<void*>(imp_UIImageView_setImage));
+    objc_add_instance_method(imgv, "initWithImage:", reinterpret_cast<void*>(imp_UIImageView_initWithImage));
 
     auto* scroll = objc_register_builtin_class("UIScrollView", g_uiview_cls);
     auto* table  = objc_register_builtin_class("UITableView", scroll);

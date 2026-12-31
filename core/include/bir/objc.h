@@ -28,6 +28,7 @@ struct ObjcClass {
 struct BirStringObj { ObjcObject hdr; std::string text; };
 struct BirColorObj  { ObjcObject hdr; float r = 0.f, g = 0.f, b = 0.f, a = 1.f; };
 struct BirRect      { double x = 0, y = 0, w = 0, h = 0; };
+struct BirImageObj  { ObjcObject hdr; int width = 0, height = 0; std::vector<uint8_t> rgba; };
 struct BirViewObj   {
     ObjcObject hdr;
     BirRect frame{0, 0, 1080, 2400};
@@ -35,6 +36,7 @@ struct BirViewObj   {
     uint32_t text_rgba = 0xFFFFFFFFu;
     float corner_radius = 0.f;
     std::string text;
+    BirImageObj* image = nullptr;
     std::vector<BirViewObj*> subviews;
 };
 

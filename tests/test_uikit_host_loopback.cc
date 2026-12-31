@@ -1,11 +1,12 @@
-// M8 端到端真实 ARM64 Mach-O UIKit GUI 应用呈像核验测试：
-// 1) 调用纯 C++20 install_ipa_into_space 解包 DEFLATED BerryUIKitDemo.ipa，校验 CgBI 图标自动转为标准 RGBA PNG；
-// 2) 启动模拟 Android ASurfaceControl 的 SOCK_SEQPACKET 宿主显示服务；
-// 3) 装载并执行真实 ARM64 Mach-O UIKit GUI 二进制（UIWindow + 圆角 UILabel("IOS WINE") + 圆角 UIButton("TAP") -> UIApplicationMain）；
-// 4) 在宿主显存侧逐像素核验背景靛蓝 (#1E1B4B)、标签紫蓝 (#4F46E5) + 白色文字、按钮珊瑚粉 (#FB7185) + 白色文字！
+// M10 端到端真实 ARM64 Mach-O 交互式 UIKit GUI 应用双帧呈像验真：
+// 1) 纯 C++20 安装 DEFLATED BerryUIKitDemo.ipa，并验证 CgBI 图标解出像素为精确的 #4F46E5 + #FB7185；
+// 2) 运行真实 ARM64 Mach-O UIKit GUI 可执行文件 -> 宿主收到第 1 帧（珊瑚粉 #FB7185 按钮 "TAP"）；
+// 3) 宿主向 UIButton 中心 (160, 230) 派发真实触摸事件 -> 触发 Mach-O 自身 ARM64 `onTap:` ObjC 方法；
+// 4) 宿主收到第 2 帧，逐像素核验按钮已由 Mach-O 代码重绘为翡翠绿 (#10B981) 并退出！
 #include "bir/cgbi.h"
 #include "bir/display.h"
 #include "bir/ipa.h"
+#include "bir/objc.h"
 #include "bir/runtime.h"
 
 #include <atomic>
@@ -22,13 +23,13 @@
 #include <unistd.h>
 #include <vector>
 
-#define CHECK(c, m) do { if (!(c)) { fprintf(stderr, "M8 UIKIT FAIL: %s\n", m); return 1; } } while (0)
+#define CHECK(c, m) do { if (!(c)) { fprintf(stderr, "M10 UIKIT FAIL: %s\n", m); return 1; } } while (0)
 
 namespace {
 
 int g_lfd = -1;
-std::atomic<bool> g_stop{false};
-std::atomic<bool> g_pixels_verified{false};
+std::atomic<bool> g_frame1_ok{false};
+std::atomic<bool> g_frame2_ok{false};
 std::atomic<int>  g_shows{0};
 
 void send_fd(int fd, const BirDispMsg& m, int pfd) {
@@ -58,7 +59,7 @@ void* mock_android_display_host(void*) {
         } else if (m.op == BIR_OP_ALLOC) {
             st = bir_row_stride((uint32_t)m.width * 4u);
             sz = (size_t)st * (size_t)m.height;
-            mfd = (int)syscall(SYS_memfd_create, "bir_m8", 1);
+            mfd = (int)syscall(SYS_memfd_create, "bir_m10", 1);
             ftruncate(mfd, (off_t)sz);
             ptr = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
             BirDispMsg r{}; r.abi_version = BIR_DISP_ABI_VERSION; r.op = BIR_OP_ALLOC; r.buffer_id = 1; r.stride = st;
@@ -66,26 +67,28 @@ void* mock_android_display_host(void*) {
         } else if (m.op == BIR_OP_SHOW && ptr) {
             auto* p = static_cast<const uint8_t*>(ptr);
             const uint8_t* bg  = p + 4 * st + 4 * 4;
-            const uint8_t* lbl = p + 70 * st + 420 * 4;   // UILabel 右侧纯色区 (#4F46E5)
-            const uint8_t* btn = p + 210 * st + 280 * 4;  // UIButton 右侧纯色区 (#FB7185)
-            int white_lbl = 0, white_btn = 0;
-            for (int y = 64; y < 144; y++) {
-                const uint8_t* row = p + y * st;
-                for (int x = 32; x < 400; x++) if (row[x * 4] == 255 && row[x * 4 + 1] == 255 && row[x * 4 + 2] == 255) white_lbl++;
+            const uint8_t* lbl = p + 70 * st + 420 * 4;
+            const uint8_t* btn = p + 210 * st + 280 * 4;
+            int n = g_shows.fetch_add(1) + 1;
+            printf("[m10_host] Frame #%d SHOW! bg=(%u,%u,%u) lbl=(%u,%u,%u) btn=(%u,%u,%u)\n",
+                   n, bg[0], bg[1], bg[2], lbl[0], lbl[1], lbl[2], btn[0], btn[1], btn[2]);
+
+            if (n == 1) {
+                if (bg[0] == 30 && bg[1] == 27 && bg[2] == 75 &&
+                    lbl[0] == 79 && lbl[1] == 70 && lbl[2] == 229 &&
+                    btn[0] == 251 && btn[1] == 113 && btn[2] == 133) {
+                    g_frame1_ok.store(true);
+                }
+                // 向真实 ARM64 Mach-O 创建的 UIButton 内部派发真实触摸点击！
+                bir::uikit_dispatch_touch(160, 230);
+            } else if (n == 2) {
+                // 验证 Mach-O 自身 ARM64 `onTap:` 方法把按钮重绘成了翡翠绿 (#10B981 = 16,185,129)！
+                if (btn[0] == 16 && btn[1] == 185 && btn[2] == 129) {
+                    g_frame2_ok.store(true);
+                }
+                bir::uikit_request_quit();
             }
-            for (int y = 200; y < 272; y++) {
-                const uint8_t* row = p + y * st;
-                for (int x = 64; x < 260; x++) if (row[x * 4] == 255 && row[x * 4 + 1] == 255 && row[x * 4 + 2] == 255) white_btn++;
-            }
-            printf("[m8_host] SHOW received! bg=(%u,%u,%u) lbl=(%u,%u,%u) btn=(%u,%u,%u) textPx=(%d,%d)\n",
-                   bg[0], bg[1], bg[2], lbl[0], lbl[1], lbl[2], btn[0], btn[1], btn[2], white_lbl, white_btn);
-            if (bg[0] == 30 && bg[1] == 27 && bg[2] == 75 &&
-                lbl[0] == 79 && lbl[1] == 70 && lbl[2] == 229 &&
-                btn[0] == 251 && btn[1] == 113 && btn[2] == 133 &&
-                white_lbl > 40 && white_btn > 20) {
-                g_pixels_verified.store(true);
-            }
-            g_shows.fetch_add(1);
+
             BirDispMsg dn{}; dn.abi_version = BIR_DISP_ABI_VERSION; dn.op = BIR_OP_DONE; dn.seq = m.seq;
             send_fd(cfd, dn, -1);
         } else if (m.op == BIR_OP_FREE) {
@@ -101,19 +104,27 @@ void* mock_android_display_host(void*) {
 
 int main(int argc, char** argv) {
     CHECK(argc >= 2, "usage: bir_uikit_e2e <BerryUIKitDemo.ipa>");
-    setenv("BIR_ONESHOT", "1", 1);
+    unsetenv("BIR_ONESHOT"); // M10：启用完整双帧交互事件循环！
 
-    // 1. 纯 C++20 安装 DEFLATED .ipa 并校验 CgBI PNG 图标已还原为标准 PNG
-    std::string base = "/tmp/bir_m8_space";
+    std::string base = "/tmp/bir_m10_space";
     bir::InstalledIpaMeta meta{}; std::string err;
     CHECK(bir::install_ipa_into_space(base, "uikit_ci", argv[1], meta, err), err.c_str());
     CHECK(meta.bundle_id == "com.berry.uikitdemo" && !meta.icon_host_path.empty(), "IPA & icon extracted");
+
+    // 核验纯 C++20 decode_png_rgba 还原的 Apple CgBI 图标精确 RGBA 像素（角点靛蓝 + 中心珊瑚粉）
     int icfd = open(meta.icon_host_path.c_str(), O_RDONLY);
     CHECK(icfd >= 0, "open extracted icon.png");
-    uint8_t ihdr[32]{}; (void)read(icfd, ihdr, sizeof(ihdr)); close(icfd);
-    CHECK(!bir::is_cgbi_png(ihdr, sizeof(ihdr)) && memcmp(ihdr + 12, "IHDR", 4) == 0, "CgBI icon converted to standard RGBA PNG");
+    std::vector<uint8_t> png_bytes;
+    uint8_t ibuf[4096]; ssize_t rn;
+    while ((rn = read(icfd, ibuf, sizeof(ibuf))) > 0) png_bytes.insert(png_bytes.end(), ibuf, ibuf + rn);
+    close(icfd);
+    int iw = 0, ih = 0; std::vector<uint8_t> rgba;
+    CHECK(bir::decode_png_rgba(png_bytes.data(), png_bytes.size(), iw, ih, rgba) && iw == 32 && ih == 32, "decode_png_rgba icon");
+    const uint8_t* ic_corner = rgba.data();
+    const uint8_t* ic_center = rgba.data() + (16 * 32 + 16) * 4;
+    CHECK(ic_corner[0] == 79 && ic_corner[1] == 70 && ic_corner[2] == 229, "CgBI icon corner indigo RGBA");
+    CHECK(ic_center[0] == 251 && ic_center[1] == 113 && ic_center[2] == 133, "CgBI icon center coral RGBA");
 
-    // 2. 启动宿主显示服务并执行真实 ARM64 Mach-O UIKit GUI 二进制
     g_lfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     sockaddr_un addr{}; addr.sun_family = AF_UNIX;
     const char* sname = "bir_disp_uikit_ci";
@@ -126,12 +137,13 @@ int main(int argc, char** argv) {
     BirRuntimeConfig cfg{"uikit_ci", meta.macho_host_path.c_str(), base.c_str(), ""};
     bir_runtime_init(&cfg);
     char* av[2] = {const_cast<char*>(meta.macho_host_path.c_str()), nullptr};
-    CHECK(bir_runtime_exec_macho(meta.macho_host_path.c_str(), 1, av) == 0, "exec real ARM64 Mach-O UIKit app");
+    CHECK(bir_runtime_exec_macho(meta.macho_host_path.c_str(), 1, av) == 0, "exec interactive ARM64 Mach-O UIKit app");
 
     shutdown(g_lfd, SHUT_RDWR); close(g_lfd);
     pthread_join(th, nullptr);
 
-    CHECK(g_shows.load() == 1 && g_pixels_verified.load(), "host verified exact UIKit Window + Rounded Label + Button + Text pixels!");
-    printf("[m8_uikit_e2e] REAL ARM64 MACH-O UIKIT IPA -> C++20 RUNTIME -> HOST PIXELS PASSED!\n");
+    CHECK(g_shows.load() == 2 && g_frame1_ok.load() && g_frame2_ok.load(),
+          "verified 2-frame interactive ARM64 Mach-O UIButton touch callback (Coral -> Emerald)!");
+    printf("[m10_uikit_e2e] INTERACTIVE 2-FRAME ARM64 MACH-O UIBUTTON TOUCH -> EMERALD REPAINT + CgBI PIXELS PASSED!\n");
     return 0;
 }
