@@ -23,6 +23,9 @@ docker run --rm --platform linux/arm64 \
 
     echo "=== M8: End-to-End Real ARM64 Mach-O UIKit GUI IPA -> CgBI -> Host Pixels ==="
     python3 /work/tools/build-demo-ipa.py /tmp/bir-build/BerryUIKitDemo.ipa
+    INFO_OUT="$(/tmp/bir-build/bir info /tmp/bir-build/BerryUIKitDemo.ipa)"
+    echo "$INFO_OUT"
+    echo "$INFO_OUT" | grep -q "com.berry.uikitdemo"
     su-exec nobody /tmp/bir-build/bir_uikit_e2e /tmp/bir-build/BerryUIKitDemo.ipa
 
     echo "=== M16: Authentic Xcode ChainedFixups + __mod_init_func + ObjC Small MethodList + Super2 ==="

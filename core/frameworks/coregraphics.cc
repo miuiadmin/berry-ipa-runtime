@@ -204,6 +204,23 @@ void cg_ScaleCTM(void* c, double sx, double sy) {
 
 } // namespace
 
+bool cg_context_get_surface(void* ctx,
+                            uint8_t*& data,
+                            int& w,
+                            int& h,
+                            uint32_t& stride,
+                            uint32_t& fill_rgba) {
+    if (!ctx) return false;
+    auto* c = static_cast<BirCGContext*>(ctx);
+    if (!c->data || c->width <= 0 || c->height <= 0) return false;
+    data = c->data;
+    w = c->width;
+    h = c->height;
+    stride = c->stride;
+    fill_rgba = c->cur.fill;
+    return true;
+}
+
 void register_coregraphics_classes() {
     auto* nsObj = objc_register_builtin_class("NSObject", nullptr);
     objc_register_builtin_class("CALayer", nsObj);

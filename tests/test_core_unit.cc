@@ -1811,6 +1811,294 @@ int main() {
               "bir::inspect_macho() verified Xcode LC_DYLD_CHAINED_FIXUPS + LC_MAIN + iOS 15.0 Mach-O");
     }
 
-    printf("[bir_unit_tests] ALL 50 M16 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 51. libobjc Associated Objects + REAL Method Swizzling + ARC Weak Reference Table
+    {
+        auto setAssoc = reinterpret_cast<void (*)(void*, const void*, void*, uintptr_t)>(
+            bir_resolve_symbol("_objc_setAssociatedObject"));
+        auto getAssoc = reinterpret_cast<void* (*)(void*, const void*)>(
+            bir_resolve_symbol("_objc_getAssociatedObject"));
+        auto remAssoc = reinterpret_cast<void (*)(void*)>(
+            bir_resolve_symbol("_objc_removeAssociatedObjects"));
+        auto getInstMeth = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_resolve_symbol("_class_getInstanceMethod"));
+        auto exchImp = reinterpret_cast<void (*)(void*, void*)>(
+            bir_resolve_symbol("_method_exchangeImplementations"));
+        auto getImp = reinterpret_cast<void* (*)(void*)>(
+            bir_resolve_symbol("_method_getImplementation"));
+        auto initWeak = reinterpret_cast<void* (*)(void**, void*)>(
+            bir_resolve_symbol("_objc_initWeak"));
+        auto loadWeakRet = reinterpret_cast<void* (*)(void**)>(
+            bir_resolve_symbol("_objc_loadWeakRetained"));
+        auto storeStrong = reinterpret_cast<void (*)(void**, void*)>(
+            bir_resolve_symbol("_objc_storeStrong"));
+        auto destroyWeak = reinterpret_cast<void (*)(void**)>(
+            bir_resolve_symbol("_objc_destroyWeak"));
+        auto fnRelease = reinterpret_cast<void (*)(void*)>(
+            bir_resolve_symbol("_objc_release"));
+        CHECK(setAssoc && getAssoc && remAssoc && getInstMeth && exchImp && getImp &&
+              initWeak && loadWeakRet && storeStrong && destroyWeak && fnRelease,
+              "M17 libobjc ext symbols resolved");
+
+        // Associated Objects: RETAIN, COPY & nil removal
+        static const char kAssocKey1 = 0;
+        static const char kAssocKey2 = 0;
+        void* hostObj = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(nsObjCls));
+        void* valStr = cfCreate(nullptr, "BerryAssoc", 0);
+        setAssoc(hostObj, &kAssocKey1, valStr, 0x301u /* OBJC_ASSOCIATION_RETAIN */);
+        CHECK(getAssoc(hostObj, &kAssocKey1) == valStr, "objc_getAssociatedObject returned retained value");
+        setAssoc(hostObj, &kAssocKey2, valStr, 0x303u /* OBJC_ASSOCIATION_COPY */);
+        void* copiedStr = getAssoc(hostObj, &kAssocKey2);
+        CHECK(copiedStr && strcmp(bir::nsstring_to_cstr(copiedStr), "BerryAssoc") == 0,
+              "objc_setAssociatedObject COPY preserved string text");
+        setAssoc(hostObj, &kAssocKey1, nullptr, 0u);
+        CHECK(getAssoc(hostObj, &kAssocKey1) == nullptr, "objc_setAssociatedObject(nil) cleared entry");
+        remAssoc(hostObj);
+        CHECK(getAssoc(hostObj, &kAssocKey2) == nullptr, "objc_removeAssociatedObjects cleared remaining entries");
+
+        // REAL Method Swizzling: method_exchangeImplementations flips live dispatch
+        void* swizCls = allocPair(nsObjCls, "M17SwizzleDemo", 0);
+        auto fnAlpha = +[](void*, const char*) -> int64_t { return 111; };
+        auto fnBeta  = +[](void*, const char*) -> int64_t { return 222; };
+        addMeth(swizCls, "alpha", reinterpret_cast<void*>(fnAlpha), "q@:");
+        addMeth(swizCls, "beta",  reinterpret_cast<void*>(fnBeta),  "q@:");
+        void* swizInst = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(swizCls));
+
+        auto callI64 = [](void* obj, const char* sel) -> int64_t {
+            auto fn = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(obj, sel));
+            return fn ? fn(obj, sel) : -1;
+        };
+        CHECK(callI64(swizInst, "alpha") == 111 && callI64(swizInst, "beta") == 222,
+              "pre-swizzle alpha==111 and beta==222");
+        void* mAlpha = getInstMeth(swizCls, "alpha");
+        void* mBeta  = getInstMeth(swizCls, "beta");
+        CHECK(mAlpha && mBeta && getImp(mAlpha) != getImp(mBeta), "class_getInstanceMethod found alpha & beta");
+        exchImp(mAlpha, mBeta);
+        CHECK(callI64(swizInst, "alpha") == 222 && callI64(swizInst, "beta") == 111,
+              "method_exchangeImplementations flipped live alpha/beta return values");
+
+        // ARC Weak Reference Table: initWeak -> loadWeakRetained -> storeStrong(nil) zeros weak ref
+        void* strongRef = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(nsObjCls));
+        void* weakRef = nullptr;
+        initWeak(&weakRef, strongRef);
+        CHECK(weakRef == strongRef, "objc_initWeak registered referent");
+        void* loaded = loadWeakRet(&weakRef);
+        CHECK(loaded == strongRef, "objc_loadWeakRetained returned live referent");
+        fnRelease(loaded);
+        storeStrong(&strongRef, nullptr);
+        CHECK(strongRef == nullptr && weakRef == nullptr && loadWeakRet(&weakRef) == nullptr,
+              "objc_storeStrong(nil) deallocated referent and zeroed ARC weak table");
+        destroyWeak(&weakRef);
+        fnRelease(hostObj);
+        fnRelease(swizInst);
+    }
+
+    // 52. CoreImage (CIImage + CIFilter CIColorInvert/CIPhotoEffectMono) + CoreMedia + AVPlayer + WKWebView
+    {
+        // CoreImage pixel filters
+        auto* srcUiImg = new bir::BirImageObj();
+        srcUiImg->hdr.isa = static_cast<bir::ObjcClass*>(getCls("UIImage"));
+        srcUiImg->width = 2;
+        srcUiImg->height = 2;
+        srcUiImg->rgba = {
+            100u, 150u, 200u, 255u,
+            255u,   0u,   0u, 255u,
+              0u, 255u,   0u, 128u,
+             10u,  20u,  30u, 255u
+        };
+        void* ciImgCls = getCls("CIImage");
+        void* ciFltCls = getCls("CIFilter");
+        void* ciCtxCls = getCls("CIContext");
+        CHECK(ciImgCls && ciFltCls && ciCtxCls, "CoreImage classes registered");
+
+        auto ciFromUi = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(ciImgCls, "imageWithUIImage:"));
+        void* ciIn = ciFromUi(ciImgCls, "imageWithUIImage:", srcUiImg);
+        CHECK(ciIn != nullptr, "CIImage +imageWithUIImage: succeeded");
+
+        auto fltWithName = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(ciFltCls, "filterWithName:"));
+        void* invFlt = fltWithName(ciFltCls, "filterWithName:", cfCreate(nullptr, "CIColorInvert", 0));
+        auto fltSetVal = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(invFlt, "setValue:forKey:"));
+        auto fltOut = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(invFlt, "outputImage"));
+        fltSetVal(invFlt, "setValue:forKey:", ciIn, cfCreate(nullptr, "inputImage", 0));
+        auto* invOut = static_cast<bir::BirImageObj*>(fltOut(invFlt, "outputImage"));
+        CHECK(invOut && invOut->width == 2 && invOut->height == 2 && invOut->rgba.size() == 16u &&
+              invOut->rgba[0] == 155u && invOut->rgba[1] == 105u && invOut->rgba[2] == 55u && invOut->rgba[3] == 255u &&
+              invOut->rgba[4] == 0u   && invOut->rgba[5] == 255u && invOut->rgba[6] == 255u && invOut->rgba[7] == 255u &&
+              invOut->rgba[8] == 255u && invOut->rgba[9] == 0u   && invOut->rgba[10] == 255u && invOut->rgba[11] == 128u,
+              "CIFilter CIColorInvert produced exact inverted RGBA pixels");
+
+        void* monoFlt = fltWithName(ciFltCls, "filterWithName:", cfCreate(nullptr, "CIPhotoEffectMono", 0));
+        fltSetVal(monoFlt, "setValue:forKey:", ciIn, cfCreate(nullptr, "inputImage", 0));
+        auto* monoOut = static_cast<bir::BirImageObj*>(fltOut(monoFlt, "outputImage"));
+        // Pixel 0: 0.2126*100 + 0.7152*150 + 0.0722*200 = 142.98 -> 143; Pixel 1: 0.2126*255 = 54.213 -> 54
+        CHECK(monoOut && monoOut->rgba.size() == 16u &&
+              monoOut->rgba[0] == 143u && monoOut->rgba[1] == 143u && monoOut->rgba[2] == 143u && monoOut->rgba[3] == 255u &&
+              monoOut->rgba[4] == 54u  && monoOut->rgba[5] == 54u  && monoOut->rgba[6] == 54u  && monoOut->rgba[7] == 255u,
+              "CIFilter CIPhotoEffectMono produced exact BT.709 grayscale RGBA pixels");
+
+        // CoreMedia CMTimeMake / CMTimeGetSeconds
+        struct TestCMTime { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; };
+        auto fnCMMake = reinterpret_cast<TestCMTime (*)(int64_t, int32_t)>(bir_resolve_symbol("_CMTimeMake"));
+        auto fnCMGetSec = reinterpret_cast<double (*)(TestCMTime)>(bir_resolve_symbol("_CMTimeGetSeconds"));
+        CHECK(fnCMMake && fnCMGetSec, "CoreMedia CMTimeMake & CMTimeGetSeconds resolved");
+        TestCMTime cmT = fnCMMake(1500, 600);
+        CHECK(std::fabs(fnCMGetSec(cmT) - 2.5) < 1e-9, "CMTimeGetSeconds(CMTimeMake(1500, 600)) == 2.5");
+
+        // AVFoundation AVPlayer play / pause / rate / seekToTime
+        void* avCls = getCls("AVPlayer");
+        CHECK(avCls != nullptr, "AVPlayer class registered");
+        void* avUrl = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, "https://example.invalid/demo.mp4", 0));
+        auto avWithUrl = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(avCls, "playerWithURL:"));
+        void* player = avWithUrl(avCls, "playerWithURL:", avUrl);
+        auto avPlay  = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(player, "play"));
+        auto avPause = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(player, "pause"));
+        auto avRate  = reinterpret_cast<float (*)(void*, const char*)>(bir_objc_lookup_imp(player, "rate"));
+        auto avSeek  = reinterpret_cast<void (*)(void*, const char*, TestCMTime)>(bir_objc_lookup_imp(player, "seekToTime:"));
+        auto avCurT  = reinterpret_cast<TestCMTime (*)(void*, const char*)>(bir_objc_lookup_imp(player, "currentTime"));
+        CHECK(player && std::fabs(avRate(player, "rate") - 0.0f) < 1e-6f, "AVPlayer starts paused (rate==0)");
+        avPlay(player, "play");
+        CHECK(std::fabs(avRate(player, "rate") - 1.0f) < 1e-6f, "AVPlayer play sets rate==1.0");
+        avSeek(player, "seekToTime:", cmT);
+        CHECK(std::fabs(fnCMGetSec(avCurT(player, "currentTime")) - 2.5) < 1e-9, "AVPlayer seekToTime updated currentTime");
+        avPause(player, "pause");
+        CHECK(std::fabs(avRate(player, "rate") - 0.0f) < 1e-6f, "AVPlayer pause resets rate==0.0");
+
+        // WebKit WKWebView loadHTMLString strips tags/script/style into BirViewObj::text
+        void* wkCls = getCls("WKWebView");
+        CHECK(wkCls != nullptr, "WKWebView class registered");
+        auto wkAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(wkCls, "alloc"));
+        auto* webView = static_cast<bir::BirViewObj*>(wkAlloc(wkCls, "alloc"));
+        auto wkInit = reinterpret_cast<void* (*)(void*, const char*, double, double, double, double)>(
+            bir_objc_lookup_imp(webView, "initWithFrame:"));
+        wkInit(webView, "initWithFrame:", 0.0, 0.0, 320.0, 480.0);
+        auto wkLoadHtml = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(webView, "loadHTMLString:baseURL:"));
+        auto wkTitle = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(webView, "title"));
+        const char* sampleHtml =
+            "<html><head><title>Berry Page</title><style>body{color:red;}</style></head>"
+            "<body><h1>Hello</h1><script>alert(1)</script><p>Wine &amp; <b>iOS</b></p></body></html>";
+        wkLoadHtml(webView, "loadHTMLString:baseURL:", cfCreate(nullptr, sampleHtml, 0), nullptr);
+        CHECK(webView->text == "Hello Wine & iOS", "WKWebView loadHTMLString stripped HTML tags/scripts into text");
+        CHECK(strcmp(bir::nsstring_to_cstr(wkTitle(webView, "title")), "Berry Page") == 0,
+              "WKWebView -title parsed <title> element");
+        delete srcUiImg;
+    }
+
+    // 53. CoreGraphics Vector Path Stroke + Linear Gradient + UIBezierPath
+    {
+        auto fnBeginPath  = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_CGContextBeginPath"));
+        auto fnMoveTo     = reinterpret_cast<void (*)(void*, double, double)>(bir_resolve_symbol("_CGContextMoveToPoint"));
+        auto fnLineTo     = reinterpret_cast<void (*)(void*, double, double)>(bir_resolve_symbol("_CGContextAddLineToPoint"));
+        auto fnStrokeCol  = reinterpret_cast<void (*)(void*, double, double, double, double)>(bir_resolve_symbol("_CGContextSetRGBStrokeColor"));
+        auto fnLineW      = reinterpret_cast<void (*)(void*, double)>(bir_resolve_symbol("_CGContextSetLineWidth"));
+        auto fnStrokePath = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_CGContextStrokePath"));
+        auto fnGradCreate = reinterpret_cast<void* (*)(void*, const double*, const double*, size_t)>(
+            bir_resolve_symbol("_CGGradientCreateWithColorComponents"));
+        auto fnDrawGrad   = reinterpret_cast<void (*)(void*, void*, double, double, double, double, uint32_t)>(
+            bir_resolve_symbol("_CGContextDrawLinearGradient"));
+        auto fnGradRel    = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_CGGradientRelease"));
+        CHECK(fnBeginPath && fnMoveTo && fnLineTo && fnStrokeCol && fnLineW && fnStrokePath &&
+              fnGradCreate && fnDrawGrad && fnGradRel, "CoreGraphics path & gradient symbols resolved");
+
+        // Stroke a thick red horizontal line into a 64x32 CGBitmapContext
+        std::vector<uint8_t> strokeFb(64u * 32u * 4u, 0u);
+        void* sCtx = cgCreate(strokeFb.data(), 64, 32, 8, 64 * 4, nullptr, 0);
+        fnBeginPath(sCtx);
+        fnStrokeCol(sCtx, 1.0, 0.0, 0.0, 1.0);
+        fnLineW(sCtx, 3.0);
+        fnMoveTo(sCtx, 4.0, 16.0);
+        fnLineTo(sCtx, 60.0, 16.0);
+        fnStrokePath(sCtx);
+        cgRel(sCtx);
+
+        const uint8_t* midLine = strokeFb.data() + (16u * 64u + 32u) * 4u;
+        const uint8_t* bgPx    = strokeFb.data() + (2u * 64u + 32u) * 4u;
+        CHECK(midLine[0] == 255u && midLine[1] == 0u && midLine[2] == 0u && midLine[3] == 255u &&
+              bgPx[0] == 0u && bgPx[3] == 0u,
+              "CGContextStrokePath rasterized red horizontal stroke cleanly");
+
+        // Linear gradient from red (1,0,0,1) on left to blue (0,0,1,1) on right
+        std::vector<uint8_t> gradFb(64u * 16u * 4u, 0u);
+        void* gCtx = cgCreate(gradFb.data(), 64, 16, 8, 64 * 4, nullptr, 0);
+        const double comps[8] = {1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0};
+        const double locs[2]  = {0.0, 1.0};
+        void* grad = fnGradCreate(nullptr, comps, locs, 2u);
+        CHECK(grad != nullptr, "CGGradientCreateWithColorComponents succeeded");
+        fnDrawGrad(gCtx, grad, 0.0, 8.0, 64.0, 8.0, 3u);
+        fnGradRel(grad);
+        cgRel(gCtx);
+
+        const uint8_t* gLeft  = gradFb.data() + (8u * 64u + 1u) * 4u;
+        const uint8_t* gMid   = gradFb.data() + (8u * 64u + 32u) * 4u;
+        const uint8_t* gRight = gradFb.data() + (8u * 64u + 62u) * 4u;
+        CHECK(gLeft[0] > 235u && gLeft[2] < 20u && gLeft[3] == 255u &&
+              gMid[0] >= 115u && gMid[0] <= 140u && gMid[1] == 0u && gMid[2] >= 115u && gMid[2] <= 140u && gMid[3] == 255u &&
+              gRight[0] < 20u && gRight[2] > 235u && gRight[3] == 255u &&
+              gLeft[0] > gMid[0] && gMid[0] > gRight[0] && gLeft[2] < gMid[2] && gMid[2] < gRight[2],
+              "CGContextDrawLinearGradient smoothly interpolated red -> purple -> blue left-to-right");
+
+        // UIBezierPath class verification
+        void* bpCls = getCls("UIBezierPath");
+        CHECK(bpCls != nullptr, "UIBezierPath class registered");
+        auto bpNew = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(bpCls, "bezierPath"));
+        void* bp = bpNew(bpCls, "bezierPath");
+        auto bpMove = reinterpret_cast<void (*)(void*, const char*, double, double)>(bir_objc_lookup_imp(bp, "moveToPoint:"));
+        auto bpLine = reinterpret_cast<void (*)(void*, const char*, double, double)>(bir_objc_lookup_imp(bp, "addLineToPoint:"));
+        auto bpClose = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(bp, "closePath"));
+        auto bpSetW = reinterpret_cast<void (*)(void*, const char*, double)>(bir_objc_lookup_imp(bp, "setLineWidth:"));
+        auto bpGetW = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(bp, "lineWidth"));
+        auto bpCnt  = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(bp, "pointCount"));
+        bpMove(bp, "moveToPoint:", 0.0, 0.0);
+        bpLine(bp, "addLineToPoint:", 20.0, 0.0);
+        bpLine(bp, "addLineToPoint:", 20.0, 20.0);
+        bpClose(bp, "closePath");
+        bpSetW(bp, "setLineWidth:", 4.5);
+        CHECK(bpCnt(bp, "pointCount") == 3u && std::fabs(bpGetW(bp, "lineWidth") - 4.5) < 1e-9,
+              "UIBezierPath recorded 3 vertices and lineWidth==4.5");
+    }
+
+    // 54. bir::install_ipa_into_space + direct M17 symbol resolver completeness
+    {
+        void* sAssoc = bir_resolve_objc_ext_symbol("_objc_setAssociatedObject");
+        void* sStroke = bir_resolve_cg_paths_symbol("_CGContextStrokePath");
+        void* sCmTime = bir_resolve_coremedia_symbol("_CMTimeMake");
+        CHECK(sAssoc != nullptr && sAssoc == bir_resolve_symbol("_objc_setAssociatedObject"),
+              "bir_resolve_objc_ext_symbol(\"_objc_setAssociatedObject\") resolved");
+        CHECK(sStroke != nullptr && sStroke == bir_resolve_symbol("_CGContextStrokePath"),
+              "bir_resolve_cg_paths_symbol(\"_CGContextStrokePath\") resolved");
+        CHECK(sCmTime != nullptr && sCmTime == bir_resolve_symbol("_CMTimeMake"),
+              "bir_resolve_coremedia_symbol(\"_CMTimeMake\") resolved");
+
+        std::string this_file(__FILE__);
+        size_t slash = this_file.find_last_of('/');
+        std::string demo_script = (slash != std::string::npos)
+            ? (this_file.substr(0, slash + 1) + "../tools/build-demo-ipa.py")
+            : "tools/build-demo-ipa.py";
+        char tmp_ipa[128], tmp_base[128];
+        snprintf(tmp_ipa, sizeof(tmp_ipa), "/tmp/bir_test54_demo_%d.ipa", static_cast<int>(getpid()));
+        snprintf(tmp_base, sizeof(tmp_base), "/tmp/bir_test54_base_%d", static_cast<int>(getpid()));
+        std::string gen_cmd = "python3 \"" + demo_script + "\" \"" + tmp_ipa + "\"";
+        CHECK(system(gen_cmd.c_str()) == 0, "tools/build-demo-ipa.py generated Demo IPA for test #54");
+
+        bir::InstalledIpaMeta meta54{};
+        std::string err54;
+        CHECK(bir::install_ipa_into_space(tmp_base, "test54", tmp_ipa, meta54, err54),
+              "bir::install_ipa_into_space installed BerryUIKitDemo.ipa cleanly");
+        struct stat macho_st{};
+        CHECK(meta54.bundle_id == "com.berry.uikitdemo" &&
+              !meta54.macho_host_path.empty() && stat(meta54.macho_host_path.c_str(), &macho_st) == 0,
+              "installed IPA metadata & extracted Mach-O verified on disk");
+
+        unlink(tmp_ipa);
+        std::string rm_cmd = std::string("rm -rf \"") + tmp_base + "\"";
+        (void)system(rm_cmd.c_str());
+    }
+
+    printf("[bir_unit_tests] ALL 54 M17 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

@@ -28,6 +28,8 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_metal_classes();
     bir::register_security_and_displaylink_classes();
     bir::register_platform_service_classes();
+    bir::register_bezier_path_class();
+    bir::register_media_and_coreimage_classes();
 }
 
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
@@ -37,6 +39,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_loaded_dylib_symbol(s)) return p;
     if (void* p = bir_resolve_dyld_symbol(s)) return p;
     if (void* p = bir_resolve_objc_symbol(s)) return p;
+    if (void* p = bir_resolve_objc_ext_symbol(s)) return p;
     if (void* p = bir_resolve_blocks_symbol(s)) return p;
     if (void* p = bir_resolve_swift_symbol(s)) return p;
     if (void* p = bir_resolve_swift_ext_symbol(s)) return p;
@@ -45,10 +48,12 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_cf_symbol(s)) return p;
     if (void* p = bir_resolve_foundation_symbol(s)) return p;
     if (void* p = bir_resolve_cg_symbol(s)) return p;
+    if (void* p = bir_resolve_cg_paths_symbol(s)) return p;
     if (void* p = bir_resolve_coretext_symbol(s)) return p;
     if (void* p = bir_resolve_uikit_symbol(s)) return p;
     if (void* p = bir_resolve_metal_symbol(s)) return p;
     if (void* p = bir_resolve_audio_symbol(s)) return p;
+    if (void* p = bir_resolve_coremedia_symbol(s)) return p;
     if (void* p = bir_resolve_security_symbol(s)) return p;
     if (void* p = bir_resolve_compression_crypto_symbol(s)) return p;
     if (void* p = bir_resolve_sqlite_symbol(s)) return p;

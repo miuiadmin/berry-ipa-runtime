@@ -52,6 +52,7 @@ void darwin_objc_release(void* obj) {
     if (!obj) return;
     auto* h = static_cast<ObjcObject*>(obj);
     if (h->refcount < 1000000 && --h->refcount <= 0) {
+        bir_objc_clear_deallocating(obj);
         if (h->kind == 1) delete static_cast<BirStringObj*>(obj);
         else if (h->kind == 2) delete static_cast<BirColorObj*>(obj);
         else if (h->kind == 3) delete static_cast<BirViewObj*>(obj);
@@ -108,7 +109,7 @@ void* objc_alloc_object(ObjcClass* cls) {
         cls->name == "UIScrollView" || cls->name == "UITableView" ||
         cls->name == "UITableViewCell" ||
         cls->name == "UITextField" || cls->name == "UISwitch" ||
-        cls->name == "UIActivityIndicatorView") {
+        cls->name == "UIActivityIndicatorView" || cls->name == "WKWebView") {
         auto* v = new BirViewObj(); v->hdr.isa = cls; v->hdr.kind = 3; return v;
     }
     auto* o = static_cast<ObjcObject*>(calloc(1, sizeof(ObjcObject) + cls->extra_bytes));

@@ -30,6 +30,7 @@ set(BIR_CORE_SOURCES
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
+    core/objc/objc_runtime_ext.cc
     core/objc/objc_sections.cc
     core/objc/blocks.cc
     core/swift/swift_runtime.cc
@@ -40,6 +41,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/foundation_kvc.cc
     core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
+    core/frameworks/coregraphics_paths.cc
     core/frameworks/coretext_ttf.cc
     core/frameworks/uikit.cc
     core/frameworks/uikit_controls.cc
@@ -48,6 +50,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/quartzcore_anim.cc
     core/frameworks/metal_vk.cc
     core/frameworks/coreaudio.cc
+    core/frameworks/media_coreimage.cc
     core/frameworks/security_crypto.cc
     core/frameworks/compression_crypto.cc
     core/frameworks/platform_services.cc
