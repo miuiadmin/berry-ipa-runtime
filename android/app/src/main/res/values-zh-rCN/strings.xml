@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Berry IPA Runtime</string>
+    <string name="engine_subtitle">iOS Wine · 纯原生 ARM64</string>
+    <string name="import_ipa">导入 IPA</string>
+    <string name="default_space">默认空间</string>
+    <string name="new_space">新建空间</string>
+    <string name="empty_title">当前空间还没有 iOS 应用</string>
+    <string name="empty_subtitle">点击右下角「导入 IPA」添加已脱壳的 ARM64 .ipa 应用。</string>
+    <string name="settings_title">iOS Wine 运行时</string>
+    <string name="import_base">导入可选 iOS 系统底座（IPSW / dyld_shared_cache）</string>
+    <string name="engine_core_label">原生 C++20 核心</string>
+    <string name="gpu_backend_label">图形后端</string>
+    <string name="runtime_mode_label">运行模式</string>
+    <string name="runtime_mode_cleanroom">纯洁净室（免 Apple 固件）</string>
+    <string name="launch_app">启动应用</string>
+    <string name="clear_data">清除容器数据</string>
+    <string name="uninstall">卸载应用</string>
+    <string name="starting_app">正在启动 %1$s…</string>
+    <string name="back_to_space">返回虚拟空间</string>
+</resources>

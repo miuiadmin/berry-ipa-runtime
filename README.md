@@ -13,16 +13,17 @@
 <p align="center">
   <a href="#architecture">Architecture</a> ·
   <a href="docs/architecture.md">Design doc</a> ·
+  <a href="docs/ui-design.md">Material 3 UI</a> ·
   <a href="docs/building.md">Building</a> ·
   <a href="README.zh.md">中文文档</a>
 </p>
 
 ---
 
-## Tech Stack (Zero-Java Core)
+## Tech Stack (Zero-Java Core + Material 3 Expressive Shell)
 
-- **Core iOS Wine Engine (`core/`, ~95%)**: Pure **C++20 + ARM64 Assembly + CMake** — zero Java/JVM dependency. Directly compatible with iOS C/ObjC/`libc++` ABIs and open-source native building blocks (`libdispatch`, Skia, FreeType+HarfBuzz, SPIRV-Cross/Vulkan).
-- **Thin Android Shell (`android/`, ~5%)**: Minimal Android Activity + `SurfaceView` + NDK JNI (`ASurfaceControl`/`AHardwareBuffer`/`AAudio`) that calls `libbir_core` directly via CMake `externalNativeBuild`.
+- **Core iOS Wine Engine (`core/`, ~95%)**: Pure **C++20 + ARM64 Assembly + CMake** — zero Java/JVM dependency. Directly compatible with iOS C/ObjC/`libc++`/Swift ABIs and open-source native building blocks (`libdispatch`, Skia, FreeType+HarfBuzz, SPIRV-Cross/Vulkan).
+- **Material 3 Expressive Android Shell (`android/`, ~5%)**: Latest **Material Design 3 (Material You Monet Dynamic Color, Edge-to-Edge, `LargeTopAppBar`, `ModalBottomSheet`, `ExtendedFloatingActionButton`)** built with Jetpack Compose + NDK JNI (`ASurfaceControl`/`AHardwareBuffer`/`AAudio`), calling `libbir_core` directly via CMake `externalNativeBuild` (see [docs/ui-design.md](docs/ui-design.md)).
 - **Hybrid Clean-Room Strategy**: Clean-room shims out of the box (no Apple firmware required), plus an optional user-supplied `dyld_shared_cache` / IPSW base hook for complex commercial `.ipa` apps. Zero Apple proprietary assets in this repo.
 
 ## Architecture

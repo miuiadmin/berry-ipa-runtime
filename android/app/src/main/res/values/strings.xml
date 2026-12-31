@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Berry IPA Runtime</string>
+    <string name="engine_subtitle">iOS Wine · Clean-room ARM64</string>
+    <string name="import_ipa">Import IPA</string>
+    <string name="default_space">Default</string>
+    <string name="new_space">New Space</string>
+    <string name="empty_title">No iOS apps yet</string>
+    <string name="empty_subtitle">Tap Import IPA to add a decrypted ARM64 .ipa app into this virtual space.</string>
+    <string name="settings_title">iOS Wine Runtime</string>
+    <string name="import_base">Import Optional iOS Base (IPSW / dyld_shared_cache)</string>
+    <string name="engine_core_label">Native C++20 Core</string>
+    <string name="gpu_backend_label">Graphics Backend</string>
+    <string name="runtime_mode_label">Execution Mode</string>
+    <string name="runtime_mode_cleanroom">Clean-room (Zero Apple Firmware)</string>
+    <string name="launch_app">Launch</string>
+    <string name="clear_data">Clear Container Data</string>
+    <string name="uninstall">Uninstall</string>
+    <string name="starting_app">Starting %1$s…</string>
+    <string name="back_to_space">Back to Space</string>
+</resources>

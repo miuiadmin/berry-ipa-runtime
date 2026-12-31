@@ -13,16 +13,17 @@
 <p align="center">
   <a href="#分层架构">分层架构</a> ·
   <a href="docs/architecture.md">架构设计</a> ·
+  <a href="docs/ui-design.md">Material 3 界面规范</a> ·
   <a href="docs/building.md">编译指南</a> ·
   <a href="README.md">English</a>
 </p>
 
 ---
 
-## 技术栈定位（核心零 Java）
+## 技术栈定位（核心零 Java + 最新 Material 3 界面）
 
-- **iOS Wine 核心引擎（`core/`，约 95% 代码）**：**纯 C++20 + ARM64 汇编 + CMake**，彻底不依赖 Java / JVM。与 iOS 底层 C / Objective-C / `libc++` ABI 零阻抗，可直接对接开源 C/C++ 基建（Apple 开源 `libdispatch`、Skia、FreeType+HarfBuzz、SPIRV-Cross/Vulkan）。
-- **极薄 Android 壳（`android/`，约 5% 代码）**：只保留 Android 平台强制要求的 Activity、`SurfaceView` 与 NDK JNI（`ASurfaceControl` / `AHardwareBuffer` / `AAudio`），通过 CMake `externalNativeBuild` 直接链接 `core/`。
+- **iOS Wine 核心引擎（`core/`，约 95% 代码）**：**纯 C++20 + ARM64 汇编 + CMake**，彻底不依赖 Java / JVM。与 iOS 底层 C / Objective-C / Swift / `libc++` ABI 零阻抗，可直接对接开源 C/C++ 基建（Apple 开源 `libdispatch`、Skia、FreeType+HarfBuzz、SPIRV-Cross/Vulkan）。
+- **最新 Material Design 3 Android 壳（`android/`，约 5% 代码）**：基于 Jetpack Compose 采用最新 **Material 3 Expressive + Monet 动态取色（Material You）**、全面屏 Edge-to-Edge、`LargeTopAppBar`、`ModalBottomSheet` 与 `ExtendedFloatingActionButton`，通过 CMake `externalNativeBuild` 直接链接 `core/`，零 iOS 业务逻辑（详规见 [docs/ui-design.md](docs/ui-design.md)）。
 - **混合洁净室策略**：默认纯洁净室运行（零 Apple 固件开箱可跑），同时预留用户自备 `dyld_shared_cache` / IPSW 底座通道。仓库不含任何 Apple 专有代码、固件或 `.ipa`。
 
 ## 分层架构
