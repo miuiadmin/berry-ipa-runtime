@@ -1,6 +1,7 @@
 // Metal -> Vulkan 1.3 洁净室命令编码与硬件 GPU 探测桥接：
-// 运行时动态加载宿主 libvulkan.so (Adreno / Mali / Lavapipe)，通过最小 Vulkan ABI 创建 VkInstance
-// 并读取真实物理 GPU 名称暴露给 -[MTLDevice name]，无 Vulkan ICD 时平滑回落至洁净室软渲染设备。
+// 运行时动态加载宿主 libvulkan.so (Adreno / Mali / Lavapipe)，通过零头文件 Vulkan 1.0/1.3 ABI
+// 探测物理 GPU、创建真实 VkDevice + 离屏 VkRenderPass(LOAD_OP_CLEAR) + Staging Buffer 回读，
+// 无 Vulkan ICD 或图形队列时平滑回落至洁净室软渲染设备。
 #include "bir/objc.h"
 
 #include <algorithm>
@@ -43,7 +44,12 @@ struct BirMtlRenderPassDescObj {
     double clear_b = 0.0;
     double clear_a = 1.0;
 };
-struct BirMtlCmdBufObj { ObjcObject hdr; uint32_t draw_calls = 0; bool committed = false; };
+struct BirMtlCmdBufObj {
+    ObjcObject hdr;
+    uint32_t draw_calls = 0;
+    bool committed = false;
+    bool executed_on_vulkan = false;
+};
 struct BirMtlEncoderObj {
     ObjcObject hdr;
     BirMtlCmdBufObj* parent = nullptr;
@@ -65,12 +71,513 @@ ObjcClass* g_mtl_cmdbuf_cls = nullptr;
 ObjcClass* g_mtl_enc_cls = nullptr;
 
 bool g_vk_probed = false;
+bool g_vk_hw_supported = false;
+bool g_vk_has_graphics_queue = false;
+void* g_vk_so = nullptr;
 std::string g_gpu_name = "Berry Clean-room Software GPU";
 
-// 零头文件最小 Vulkan 1.0/1.3 ABI 结构（仅探测物理设备名称，兼容任意 Android/Linux 驱动）
-struct VkAppInfo { uint32_t sType; const void* pNext; const char* pAppName; uint32_t appVer; const char* pEngName; uint32_t engVer; uint32_t apiVer; };
-struct VkInstCreateInfo { uint32_t sType; const void* pNext; uint32_t flags; const VkAppInfo* pAppInfo; uint32_t lCnt; const char* const* lNames; uint32_t eCnt; const char* const* eNames; };
-struct VkPhysDevProps { uint32_t apiVer, drvVer, vendorID, deviceID, deviceType; char deviceName[256]; uint8_t pad[1024]; };
+// ============================================================================
+// 零头文件最小 Vulkan 1.0/1.3 C ABI 定义（严格对齐 Khronos vulkan_core.h）
+// ============================================================================
+using VkResult = int32_t;
+using VkBool32 = uint32_t;
+using VkFlags = uint32_t;
+using VkDeviceSize = uint64_t;
+
+// Dispatchable handles (始终为指针)
+using VkInstance = void*;
+using VkPhysicalDevice = void*;
+using VkDevice = void*;
+using VkQueue = void*;
+using VkCommandBuffer = void*;
+
+// Non-dispatchable handles (32/64 位平台始终为 uint64_t)
+using VkDeviceMemory = uint64_t;
+using VkBuffer = uint64_t;
+using VkImage = uint64_t;
+using VkImageView = uint64_t;
+using VkRenderPass = uint64_t;
+using VkFramebuffer = uint64_t;
+using VkCommandPool = uint64_t;
+using VkSemaphore = uint64_t;
+using VkFence = uint64_t;
+
+constexpr VkResult kVkSuccess = 0;
+constexpr uint64_t kVkNullHandle = 0ull;
+constexpr VkDeviceSize kVkWholeSize = ~0ull;
+constexpr uint32_t kVkSubpassExternal = ~0u;
+constexpr uint32_t kVkMaxMemoryTypes = 32u;
+constexpr uint32_t kVkMaxMemoryHeaps = 16u;
+
+constexpr uint32_t vk_make_version(uint32_t major, uint32_t minor, uint32_t patch) {
+    return (major << 22) | (minor << 12) | patch;
+}
+
+// VkStructureType
+constexpr uint32_t kVkSTypeApplicationInfo = 0u;
+constexpr uint32_t kVkSTypeInstanceCreateInfo = 1u;
+constexpr uint32_t kVkSTypeDeviceQueueCreateInfo = 2u;
+constexpr uint32_t kVkSTypeDeviceCreateInfo = 3u;
+constexpr uint32_t kVkSTypeSubmitInfo = 4u;
+constexpr uint32_t kVkSTypeMemoryAllocateInfo = 5u;
+constexpr uint32_t kVkSTypeMappedMemoryRange = 6u;
+constexpr uint32_t kVkSTypeBufferCreateInfo = 12u;
+constexpr uint32_t kVkSTypeImageCreateInfo = 14u;
+constexpr uint32_t kVkSTypeImageViewCreateInfo = 15u;
+constexpr uint32_t kVkSTypeFramebufferCreateInfo = 37u;
+constexpr uint32_t kVkSTypeRenderPassCreateInfo = 38u;
+constexpr uint32_t kVkSTypeCommandPoolCreateInfo = 39u;
+constexpr uint32_t kVkSTypeCommandBufferAllocateInfo = 40u;
+constexpr uint32_t kVkSTypeCommandBufferBeginInfo = 42u;
+constexpr uint32_t kVkSTypeRenderPassBeginInfo = 43u;
+
+// Vulkan 枚举与位标志常量
+constexpr uint32_t kVkFormatR8G8B8A8Unorm = 37u;
+constexpr uint32_t kVkImageType2D = 1u;
+constexpr uint32_t kVkImageViewType2D = 1u;
+constexpr uint32_t kVkImageTilingOptimal = 0u;
+constexpr uint32_t kVkImageUsageTransferSrcBit = 0x00000001u;
+constexpr uint32_t kVkImageUsageColorAttachmentBit = 0x00000010u;
+constexpr uint32_t kVkBufferUsageTransferDstBit = 0x00000002u;
+constexpr uint32_t kVkSharingModeExclusive = 0u;
+constexpr uint32_t kVkSampleCount1Bit = 0x00000001u;
+constexpr uint32_t kVkComponentSwizzleIdentity = 0u;
+constexpr uint32_t kVkImageAspectColorBit = 0x00000001u;
+constexpr uint32_t kVkImageLayoutUndefined = 0u;
+constexpr uint32_t kVkImageLayoutColorAttachmentOptimal = 2u;
+constexpr uint32_t kVkImageLayoutTransferSrcOptimal = 6u;
+constexpr uint32_t kVkAttachmentLoadOpClear = 1u;
+constexpr uint32_t kVkAttachmentLoadOpDontCare = 2u;
+constexpr uint32_t kVkAttachmentStoreOpStore = 0u;
+constexpr uint32_t kVkAttachmentStoreOpDontCare = 1u;
+constexpr uint32_t kVkPipelineBindPointGraphics = 0u;
+constexpr uint32_t kVkSubpassContentsInline = 0u;
+constexpr uint32_t kVkQueueGraphicsBit = 0x00000001u;
+constexpr uint32_t kVkMemoryPropertyDeviceLocalBit = 0x00000001u;
+constexpr uint32_t kVkMemoryPropertyHostVisibleBit = 0x00000002u;
+constexpr uint32_t kVkMemoryPropertyHostCoherentBit = 0x00000004u;
+constexpr uint32_t kVkCommandPoolCreateTransientBit = 0x00000001u;
+constexpr uint32_t kVkCommandBufferLevelPrimary = 0u;
+constexpr uint32_t kVkCommandBufferUsageOneTimeSubmitBit = 0x00000001u;
+constexpr uint32_t kVkPipelineStageColorAttachmentOutputBit = 0x00000400u;
+constexpr uint32_t kVkPipelineStageTransferBit = 0x00001000u;
+constexpr uint32_t kVkAccessColorAttachmentWriteBit = 0x00000100u;
+constexpr uint32_t kVkAccessTransferReadBit = 0x00000800u;
+
+struct VkAppInfo {
+    uint32_t sType;
+    const void* pNext;
+    const char* pApplicationName;
+    uint32_t applicationVersion;
+    const char* pEngineName;
+    uint32_t engineVersion;
+    uint32_t apiVersion;
+};
+
+struct VkInstCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    const VkAppInfo* pApplicationInfo;
+    uint32_t enabledLayerCount;
+    const char* const* ppEnabledLayerNames;
+    uint32_t enabledExtensionCount;
+    const char* const* ppEnabledExtensionNames;
+};
+
+struct VkPhysDevProps {
+    uint32_t apiVersion;
+    uint32_t driverVersion;
+    uint32_t vendorID;
+    uint32_t deviceID;
+    uint32_t deviceType;
+    char deviceName[256];
+    uint8_t pad[1024];
+};
+
+struct VkOffset2D { int32_t x; int32_t y; };
+struct VkExtent2D { uint32_t width; uint32_t height; };
+struct VkRect2D { VkOffset2D offset; VkExtent2D extent; };
+struct VkOffset3D { int32_t x; int32_t y; int32_t z; };
+struct VkExtent3D { uint32_t width; uint32_t height; uint32_t depth; };
+
+struct VkQueueFamilyProps {
+    VkFlags queueFlags;
+    uint32_t queueCount;
+    uint32_t timestampValidBits;
+    VkExtent3D minImageTransferGranularity;
+};
+
+struct VkMemoryType {
+    VkFlags propertyFlags;
+    uint32_t heapIndex;
+};
+
+struct VkMemoryHeap {
+    VkDeviceSize size;
+    VkFlags flags;
+};
+
+struct VkPhysDevMemProps {
+    uint32_t memoryTypeCount;
+    VkMemoryType memoryTypes[kVkMaxMemoryTypes];
+    uint32_t memoryHeapCount;
+    VkMemoryHeap memoryHeaps[kVkMaxMemoryHeaps];
+};
+
+struct VkDeviceQueueCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t queueFamilyIndex;
+    uint32_t queueCount;
+    const float* pQueuePriorities;
+};
+
+struct VkDeviceCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t queueCreateInfoCount;
+    const VkDeviceQueueCreateInfo* pQueueCreateInfos;
+    uint32_t enabledLayerCount;
+    const char* const* ppEnabledLayerNames;
+    uint32_t enabledExtensionCount;
+    const char* const* ppEnabledExtensionNames;
+    const void* pEnabledFeatures;
+};
+
+struct VkMemoryRequirements {
+    VkDeviceSize size;
+    VkDeviceSize alignment;
+    uint32_t memoryTypeBits;
+};
+
+struct VkMemoryAllocateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkDeviceSize allocationSize;
+    uint32_t memoryTypeIndex;
+};
+
+struct VkMappedMemoryRange {
+    uint32_t sType;
+    const void* pNext;
+    VkDeviceMemory memory;
+    VkDeviceSize offset;
+    VkDeviceSize size;
+};
+
+struct VkImageCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t imageType;
+    uint32_t format;
+    VkExtent3D extent;
+    uint32_t mipLevels;
+    uint32_t arrayLayers;
+    uint32_t samples;
+    uint32_t tiling;
+    VkFlags usage;
+    uint32_t sharingMode;
+    uint32_t queueFamilyIndexCount;
+    const uint32_t* pQueueFamilyIndices;
+    uint32_t initialLayout;
+};
+
+struct VkComponentMapping {
+    uint32_t r;
+    uint32_t g;
+    uint32_t b;
+    uint32_t a;
+};
+
+struct VkImageSubresourceRange {
+    VkFlags aspectMask;
+    uint32_t baseMipLevel;
+    uint32_t levelCount;
+    uint32_t baseArrayLayer;
+    uint32_t layerCount;
+};
+
+struct VkImageViewCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    VkImage image;
+    uint32_t viewType;
+    uint32_t format;
+    VkComponentMapping components;
+    VkImageSubresourceRange subresourceRange;
+};
+
+struct VkBufferCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    VkDeviceSize size;
+    VkFlags usage;
+    uint32_t sharingMode;
+    uint32_t queueFamilyIndexCount;
+    const uint32_t* pQueueFamilyIndices;
+};
+
+struct VkAttachmentDescription {
+    VkFlags flags;
+    uint32_t format;
+    uint32_t samples;
+    uint32_t loadOp;
+    uint32_t storeOp;
+    uint32_t stencilLoadOp;
+    uint32_t stencilStoreOp;
+    uint32_t initialLayout;
+    uint32_t finalLayout;
+};
+
+struct VkAttachmentReference {
+    uint32_t attachment;
+    uint32_t layout;
+};
+
+struct VkSubpassDescription {
+    VkFlags flags;
+    uint32_t pipelineBindPoint;
+    uint32_t inputAttachmentCount;
+    const VkAttachmentReference* pInputAttachments;
+    uint32_t colorAttachmentCount;
+    const VkAttachmentReference* pColorAttachments;
+    const VkAttachmentReference* pResolveAttachments;
+    const VkAttachmentReference* pDepthStencilAttachment;
+    uint32_t preserveAttachmentCount;
+    const uint32_t* pPreserveAttachments;
+};
+
+struct VkSubpassDependency {
+    uint32_t srcSubpass;
+    uint32_t dstSubpass;
+    VkFlags srcStageMask;
+    VkFlags dstStageMask;
+    VkFlags srcAccessMask;
+    VkFlags dstAccessMask;
+    VkFlags dependencyFlags;
+};
+
+struct VkRenderPassCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t attachmentCount;
+    const VkAttachmentDescription* pAttachments;
+    uint32_t subpassCount;
+    const VkSubpassDescription* pSubpasses;
+    uint32_t dependencyCount;
+    const VkSubpassDependency* pDependencies;
+};
+
+struct VkFramebufferCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    VkRenderPass renderPass;
+    uint32_t attachmentCount;
+    const VkImageView* pAttachments;
+    uint32_t width;
+    uint32_t height;
+    uint32_t layers;
+};
+
+struct VkCommandPoolCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t queueFamilyIndex;
+};
+
+struct VkCommandBufferAllocateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkCommandPool commandPool;
+    uint32_t level;
+    uint32_t commandBufferCount;
+};
+
+struct VkCommandBufferBeginInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    const void* pInheritanceInfo;
+};
+
+union VkClearColorValue {
+    float float32[4];
+    int32_t int32[4];
+    uint32_t uint32[4];
+};
+
+struct VkClearDepthStencilValue {
+    float depth;
+    uint32_t stencil;
+};
+
+union VkClearValue {
+    VkClearColorValue color;
+    VkClearDepthStencilValue depthStencil;
+};
+
+struct VkRenderPassBeginInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkRenderPass renderPass;
+    VkFramebuffer framebuffer;
+    VkRect2D renderArea;
+    uint32_t clearValueCount;
+    const VkClearValue* pClearValues;
+};
+
+struct VkImageSubresourceLayers {
+    VkFlags aspectMask;
+    uint32_t mipLevel;
+    uint32_t baseArrayLayer;
+    uint32_t layerCount;
+};
+
+struct VkBufferImageCopy {
+    VkDeviceSize bufferOffset;
+    uint32_t bufferRowLength;
+    uint32_t bufferImageHeight;
+    VkImageSubresourceLayers imageSubresource;
+    VkOffset3D imageOffset;
+    VkExtent3D imageExtent;
+};
+
+struct VkSubmitInfo {
+    uint32_t sType;
+    const void* pNext;
+    uint32_t waitSemaphoreCount;
+    const VkSemaphore* pWaitSemaphores;
+    const VkFlags* pWaitDstStageMask;
+    uint32_t commandBufferCount;
+    const VkCommandBuffer* pCommandBuffers;
+    uint32_t signalSemaphoreCount;
+    const VkSemaphore* pSignalSemaphores;
+};
+
+// Vulkan 函数指针类型
+using PFN_vkVoidFunction = void (*)();
+using PFN_vkGetInstanceProcAddr = PFN_vkVoidFunction (*)(VkInstance, const char*);
+using PFN_vkGetDeviceProcAddr = PFN_vkVoidFunction (*)(VkDevice, const char*);
+using PFN_vkCreateInstance = VkResult (*)(const VkInstCreateInfo*, const void*, VkInstance*);
+using PFN_vkDestroyInstance = void (*)(VkInstance, const void*);
+using PFN_vkEnumeratePhysicalDevices = VkResult (*)(VkInstance, uint32_t*, VkPhysicalDevice*);
+using PFN_vkGetPhysicalDeviceProperties = void (*)(VkPhysicalDevice, VkPhysDevProps*);
+using PFN_vkGetPhysicalDeviceQueueFamilyProperties = void (*)(VkPhysicalDevice, uint32_t*, VkQueueFamilyProps*);
+using PFN_vkGetPhysicalDeviceMemoryProperties = void (*)(VkPhysicalDevice, VkPhysDevMemProps*);
+using PFN_vkCreateDevice = VkResult (*)(VkPhysicalDevice, const VkDeviceCreateInfo*, const void*, VkDevice*);
+using PFN_vkDestroyDevice = void (*)(VkDevice, const void*);
+using PFN_vkGetDeviceQueue = void (*)(VkDevice, uint32_t, uint32_t, VkQueue*);
+using PFN_vkCreateImage = VkResult (*)(VkDevice, const VkImageCreateInfo*, const void*, VkImage*);
+using PFN_vkDestroyImage = void (*)(VkDevice, VkImage, const void*);
+using PFN_vkGetImageMemoryRequirements = void (*)(VkDevice, VkImage, VkMemoryRequirements*);
+using PFN_vkBindImageMemory = VkResult (*)(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize);
+using PFN_vkCreateImageView = VkResult (*)(VkDevice, const VkImageViewCreateInfo*, const void*, VkImageView*);
+using PFN_vkDestroyImageView = void (*)(VkDevice, VkImageView, const void*);
+using PFN_vkCreateBuffer = VkResult (*)(VkDevice, const VkBufferCreateInfo*, const void*, VkBuffer*);
+using PFN_vkDestroyBuffer = void (*)(VkDevice, VkBuffer, const void*);
+using PFN_vkGetBufferMemoryRequirements = void (*)(VkDevice, VkBuffer, VkMemoryRequirements*);
+using PFN_vkBindBufferMemory = VkResult (*)(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize);
+using PFN_vkAllocateMemory = VkResult (*)(VkDevice, const VkMemoryAllocateInfo*, const void*, VkDeviceMemory*);
+using PFN_vkFreeMemory = void (*)(VkDevice, VkDeviceMemory, const void*);
+using PFN_vkMapMemory = VkResult (*)(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkFlags, void**);
+using PFN_vkUnmapMemory = void (*)(VkDevice, VkDeviceMemory);
+using PFN_vkInvalidateMappedMemoryRanges = VkResult (*)(VkDevice, uint32_t, const VkMappedMemoryRange*);
+using PFN_vkCreateRenderPass = VkResult (*)(VkDevice, const VkRenderPassCreateInfo*, const void*, VkRenderPass*);
+using PFN_vkDestroyRenderPass = void (*)(VkDevice, VkRenderPass, const void*);
+using PFN_vkCreateFramebuffer = VkResult (*)(VkDevice, const VkFramebufferCreateInfo*, const void*, VkFramebuffer*);
+using PFN_vkDestroyFramebuffer = void (*)(VkDevice, VkFramebuffer, const void*);
+using PFN_vkCreateCommandPool = VkResult (*)(VkDevice, const VkCommandPoolCreateInfo*, const void*, VkCommandPool*);
+using PFN_vkDestroyCommandPool = void (*)(VkDevice, VkCommandPool, const void*);
+using PFN_vkAllocateCommandBuffers = VkResult (*)(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer*);
+using PFN_vkFreeCommandBuffers = void (*)(VkDevice, VkCommandPool, uint32_t, const VkCommandBuffer*);
+using PFN_vkBeginCommandBuffer = VkResult (*)(VkCommandBuffer, const VkCommandBufferBeginInfo*);
+using PFN_vkEndCommandBuffer = VkResult (*)(VkCommandBuffer);
+using PFN_vkCmdBeginRenderPass = void (*)(VkCommandBuffer, const VkRenderPassBeginInfo*, uint32_t);
+using PFN_vkCmdEndRenderPass = void (*)(VkCommandBuffer);
+using PFN_vkCmdCopyImageToBuffer = void (*)(VkCommandBuffer, VkImage, uint32_t, VkBuffer, uint32_t, const VkBufferImageCopy*);
+using PFN_vkQueueSubmit = VkResult (*)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
+using PFN_vkQueueWaitIdle = VkResult (*)(VkQueue);
+
+template <typename Fn>
+Fn vk_load_inst_fn(void* so, PFN_vkGetInstanceProcAddr pGipa, VkInstance inst, const char* name) {
+    PFN_vkVoidFunction fn = nullptr;
+    if (pGipa && inst) fn = pGipa(inst, name);
+    if (fn) return reinterpret_cast<Fn>(fn);
+    return so ? reinterpret_cast<Fn>(dlsym(so, name)) : nullptr;
+}
+
+template <typename Fn>
+Fn vk_load_dev_fn(void* so, PFN_vkGetDeviceProcAddr pGdpa, PFN_vkGetInstanceProcAddr pGipa,
+                  VkInstance inst, VkDevice dev, const char* name) {
+    PFN_vkVoidFunction fn = nullptr;
+    if (pGdpa && dev) fn = pGdpa(dev, name);
+    if (!fn && pGipa && inst) fn = pGipa(inst, name);
+    if (fn) return reinterpret_cast<Fn>(fn);
+    return so ? reinterpret_cast<Fn>(dlsym(so, name)) : nullptr;
+}
+
+VkInstance vk_create_instance_compat(void* so, PFN_vkGetInstanceProcAddr pGipa) {
+    PFN_vkCreateInstance pCreate = nullptr;
+    if (pGipa) pCreate = reinterpret_cast<PFN_vkCreateInstance>(pGipa(nullptr, "vkCreateInstance"));
+    if (!pCreate && so) pCreate = reinterpret_cast<PFN_vkCreateInstance>(dlsym(so, "vkCreateInstance"));
+    if (!pCreate) return nullptr;
+
+    const uint32_t versions[2] = { vk_make_version(1u, 3u, 0u), vk_make_version(1u, 0u, 0u) };
+    for (uint32_t ver : versions) {
+        VkAppInfo ai{kVkSTypeApplicationInfo, nullptr, "BerryIOSWine", 1u, "BerryMetalVk", 1u, ver};
+        VkInstCreateInfo ci{kVkSTypeInstanceCreateInfo, nullptr, 0u, &ai, 0u, nullptr, 0u, nullptr};
+        VkInstance inst = nullptr;
+        if (pCreate(&ci, nullptr, &inst) == kVkSuccess && inst) {
+            return inst;
+        }
+    }
+    return nullptr;
+}
+
+bool vk_find_graphics_queue_family(PFN_vkGetPhysicalDeviceQueueFamilyProperties pGetQfp,
+                                   VkPhysicalDevice pd, uint32_t& out_family) {
+    if (!pGetQfp || !pd) return false;
+    uint32_t qcnt = 0u;
+    pGetQfp(pd, &qcnt, nullptr);
+    if (qcnt == 0u || qcnt > 1024u) return false;
+    std::vector<VkQueueFamilyProps> qprops(qcnt);
+    pGetQfp(pd, &qcnt, qprops.data());
+    for (uint32_t i = 0u; i < qcnt; ++i) {
+        if ((qprops[i].queueFlags & kVkQueueGraphicsBit) != 0u && qprops[i].queueCount > 0u) {
+            out_family = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool vk_find_memory_type(const VkPhysDevMemProps& mem_props, uint32_t type_bits,
+                         VkFlags required_flags, uint32_t& out_index) {
+    const uint32_t count = std::min(mem_props.memoryTypeCount, kVkMaxMemoryTypes);
+    for (uint32_t i = 0u; i < count; ++i) {
+        if ((type_bits & (1u << i)) != 0u &&
+            (mem_props.memoryTypes[i].propertyFlags & required_flags) == required_flags) {
+            out_index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+float clamp_unit_f32(float v) {
+    if (!(v > 0.0f)) return 0.0f;
+    if (v >= 1.0f) return 1.0f;
+    return v;
+}
 
 void probe_host_vulkan() {
     if (g_vk_probed) return;
@@ -78,32 +585,410 @@ void probe_host_vulkan() {
     void* so = dlopen("libvulkan.so", RTLD_LAZY | RTLD_LOCAL);
     if (!so) so = dlopen("libvulkan.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!so) return;
+    g_vk_so = so;
 
-    using PFN_vkCreateInstance = int (*)(const VkInstCreateInfo*, const void*, void**);
-    using PFN_vkEnumPhys = int (*)(void*, uint32_t*, void**);
-    using PFN_vkGetProps = void (*)(void*, VkPhysDevProps*);
-    using PFN_vkDestroyInst = void (*)(void*, const void*);
+    auto pGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(so, "vkGetInstanceProcAddr"));
+    VkInstance inst = vk_create_instance_compat(so, pGipa);
+    if (!inst) return;
 
-    auto pCreate = reinterpret_cast<PFN_vkCreateInstance>(dlsym(so, "vkCreateInstance"));
-    auto pEnum   = reinterpret_cast<PFN_vkEnumPhys>(dlsym(so, "vkEnumeratePhysicalDevices"));
-    auto pProps  = reinterpret_cast<PFN_vkGetProps>(dlsym(so, "vkGetPhysicalDeviceProperties"));
-    auto pDest   = reinterpret_cast<PFN_vkDestroyInst>(dlsym(so, "vkDestroyInstance"));
-    if (!pCreate || !pEnum || !pProps || !pDest) return;
+    auto pEnum   = vk_load_inst_fn<PFN_vkEnumeratePhysicalDevices>(so, pGipa, inst, "vkEnumeratePhysicalDevices");
+    auto pProps  = vk_load_inst_fn<PFN_vkGetPhysicalDeviceProperties>(so, pGipa, inst, "vkGetPhysicalDeviceProperties");
+    auto pGetQfp = vk_load_inst_fn<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        so, pGipa, inst, "vkGetPhysicalDeviceQueueFamilyProperties");
+    auto pDest   = vk_load_inst_fn<PFN_vkDestroyInstance>(so, pGipa, inst, "vkDestroyInstance");
 
-    VkAppInfo ai{0, nullptr, "BerryIOSWine", 1, "BerryMetalVk", 1, (1u << 22)};
-    VkInstCreateInfo ci{1, nullptr, 0, &ai, 0, nullptr, 0, nullptr};
-    void* inst = nullptr;
-    if (pCreate(&ci, nullptr, &inst) == 0 && inst) {
-        uint32_t cnt = 1;
-        void* pdev = nullptr;
-        if (pEnum(inst, &cnt, &pdev) >= 0 && cnt >= 1 && pdev) {
-            VkPhysDevProps props{};
-            pProps(pdev, &props);
-            if (props.deviceName[0]) g_gpu_name = std::string("Vulkan: ") + props.deviceName;
+    if (pEnum && pProps) {
+        uint32_t cnt = 0u;
+        if (pEnum(inst, &cnt, nullptr) >= 0 && cnt > 0u) {
+            if (cnt > 64u) cnt = 64u;
+            std::vector<VkPhysicalDevice> pdevs(cnt, nullptr);
+            if (pEnum(inst, &cnt, pdevs.data()) >= 0 && cnt > 0u) {
+                VkPhysicalDevice chosen = nullptr;
+                for (uint32_t i = 0u; i < cnt; ++i) {
+                    if (!pdevs[i]) continue;
+                    if (!chosen) chosen = pdevs[i];
+                    uint32_t qfam = 0u;
+                    if (vk_find_graphics_queue_family(pGetQfp, pdevs[i], qfam)) {
+                        chosen = pdevs[i];
+                        g_vk_has_graphics_queue = true;
+                        break;
+                    }
+                }
+                if (chosen) {
+                    g_vk_hw_supported = true;
+                    VkPhysDevProps props{};
+                    pProps(chosen, &props);
+                    if (props.deviceName[0]) {
+                        g_gpu_name = std::string("Vulkan: ") + props.deviceName;
+                    }
+                }
+            }
         }
-        pDest(inst, nullptr);
     }
+    if (pDest) pDest(inst, nullptr);
 }
+
+} // namespace
+
+bool try_vulkan_clear_renderpass(uint32_t w, uint32_t h, float r, float g, float b, float a,
+                                 std::vector<uint8_t>& out_rgba) {
+    if (w == 0u || h == 0u || w > 16384u || h > 16384u) return false;
+    probe_host_vulkan();
+    if (!g_vk_so || !g_vk_hw_supported || !g_vk_has_graphics_queue) return false;
+
+    void* so = g_vk_so;
+    auto pGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(so, "vkGetInstanceProcAddr"));
+    VkInstance instance = vk_create_instance_compat(so, pGipa);
+    if (!instance) return false;
+
+    auto pDestroyInstance = vk_load_inst_fn<PFN_vkDestroyInstance>(so, pGipa, instance, "vkDestroyInstance");
+    auto pEnumPhys = vk_load_inst_fn<PFN_vkEnumeratePhysicalDevices>(so, pGipa, instance, "vkEnumeratePhysicalDevices");
+    auto pGetQfp = vk_load_inst_fn<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        so, pGipa, instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    auto pGetMemProps = vk_load_inst_fn<PFN_vkGetPhysicalDeviceMemoryProperties>(
+        so, pGipa, instance, "vkGetPhysicalDeviceMemoryProperties");
+    auto pCreateDevice = vk_load_inst_fn<PFN_vkCreateDevice>(so, pGipa, instance, "vkCreateDevice");
+    auto pGdpa = vk_load_inst_fn<PFN_vkGetDeviceProcAddr>(so, pGipa, instance, "vkGetDeviceProcAddr");
+
+    VkDevice device = nullptr;
+    VkQueue queue = nullptr;
+    VkImage image = kVkNullHandle;
+    VkDeviceMemory image_mem = kVkNullHandle;
+    VkImageView image_view = kVkNullHandle;
+    VkRenderPass render_pass = kVkNullHandle;
+    VkFramebuffer framebuffer = kVkNullHandle;
+    VkBuffer staging_buf = kVkNullHandle;
+    VkDeviceMemory staging_mem = kVkNullHandle;
+    VkCommandPool cmd_pool = kVkNullHandle;
+    VkCommandBuffer cmd_buf = nullptr;
+
+    PFN_vkDestroyDevice pDestroyDevice = nullptr;
+    PFN_vkDestroyImage pDestroyImage = nullptr;
+    PFN_vkDestroyImageView pDestroyImageView = nullptr;
+    PFN_vkDestroyBuffer pDestroyBuffer = nullptr;
+    PFN_vkFreeMemory pFreeMemory = nullptr;
+    PFN_vkDestroyRenderPass pDestroyRenderPass = nullptr;
+    PFN_vkDestroyFramebuffer pDestroyFramebuffer = nullptr;
+    PFN_vkDestroyCommandPool pDestroyCommandPool = nullptr;
+    PFN_vkFreeCommandBuffers pFreeCommandBuffers = nullptr;
+
+    bool ok = false;
+    do {
+        if (!pDestroyInstance || !pEnumPhys || !pGetQfp || !pGetMemProps || !pCreateDevice) break;
+
+        uint32_t phys_cnt = 0u;
+        if (pEnumPhys(instance, &phys_cnt, nullptr) < 0 || phys_cnt == 0u) break;
+        if (phys_cnt > 64u) phys_cnt = 64u;
+        std::vector<VkPhysicalDevice> pdevs(phys_cnt, nullptr);
+        if (pEnumPhys(instance, &phys_cnt, pdevs.data()) < 0 || phys_cnt == 0u) break;
+
+        VkPhysicalDevice phys_dev = nullptr;
+        uint32_t graphics_qfam = 0u;
+        for (uint32_t i = 0u; i < phys_cnt; ++i) {
+            if (pdevs[i] && vk_find_graphics_queue_family(pGetQfp, pdevs[i], graphics_qfam)) {
+                phys_dev = pdevs[i];
+                break;
+            }
+        }
+        if (!phys_dev) break;
+
+        VkPhysDevMemProps mem_props{};
+        pGetMemProps(phys_dev, &mem_props);
+
+        const float q_prio = 1.0f;
+        VkDeviceQueueCreateInfo qci{
+            kVkSTypeDeviceQueueCreateInfo, nullptr, 0u, graphics_qfam, 1u, &q_prio
+        };
+        VkDeviceCreateInfo dci{
+            kVkSTypeDeviceCreateInfo, nullptr, 0u,
+            1u, &qci,
+            0u, nullptr,
+            0u, nullptr,
+            nullptr
+        };
+        if (pCreateDevice(phys_dev, &dci, nullptr, &device) != kVkSuccess || !device) break;
+
+        pDestroyDevice = vk_load_dev_fn<PFN_vkDestroyDevice>(so, pGdpa, pGipa, instance, device, "vkDestroyDevice");
+        auto pGetDeviceQueue = vk_load_dev_fn<PFN_vkGetDeviceQueue>(so, pGdpa, pGipa, instance, device, "vkGetDeviceQueue");
+        auto pCreateImage = vk_load_dev_fn<PFN_vkCreateImage>(so, pGdpa, pGipa, instance, device, "vkCreateImage");
+        pDestroyImage = vk_load_dev_fn<PFN_vkDestroyImage>(so, pGdpa, pGipa, instance, device, "vkDestroyImage");
+        auto pGetImgMemReq = vk_load_dev_fn<PFN_vkGetImageMemoryRequirements>(
+            so, pGdpa, pGipa, instance, device, "vkGetImageMemoryRequirements");
+        auto pBindImgMem = vk_load_dev_fn<PFN_vkBindImageMemory>(so, pGdpa, pGipa, instance, device, "vkBindImageMemory");
+        auto pCreateImgView = vk_load_dev_fn<PFN_vkCreateImageView>(so, pGdpa, pGipa, instance, device, "vkCreateImageView");
+        pDestroyImageView = vk_load_dev_fn<PFN_vkDestroyImageView>(so, pGdpa, pGipa, instance, device, "vkDestroyImageView");
+        auto pCreateBuffer = vk_load_dev_fn<PFN_vkCreateBuffer>(so, pGdpa, pGipa, instance, device, "vkCreateBuffer");
+        pDestroyBuffer = vk_load_dev_fn<PFN_vkDestroyBuffer>(so, pGdpa, pGipa, instance, device, "vkDestroyBuffer");
+        auto pGetBufMemReq = vk_load_dev_fn<PFN_vkGetBufferMemoryRequirements>(
+            so, pGdpa, pGipa, instance, device, "vkGetBufferMemoryRequirements");
+        auto pBindBufMem = vk_load_dev_fn<PFN_vkBindBufferMemory>(so, pGdpa, pGipa, instance, device, "vkBindBufferMemory");
+        auto pAllocMem = vk_load_dev_fn<PFN_vkAllocateMemory>(so, pGdpa, pGipa, instance, device, "vkAllocateMemory");
+        pFreeMemory = vk_load_dev_fn<PFN_vkFreeMemory>(so, pGdpa, pGipa, instance, device, "vkFreeMemory");
+        auto pMapMem = vk_load_dev_fn<PFN_vkMapMemory>(so, pGdpa, pGipa, instance, device, "vkMapMemory");
+        auto pUnmapMem = vk_load_dev_fn<PFN_vkUnmapMemory>(so, pGdpa, pGipa, instance, device, "vkUnmapMemory");
+        auto pInvalidateMem = vk_load_dev_fn<PFN_vkInvalidateMappedMemoryRanges>(
+            so, pGdpa, pGipa, instance, device, "vkInvalidateMappedMemoryRanges");
+        auto pCreateRP = vk_load_dev_fn<PFN_vkCreateRenderPass>(so, pGdpa, pGipa, instance, device, "vkCreateRenderPass");
+        pDestroyRenderPass = vk_load_dev_fn<PFN_vkDestroyRenderPass>(so, pGdpa, pGipa, instance, device, "vkDestroyRenderPass");
+        auto pCreateFB = vk_load_dev_fn<PFN_vkCreateFramebuffer>(so, pGdpa, pGipa, instance, device, "vkCreateFramebuffer");
+        pDestroyFramebuffer = vk_load_dev_fn<PFN_vkDestroyFramebuffer>(so, pGdpa, pGipa, instance, device, "vkDestroyFramebuffer");
+        auto pCreatePool = vk_load_dev_fn<PFN_vkCreateCommandPool>(so, pGdpa, pGipa, instance, device, "vkCreateCommandPool");
+        pDestroyCommandPool = vk_load_dev_fn<PFN_vkDestroyCommandPool>(so, pGdpa, pGipa, instance, device, "vkDestroyCommandPool");
+        auto pAllocCB = vk_load_dev_fn<PFN_vkAllocateCommandBuffers>(
+            so, pGdpa, pGipa, instance, device, "vkAllocateCommandBuffers");
+        pFreeCommandBuffers = vk_load_dev_fn<PFN_vkFreeCommandBuffers>(
+            so, pGdpa, pGipa, instance, device, "vkFreeCommandBuffers");
+        auto pBeginCB = vk_load_dev_fn<PFN_vkBeginCommandBuffer>(so, pGdpa, pGipa, instance, device, "vkBeginCommandBuffer");
+        auto pEndCB = vk_load_dev_fn<PFN_vkEndCommandBuffer>(so, pGdpa, pGipa, instance, device, "vkEndCommandBuffer");
+        auto pCmdBeginRP = vk_load_dev_fn<PFN_vkCmdBeginRenderPass>(so, pGdpa, pGipa, instance, device, "vkCmdBeginRenderPass");
+        auto pCmdEndRP = vk_load_dev_fn<PFN_vkCmdEndRenderPass>(so, pGdpa, pGipa, instance, device, "vkCmdEndRenderPass");
+        auto pCmdCopyImgToBuf = vk_load_dev_fn<PFN_vkCmdCopyImageToBuffer>(
+            so, pGdpa, pGipa, instance, device, "vkCmdCopyImageToBuffer");
+        auto pQueueSubmit = vk_load_dev_fn<PFN_vkQueueSubmit>(so, pGdpa, pGipa, instance, device, "vkQueueSubmit");
+        auto pQueueWaitIdle = vk_load_dev_fn<PFN_vkQueueWaitIdle>(so, pGdpa, pGipa, instance, device, "vkQueueWaitIdle");
+
+        if (!pDestroyDevice || !pGetDeviceQueue || !pCreateImage || !pDestroyImage ||
+            !pGetImgMemReq || !pBindImgMem || !pCreateImgView || !pDestroyImageView ||
+            !pCreateBuffer || !pDestroyBuffer || !pGetBufMemReq || !pBindBufMem ||
+            !pAllocMem || !pFreeMemory || !pMapMem || !pUnmapMem ||
+            !pCreateRP || !pDestroyRenderPass || !pCreateFB || !pDestroyFramebuffer ||
+            !pCreatePool || !pDestroyCommandPool || !pAllocCB || !pFreeCommandBuffers ||
+            !pBeginCB || !pEndCB || !pCmdBeginRP || !pCmdEndRP ||
+            !pCmdCopyImgToBuf || !pQueueSubmit || !pQueueWaitIdle) {
+            break;
+        }
+
+        pGetDeviceQueue(device, graphics_qfam, 0u, &queue);
+        if (!queue) break;
+
+        // 1. 创建离屏 RGBA8 图像 (TRANSFER_SRC | COLOR_ATTACHMENT)
+        VkImageCreateInfo img_ci{
+            kVkSTypeImageCreateInfo, nullptr, 0u,
+            kVkImageType2D,
+            kVkFormatR8G8B8A8Unorm,
+            VkExtent3D{w, h, 1u},
+            1u, 1u,
+            kVkSampleCount1Bit,
+            kVkImageTilingOptimal,
+            kVkImageUsageColorAttachmentBit | kVkImageUsageTransferSrcBit,
+            kVkSharingModeExclusive,
+            0u, nullptr,
+            kVkImageLayoutUndefined
+        };
+        if (pCreateImage(device, &img_ci, nullptr, &image) != kVkSuccess || image == kVkNullHandle) break;
+
+        VkMemoryRequirements img_req{};
+        pGetImgMemReq(device, image, &img_req);
+        uint32_t img_mem_idx = 0u;
+        if (!vk_find_memory_type(mem_props, img_req.memoryTypeBits, kVkMemoryPropertyDeviceLocalBit, img_mem_idx) &&
+            !vk_find_memory_type(mem_props, img_req.memoryTypeBits, 0u, img_mem_idx)) {
+            break;
+        }
+        VkMemoryAllocateInfo img_alloc{
+            kVkSTypeMemoryAllocateInfo, nullptr, img_req.size, img_mem_idx
+        };
+        if (pAllocMem(device, &img_alloc, nullptr, &image_mem) != kVkSuccess || image_mem == kVkNullHandle) break;
+        if (pBindImgMem(device, image, image_mem, 0ull) != kVkSuccess) break;
+
+        // 2. 创建 VkImageView
+        VkImageViewCreateInfo view_ci{
+            kVkSTypeImageViewCreateInfo, nullptr, 0u,
+            image,
+            kVkImageViewType2D,
+            kVkFormatR8G8B8A8Unorm,
+            VkComponentMapping{
+                kVkComponentSwizzleIdentity, kVkComponentSwizzleIdentity,
+                kVkComponentSwizzleIdentity, kVkComponentSwizzleIdentity
+            },
+            VkImageSubresourceRange{kVkImageAspectColorBit, 0u, 1u, 0u, 1u}
+        };
+        if (pCreateImgView(device, &view_ci, nullptr, &image_view) != kVkSuccess || image_view == kVkNullHandle) break;
+
+        // 3. 创建 VkRenderPass (LOAD_OP_CLEAR -> STORE -> TRANSFER_SRC_OPTIMAL)
+        VkAttachmentDescription color_att{
+            0u,
+            kVkFormatR8G8B8A8Unorm,
+            kVkSampleCount1Bit,
+            kVkAttachmentLoadOpClear,
+            kVkAttachmentStoreOpStore,
+            kVkAttachmentLoadOpDontCare,
+            kVkAttachmentStoreOpDontCare,
+            kVkImageLayoutUndefined,
+            kVkImageLayoutTransferSrcOptimal
+        };
+        VkAttachmentReference color_ref{0u, kVkImageLayoutColorAttachmentOptimal};
+        VkSubpassDescription subpass{
+            0u,
+            kVkPipelineBindPointGraphics,
+            0u, nullptr,
+            1u, &color_ref,
+            nullptr,
+            nullptr,
+            0u, nullptr
+        };
+        VkSubpassDependency dep{
+            0u,
+            kVkSubpassExternal,
+            kVkPipelineStageColorAttachmentOutputBit,
+            kVkPipelineStageTransferBit,
+            kVkAccessColorAttachmentWriteBit,
+            kVkAccessTransferReadBit,
+            0u
+        };
+        VkRenderPassCreateInfo rp_ci{
+            kVkSTypeRenderPassCreateInfo, nullptr, 0u,
+            1u, &color_att,
+            1u, &subpass,
+            1u, &dep
+        };
+        if (pCreateRP(device, &rp_ci, nullptr, &render_pass) != kVkSuccess || render_pass == kVkNullHandle) break;
+
+        // 4. 创建 VkFramebuffer
+        VkFramebufferCreateInfo fb_ci{
+            kVkSTypeFramebufferCreateInfo, nullptr, 0u,
+            render_pass,
+            1u, &image_view,
+            w, h, 1u
+        };
+        if (pCreateFB(device, &fb_ci, nullptr, &framebuffer) != kVkSuccess || framebuffer == kVkNullHandle) break;
+
+        // 5. 创建宿主可见 Staging Buffer
+        const VkDeviceSize byte_size = static_cast<VkDeviceSize>(w) * static_cast<VkDeviceSize>(h) * 4ull;
+        VkBufferCreateInfo buf_ci{
+            kVkSTypeBufferCreateInfo, nullptr, 0u,
+            byte_size,
+            kVkBufferUsageTransferDstBit,
+            kVkSharingModeExclusive,
+            0u, nullptr
+        };
+        if (pCreateBuffer(device, &buf_ci, nullptr, &staging_buf) != kVkSuccess || staging_buf == kVkNullHandle) break;
+
+        VkMemoryRequirements buf_req{};
+        pGetBufMemReq(device, staging_buf, &buf_req);
+        uint32_t buf_mem_idx = 0u;
+        bool staging_coherent = true;
+        if (!vk_find_memory_type(mem_props, buf_req.memoryTypeBits,
+                                 kVkMemoryPropertyHostVisibleBit | kVkMemoryPropertyHostCoherentBit,
+                                 buf_mem_idx)) {
+            staging_coherent = false;
+            if (!vk_find_memory_type(mem_props, buf_req.memoryTypeBits,
+                                     kVkMemoryPropertyHostVisibleBit, buf_mem_idx)) {
+                break;
+            }
+        }
+        VkMemoryAllocateInfo buf_alloc{
+            kVkSTypeMemoryAllocateInfo, nullptr, buf_req.size, buf_mem_idx
+        };
+        if (pAllocMem(device, &buf_alloc, nullptr, &staging_mem) != kVkSuccess || staging_mem == kVkNullHandle) break;
+        if (pBindBufMem(device, staging_buf, staging_mem, 0ull) != kVkSuccess) break;
+
+        // 6. 创建 VkCommandPool 与主命令缓冲区
+        VkCommandPoolCreateInfo pool_ci{
+            kVkSTypeCommandPoolCreateInfo, nullptr, kVkCommandPoolCreateTransientBit, graphics_qfam
+        };
+        if (pCreatePool(device, &pool_ci, nullptr, &cmd_pool) != kVkSuccess || cmd_pool == kVkNullHandle) break;
+
+        VkCommandBufferAllocateInfo cb_ai{
+            kVkSTypeCommandBufferAllocateInfo, nullptr, cmd_pool, kVkCommandBufferLevelPrimary, 1u
+        };
+        if (pAllocCB(device, &cb_ai, &cmd_buf) != kVkSuccess || !cmd_buf) break;
+
+        // 7. 录制 RenderPass Clear + CopyImageToBuffer
+        VkCommandBufferBeginInfo cb_bi{
+            kVkSTypeCommandBufferBeginInfo, nullptr, kVkCommandBufferUsageOneTimeSubmitBit, nullptr
+        };
+        if (pBeginCB(cmd_buf, &cb_bi) != kVkSuccess) break;
+
+        VkClearValue clear_val{};
+        clear_val.color.float32[0] = clamp_unit_f32(r);
+        clear_val.color.float32[1] = clamp_unit_f32(g);
+        clear_val.color.float32[2] = clamp_unit_f32(b);
+        clear_val.color.float32[3] = clamp_unit_f32(a);
+
+        VkRenderPassBeginInfo rp_bi{
+            kVkSTypeRenderPassBeginInfo, nullptr,
+            render_pass,
+            framebuffer,
+            VkRect2D{VkOffset2D{0, 0}, VkExtent2D{w, h}},
+            1u, &clear_val
+        };
+        pCmdBeginRP(cmd_buf, &rp_bi, kVkSubpassContentsInline);
+        pCmdEndRP(cmd_buf);
+
+        VkBufferImageCopy copy_reg{
+            0ull,
+            0u, 0u,
+            VkImageSubresourceLayers{kVkImageAspectColorBit, 0u, 0u, 1u},
+            VkOffset3D{0, 0, 0},
+            VkExtent3D{w, h, 1u}
+        };
+        pCmdCopyImgToBuf(cmd_buf, image, kVkImageLayoutTransferSrcOptimal, staging_buf, 1u, &copy_reg);
+
+        if (pEndCB(cmd_buf) != kVkSuccess) break;
+
+        // 8. 提交队列并等待 GPU 完成
+        VkSubmitInfo submit_info{
+            kVkSTypeSubmitInfo, nullptr,
+            0u, nullptr, nullptr,
+            1u, &cmd_buf,
+            0u, nullptr
+        };
+        if (pQueueSubmit(queue, 1u, &submit_info, kVkNullHandle) != kVkSuccess) break;
+        if (pQueueWaitIdle(queue) != kVkSuccess) break;
+
+        // 9. 映射回读像素到 out_rgba
+        void* mapped = nullptr;
+        if (pMapMem(device, staging_mem, 0ull, byte_size, 0u, &mapped) != kVkSuccess || !mapped) break;
+        if (!staging_coherent && pInvalidateMem) {
+            VkMappedMemoryRange rng{kVkSTypeMappedMemoryRange, nullptr, staging_mem, 0ull, kVkWholeSize};
+            pInvalidateMem(device, 1u, &rng);
+        }
+        out_rgba.resize(static_cast<size_t>(byte_size));
+        memcpy(out_rgba.data(), mapped, static_cast<size_t>(byte_size));
+        pUnmapMem(device, staging_mem);
+        ok = true;
+    } while (false);
+
+    // 10. 按逆序严格销毁所有 Vulkan 句柄，避免任何驱动资源泄漏
+    if (device) {
+        if (cmd_buf && cmd_pool != kVkNullHandle && pFreeCommandBuffers) {
+            pFreeCommandBuffers(device, cmd_pool, 1u, &cmd_buf);
+        }
+        if (cmd_pool != kVkNullHandle && pDestroyCommandPool) {
+            pDestroyCommandPool(device, cmd_pool, nullptr);
+        }
+        if (framebuffer != kVkNullHandle && pDestroyFramebuffer) {
+            pDestroyFramebuffer(device, framebuffer, nullptr);
+        }
+        if (render_pass != kVkNullHandle && pDestroyRenderPass) {
+            pDestroyRenderPass(device, render_pass, nullptr);
+        }
+        if (image_view != kVkNullHandle && pDestroyImageView) {
+            pDestroyImageView(device, image_view, nullptr);
+        }
+        if (image != kVkNullHandle && pDestroyImage) {
+            pDestroyImage(device, image, nullptr);
+        }
+        if (image_mem != kVkNullHandle && pFreeMemory) {
+            pFreeMemory(device, image_mem, nullptr);
+        }
+        if (staging_buf != kVkNullHandle && pDestroyBuffer) {
+            pDestroyBuffer(device, staging_buf, nullptr);
+        }
+        if (staging_mem != kVkNullHandle && pFreeMemory) {
+            pFreeMemory(device, staging_mem, nullptr);
+        }
+        if (pDestroyDevice) {
+            pDestroyDevice(device, nullptr);
+        }
+    }
+    if (instance && pDestroyInstance) {
+        pDestroyInstance(instance, nullptr);
+    }
+    return ok;
+}
+
+namespace {
 
 void* imp_MTLDevice_name(void*, const char*) {
     auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
@@ -111,6 +996,11 @@ void* imp_MTLDevice_name(void*, const char*) {
     auto* s = static_cast<BirStringObj*>(objc_alloc_object(cls));
     if (s) s->text = g_gpu_name;
     return s;
+}
+
+int imp_MTLDevice_supportsVulkanHardware(void*, const char*) {
+    probe_host_vulkan();
+    return g_vk_hw_supported ? 1 : 0;
 }
 
 void* imp_MTLDevice_newQueue(void*, const char*) { return objc_alloc_object(g_mtl_queue_cls); }
@@ -412,14 +1302,40 @@ void* imp_MTLCmdBuf_renderEncoder(void* self, const char*, void* desc_ptr) {
     if (desc_ptr) {
         auto* rpd = static_cast<BirMtlRenderPassDescObj*>(desc_ptr);
         if (rpd->color_texture) {
-            clear_mtl_texture(rpd->color_texture, rpd->clear_r, rpd->clear_g, rpd->clear_b, rpd->clear_a);
-            enc->color_target = rpd->color_texture;
+            auto* tex = rpd->color_texture;
+            bool vk_ok = false;
+            if (tex->width > 0u && tex->height > 0u) {
+                std::vector<uint8_t> vk_rgba;
+                const size_t expected_bytes =
+                    static_cast<size_t>(tex->width) * static_cast<size_t>(tex->height) * 4u;
+                if (try_vulkan_clear_renderpass(
+                        tex->width, tex->height,
+                        static_cast<float>(rpd->clear_r),
+                        static_cast<float>(rpd->clear_g),
+                        static_cast<float>(rpd->clear_b),
+                        static_cast<float>(rpd->clear_a),
+                        vk_rgba) &&
+                    vk_rgba.size() == expected_bytes) {
+                    tex->rgba = std::move(vk_rgba);
+                    vk_ok = true;
+                }
+            }
+            if (!vk_ok) {
+                clear_mtl_texture(tex, rpd->clear_r, rpd->clear_g, rpd->clear_b, rpd->clear_a);
+            }
+            if (enc->parent && vk_ok) {
+                enc->parent->executed_on_vulkan = true;
+            }
+            enc->color_target = tex;
         }
     }
     return enc;
 }
 void imp_MTLCmdBuf_commit(void* self, const char*) { if (self) static_cast<BirMtlCmdBufObj*>(self)->committed = true; }
 void imp_MTLCmdBuf_wait(void*, const char*) {}
+int imp_MTLCmdBuf_executedOnVulkan(void* self, const char*) {
+    return (self && static_cast<BirMtlCmdBufObj*>(self)->executed_on_vulkan) ? 1 : 0;
+}
 
 void imp_MTLEnc_setVBuf(void* self, const char*, void* buf, uint64_t offset, uint64_t idx) {
     if (self && idx < 8u) {
@@ -482,6 +1398,8 @@ void register_metal_classes() {
 
     g_mtl_dev_cls = objc_register_builtin_class("BIRMTLDevice", nsObj);
     objc_add_instance_method(g_mtl_dev_cls, "name", reinterpret_cast<void*>(imp_MTLDevice_name));
+    objc_add_instance_method(g_mtl_dev_cls, "supportsVulkanHardware",
+                             reinterpret_cast<void*>(imp_MTLDevice_supportsVulkanHardware));
     objc_add_instance_method(g_mtl_dev_cls, "newCommandQueue", reinterpret_cast<void*>(imp_MTLDevice_newQueue));
     objc_add_instance_method(g_mtl_dev_cls, "newBufferWithLength:options:", reinterpret_cast<void*>(imp_MTLDevice_newBufLen));
     objc_add_instance_method(g_mtl_dev_cls, "newBufferWithBytes:length:options:", reinterpret_cast<void*>(imp_MTLDevice_newBufBytes));
@@ -529,6 +1447,8 @@ void register_metal_classes() {
     objc_add_instance_method(g_mtl_cmdbuf_cls, "renderCommandEncoderWithDescriptor:", reinterpret_cast<void*>(imp_MTLCmdBuf_renderEncoder));
     objc_add_instance_method(g_mtl_cmdbuf_cls, "commit", reinterpret_cast<void*>(imp_MTLCmdBuf_commit));
     objc_add_instance_method(g_mtl_cmdbuf_cls, "waitUntilCompleted", reinterpret_cast<void*>(imp_MTLCmdBuf_wait));
+    objc_add_instance_method(g_mtl_cmdbuf_cls, "executedOnVulkan",
+                             reinterpret_cast<void*>(imp_MTLCmdBuf_executedOnVulkan));
 
     g_mtl_enc_cls = objc_register_builtin_class("BIRMTLRenderCommandEncoder", nsObj);
     objc_add_instance_method(g_mtl_enc_cls, "setVertexBuffer:offset:atIndex:", reinterpret_cast<void*>(imp_MTLEnc_setVBuf));

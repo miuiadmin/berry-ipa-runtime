@@ -24,6 +24,7 @@ set(BIR_CORE_SOURCES
     core/loader/dyld_resolver.cc
     core/kernel/darwin_bsd.cc
     core/kernel/darwin_syscalls.cc
+    core/kernel/darwin_signal_trap.cc
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
@@ -33,6 +34,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/corefoundation.cc
     core/frameworks/foundation.cc
     core/frameworks/foundation_ext.cc
+    core/frameworks/foundation_kvc.cc
     core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
     core/frameworks/uikit.cc
@@ -42,6 +44,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/coreaudio.cc
     core/frameworks/security_crypto.cc
     core/frameworks/platform_services.cc
+    core/frameworks/sqlite3_shim.cc
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)

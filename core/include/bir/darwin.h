@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <vector>
 
 namespace bir {
 
@@ -49,6 +50,22 @@ int linux_errno_to_darwin(int linux_err);
 
 // 统一分发 Darwin ARM64 svc #0x80（正数 BSD / 负数 Mach Trap）；错误返回负的 Darwin errno
 int64_t dispatch_darwin_syscall(int32_t num, const uint64_t args[6]);
+
+// Darwin XNU ARM64 svc #0x80 Carry-Flag ABI 寄存器快照与 SIGSYS 捕获
+#ifndef BIR_DARWIN_ARM64_REGS_DEFINED
+#define BIR_DARWIN_ARM64_REGS_DEFINED
+struct DarwinArm64Regs {
+    uint64_t x[8];
+    int32_t x16;
+    uint64_t pstate;
+};
+#endif
+
+void dispatch_darwin_svc80_regs(DarwinArm64Regs& regs);
+size_t scan_macho_text_for_svc80(const uint8_t* text_bytes,
+                                 size_t len,
+                                 std::vector<size_t>& out_offsets);
+bool install_darwin_sigsys_handler();
 
 const std::string& runtime_space_id();
 const std::string& runtime_bundle_dir();

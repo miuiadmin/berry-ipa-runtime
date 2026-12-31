@@ -824,6 +824,185 @@ int main() {
     CHECK(un_hits == 1 && un_granted == 1 && un_err == nullptr,
           "UNUserNotificationCenter invoked Apple Block with granted==1");
 
-    printf("[bir_unit_tests] ALL 33 M12 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 34. libsqlite3.dylib 完整 SQL 生命周期（open -> CREATE TABLE -> INSERT -> prepare_v2 SELECT -> step -> column_* -> finalize -> close）
+    auto sqlOpen   = reinterpret_cast<int (*)(const char*, void**)>(bir_resolve_symbol("_sqlite3_open"));
+    auto sqlExec   = reinterpret_cast<int (*)(void*, const char*, int (*)(void*, int, char**, char**), void*, char**)>(
+        bir_resolve_symbol("_sqlite3_exec"));
+    auto sqlPrep   = reinterpret_cast<int (*)(void*, const char*, int, void**, const char**)>(
+        bir_resolve_symbol("_sqlite3_prepare_v2"));
+    auto sqlStep   = reinterpret_cast<int (*)(void*)>(bir_resolve_symbol("_sqlite3_step"));
+    auto sqlColInt = reinterpret_cast<int (*)(void*, int)>(bir_resolve_symbol("_sqlite3_column_int"));
+    auto sqlColTxt = reinterpret_cast<const unsigned char* (*)(void*, int)>(bir_resolve_symbol("_sqlite3_column_text"));
+    auto sqlFin    = reinterpret_cast<int (*)(void*)>(bir_resolve_symbol("_sqlite3_finalize"));
+    auto sqlClose  = reinterpret_cast<int (*)(void*)>(bir_resolve_symbol("_sqlite3_close"));
+    CHECK(sqlOpen && sqlExec && sqlPrep && sqlStep && sqlColInt && sqlColTxt && sqlFin && sqlClose,
+          "libsqlite3 core symbols resolved");
+    void* sqlDb = nullptr;
+    CHECK(sqlOpen(":memory:", &sqlDb) == 0 && sqlDb != nullptr, "sqlite3_open(:memory:)");
+    CHECK(sqlExec(sqlDb, "CREATE TABLE users(id INT, name TEXT);", nullptr, nullptr, nullptr) == 0,
+          "sqlite3_exec CREATE TABLE");
+    CHECK(sqlExec(sqlDb, "INSERT INTO users(id, name) VALUES(42, 'Berry');", nullptr, nullptr, nullptr) == 0,
+          "sqlite3_exec INSERT");
+    void* sqlStmt = nullptr;
+    CHECK(sqlPrep(sqlDb, "SELECT id, name FROM users WHERE id = 42;", -1, &sqlStmt, nullptr) == 0 && sqlStmt != nullptr,
+          "sqlite3_prepare_v2 SELECT");
+    CHECK(sqlStep(sqlStmt) == 100 /* SQLITE_ROW */, "sqlite3_step returned SQLITE_ROW");
+    const int rowId = sqlColInt(sqlStmt, 0);
+    const unsigned char* rowName = sqlColTxt(sqlStmt, 1);
+    CHECK(rowId == 42 && rowName && strcmp(reinterpret_cast<const char*>(rowName), "Berry") == 0,
+          "sqlite3_column_int / sqlite3_column_text match");
+    CHECK(sqlStep(sqlStmt) == 101 /* SQLITE_DONE */, "sqlite3_step returned SQLITE_DONE");
+    CHECK(sqlFin(sqlStmt) == 0, "sqlite3_finalize");
+    CHECK(sqlClose(sqlDb) == 0, "sqlite3_close");
+
+    // 35. Darwin ARM64 svc #0x80 Carry-flag ABI + Mach-O __text svc #0x80 指令扫描
+    bir::DarwinArm64Regs regs_ok{};
+    regs_ok.x16 = bir::kDarwinSysGetuid;
+    regs_ok.pstate = (1ull << 29); // 预设 Carry=1，验证成功时被清零
+    bir::dispatch_darwin_svc80_regs(regs_ok);
+    CHECK(regs_ok.x[0] == 501 && (regs_ok.pstate & (1ull << 29)) == 0,
+          "Darwin svc #0x80 getuid==501 with Carry==0");
+
+    bir::DarwinArm64Regs regs_err{};
+    regs_err.x16 = 9999;
+    regs_err.pstate = 0; // 预设 Carry=0，验证失败时置位 Carry=1 且 x0==78 (ENOSYS)
+    bir::dispatch_darwin_svc80_regs(regs_err);
+    CHECK(regs_err.x[0] == 78 && (regs_err.pstate & (1ull << 29)) != 0,
+          "Darwin svc #0x80 unknown syscall 9999 returns x0==78 ENOSYS with Carry==1");
+
+    const uint8_t fake_text[16] = {
+        0x1F, 0x20, 0x03, 0xD5, // offset 0: nop
+        0x01, 0x10, 0x00, 0xD4, // offset 4: svc #0x80 (0xD4001001)
+        0xC0, 0x03, 0x5F, 0xD6, // offset 8: ret
+        0x01, 0x10, 0x00, 0xD4  // offset 12: svc #0x80 (0xD4001001)
+    };
+    std::vector<size_t> svc_offs;
+    CHECK(bir::scan_macho_text_for_svc80(fake_text, sizeof(fake_text), svc_offs) == 2 &&
+          svc_offs.size() == 2 && svc_offs[0] == 4 && svc_offs[1] == 12,
+          "scan_macho_text_for_svc80 found exact 0xD4001001 offsets");
+    CHECK(bir::install_darwin_sigsys_handler(), "install_darwin_sigsys_handler");
+
+    // 36. NSString +stringWithFormat: (%@/%d/%.2f) + NSIndexPath + NSUUID
+    void* nsStrCls = getCls("NSString");
+    auto strFmtImp = reinterpret_cast<void* (*)(void*, const char*, void*, ...)>(
+        bir_objc_lookup_imp(nsStrCls, "stringWithFormat:"));
+    CHECK(nsStrCls && strFmtImp, "NSString +stringWithFormat: resolved");
+    void* fmtTpl = cfCreate(nullptr, "App=%@ v=%d pi=%.2f", 0);
+    void* fmtArg = cfCreate(nullptr, "Berry", 0);
+    void* fmtOut = strFmtImp(nsStrCls, "stringWithFormat:", fmtTpl, fmtArg, 3, 3.14159);
+    CHECK(fmtOut && strcmp(bir::nsstring_to_cstr(fmtOut), "App=Berry v=3 pi=3.14") == 0,
+          "NSString +stringWithFormat: produced App=Berry v=3 pi=3.14");
+
+    void* ipCls = getCls("NSIndexPath");
+    auto ipMake = reinterpret_cast<void* (*)(void*, const char*, int64_t, int64_t)>(
+        bir_objc_lookup_imp(ipCls, "indexPathForRow:inSection:"));
+    CHECK(ipCls && ipMake, "NSIndexPath registered");
+    void* ip = ipMake(ipCls, "indexPathForRow:inSection:", 7, 2);
+    auto ipRow = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(ip, "row"));
+    auto ipSec = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(ip, "section"));
+    CHECK(ip && ipRow && ipSec && ipRow(ip, "row") == 7 && ipSec(ip, "section") == 2,
+          "NSIndexPath row==7 & section==2");
+
+    void* uuidCls = getCls("NSUUID");
+    auto uuidMake = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(uuidCls, "UUID"));
+    CHECK(uuidCls && uuidMake, "NSUUID registered");
+    void* uuidObj = uuidMake(uuidCls, "UUID");
+    auto uuidStrImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(uuidObj, "UUIDString"));
+    void* uuidStr = uuidStrImp ? uuidStrImp(uuidObj, "UUIDString") : nullptr;
+    const char* uuidCstr = uuidStr ? bir::nsstring_to_cstr(uuidStr) : "";
+    CHECK(strlen(uuidCstr) == 36 && uuidCstr[8] == '-' && uuidCstr[13] == '-' &&
+          uuidCstr[18] == '-' && uuidCstr[23] == '-', "NSUUID UUIDString 36-char RFC 4122 format");
+
+    // 37. NSObject 自省 (-respondsToSelector: / -isKindOfClass:) + KVC/KVO 自动通知
+    void* nsObjCls = getCls("NSObject");
+    auto respImp = reinterpret_cast<int (*)(void*, const char*, const char*)>(
+        bir_objc_lookup_imp(ip, "respondsToSelector:"));
+    auto kindImp = reinterpret_cast<int (*)(void*, const char*, void*)>(
+        bir_objc_lookup_imp(ip, "isKindOfClass:"));
+    CHECK(respImp && respImp(ip, "respondsToSelector:", "row") == 1 &&
+          respImp(ip, "respondsToSelector:", "nonExistentSelector:") == 0,
+          "NSObject -respondsToSelector:");
+    CHECK(kindImp && kindImp(ip, "isKindOfClass:", ipCls) == 1 &&
+          kindImp(ip, "isKindOfClass:", nsObjCls) == 1 &&
+          kindImp(ip, "isKindOfClass:", uuidCls) == 0,
+          "NSObject -isKindOfClass:");
+
+    static int g_kvo_hits = 0;
+    static std::string g_kvo_key;
+    static void* g_kvo_obj = nullptr;
+    static void* g_kvo_ctx = nullptr;
+    static std::string g_kvo_new_val;
+    void* kvoObsCls = allocPair(nsObjCls, "TestKvoObserver", 0);
+    auto onKvo = +[](void*, const char*, void* kp, void* obj, void* change, void* ctx) {
+        g_kvo_hits++;
+        g_kvo_key = kp ? bir::nsstring_to_cstr(kp) : "";
+        g_kvo_obj = obj;
+        g_kvo_ctx = ctx;
+        if (change) {
+            auto objForKey = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+                bir_objc_lookup_imp(change, "objectForKey:"));
+            if (objForKey) {
+                auto cfNew = reinterpret_cast<void* (*)(void*, const char*, uint32_t)>(
+                    bir_resolve_symbol("_CFStringCreateWithCString"));
+                void* nv = objForKey(change, "objectForKey:", cfNew(nullptr, "new", 0));
+                if (nv) g_kvo_new_val = bir::nsstring_to_cstr(nv);
+            }
+        }
+    };
+    addMeth(kvoObsCls, "observeValueForKeyPath:ofObject:change:context:",
+            reinterpret_cast<void*>(onKvo), "v@:@@@?");
+    void* kvoObs = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(kvoObsCls));
+    void* kvoModel = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(nsObjCls));
+    void* kvoKey = cfCreate(nullptr, "title", 0);
+    void* kvoVal = cfCreate(nullptr, "BerryKVO", 0);
+    int kvo_ctx_marker = 0xBEEF;
+
+    auto addObsImp = reinterpret_cast<void (*)(void*, const char*, void*, void*, uint64_t, void*)>(
+        bir_objc_lookup_imp(kvoModel, "addObserver:forKeyPath:options:context:"));
+    auto setValImp = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+        bir_objc_lookup_imp(kvoModel, "setValue:forKey:"));
+    auto getValImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+        bir_objc_lookup_imp(kvoModel, "valueForKey:"));
+    CHECK(addObsImp && setValImp && getValImp, "KVC/KVO methods resolved on NSObject");
+    addObsImp(kvoModel, "addObserver:forKeyPath:options:context:", kvoObs, kvoKey, 0x1 /* New */, &kvo_ctx_marker);
+    setValImp(kvoModel, "setValue:forKey:", kvoVal, kvoKey);
+    void* gotVal = getValImp(kvoModel, "valueForKey:", kvoKey);
+    CHECK(gotVal && strcmp(bir::nsstring_to_cstr(gotVal), "BerryKVO") == 0, "KVC valueForKey: match");
+    CHECK(g_kvo_hits == 1 && g_kvo_key == "title" && g_kvo_obj == kvoModel &&
+          g_kvo_ctx == &kvo_ctx_marker && g_kvo_new_val == "BerryKVO",
+          "KVO observeValueForKeyPath:ofObject:change:context: fired automatically");
+
+    // 38. Metal -[MTLDevice supportsVulkanHardware] + -[MTLCommandBuffer executedOnVulkan] + 清屏/光栅化回归
+    auto vkSuppImp = reinterpret_cast<int (*)(void*, const char*)>(
+        bir_objc_lookup_imp(mtlDev, "supportsVulkanHardware"));
+    CHECK(vkSuppImp != nullptr, "MTLDevice supportsVulkanHardware selector registered");
+    const int vkHw = vkSuppImp(mtlDev, "supportsVulkanHardware");
+    CHECK(vkHw == 0 || vkHw == 1, "MTLDevice supportsVulkanHardware returns boolean");
+
+    void* texDesc38 = tdMake(tdCls, "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", 70, 16, 16, 0);
+    void* tex38 = newTexImp(mtlDev, "newTextureWithDescriptor:", texDesc38);
+    void* rpd38 = rpdMake(rpdCls, "renderPassDescriptor");
+    rpdSetTex(rpd38, "setColorAttachmentTexture:", tex38);
+    rpdSetClr(rpd38, "setClearColorRed:green:blue:alpha:", 0.0, 1.0, 0.0, 1.0);
+    void* cb38 = cmdBufImp(mq, "commandBuffer");
+    auto execVkImp = reinterpret_cast<int (*)(void*, const char*)>(
+        bir_objc_lookup_imp(cb38, "executedOnVulkan"));
+    CHECK(execVkImp != nullptr, "MTLCommandBuffer executedOnVulkan selector registered");
+    void* enc38 = encImp(cb38, "renderCommandEncoderWithDescriptor:", rpd38);
+    setVbImp(enc38, "setVertexBuffer:offset:atIndex:", triBuf, 0, 0);
+    drawImp(enc38, "drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+    endImp(enc38, "endEncoding");
+    comImp(cb38, "commit");
+    const int ranOnVk = execVkImp(cb38, "executedOnVulkan");
+    CHECK(ranOnVk == 0 || ranOnVk == 1, "MTLCommandBuffer executedOnVulkan returns boolean");
+    if (!vkHw) CHECK(ranOnVk == 0, "executedOnVulkan is 0 when no Vulkan ICD present");
+    const uint8_t* px38 = pixDataImp(tex38, "pixelData");
+    CHECK(px38 && px38[0] == 0 && px38[1] == 255 && px38[2] == 0 && px38[3] == 255,
+          "Metal M13 regression clearColor green at corner (0,0)");
+    const uint8_t* ctr38 = px38 + (8 * 16 + 8) * 4;
+    CHECK(ctr38[0] > 40 && ctr38[1] > 40 && ctr38[2] > 40 && ctr38[3] == 255,
+          "Metal M13 regression Gouraud triangle at center (8,8)");
+
+    printf("[bir_unit_tests] ALL 38 M13 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

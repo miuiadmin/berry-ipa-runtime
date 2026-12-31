@@ -48,6 +48,7 @@ void* objc_alloc_object(ObjcClass* cls);
 
 void register_foundation_classes();
 void register_foundation_ext_classes();
+void register_foundation_kvc_classes();
 void register_network_and_runloop_classes();
 void register_coregraphics_classes();
 void register_uikit_classes();
@@ -87,6 +88,7 @@ void* bir_resolve_uikit_symbol(const char* sym);
 void* bir_resolve_metal_symbol(const char* sym);
 void* bir_resolve_audio_symbol(const char* sym);
 void* bir_resolve_security_symbol(const char* sym);
+void* bir_resolve_sqlite_symbol(const char* sym);
 void* bir_resolve_swift_symbol(const char* sym);
 void* bir_resolve_loaded_dylib_symbol(const char* sym);
 }
