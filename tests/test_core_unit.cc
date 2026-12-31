@@ -241,6 +241,52 @@ int main() {
     CHECK(dsc_idx.ok && dsc_idx.arch == "arm64e" && dsc_idx.images.size() == 1 &&
           dsc_idx.images[0].path == "/System/Library/Frameworks/UIKit.framework/UIKit", "dyld_shared_cache index");
 
-    printf("[bir_unit_tests] ALL M2 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 13. 多 Dylib @rpath / @executable_path 展开
+    auto cands = bir::expand_rpath_candidates(
+        "@rpath/Alamofire.framework/Alamofire", "/app/Demo.app", "/app/Demo.app",
+        {"@executable_path/Frameworks"});
+    CHECK(!cands.empty() && cands[0] == "/app/Demo.app/Frameworks/Alamofire.framework/Alamofire", "rpath expansion");
+
+    // 14. NSTimer + NSRunLoop 调度与 NSURL 解析
+    static int g_timer_fires = 0;
+    void* tHandlerCls = allocPair(getCls("NSObject"), "TimerReceiver", 0);
+    auto onTick = +[](void*, const char*, void*) { g_timer_fires++; };
+    addMeth(tHandlerCls, "onTick:", reinterpret_cast<void*>(onTick), "v@:@");
+    void* tRecv = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(tHandlerCls));
+    void* timerCls = getCls("NSTimer");
+    auto schedImp = reinterpret_cast<void* (*)(void*, const char*, double, void*, const char*, void*, int)>(
+        bir_objc_lookup_imp(timerCls, "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"));
+    void* tm = schedImp(timerCls, "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
+                        0.001, tRecv, "onTick:", nullptr, 0);
+    usleep(5000);
+    CHECK(tm && bir::runloop_pump_once() >= 1 && g_timer_fires == 1, "NSRunLoop fired NSTimer");
+
+    void* urlCls = getCls("NSURL");
+    auto urlInit = reinterpret_cast<void* (*)(void*, const char*, void*)>(bir_objc_lookup_imp(urlCls, "URLWithString:"));
+    void* u = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, "https://berry.example.com:8443/v1/ping", 0));
+    auto hostImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(u, "host"));
+    auto pathImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(u, "path"));
+    CHECK(strcmp(bir::nsstring_to_cstr(hostImp(u, "host")), "berry.example.com") == 0 &&
+          strcmp(bir::nsstring_to_cstr(pathImp(u, "path")), "/v1/ping") == 0, "NSURL parse host & path");
+
+    // 15. CoreGraphics CGContext C API + SrcOver Alpha 混合 + 椭圆绘制
+    std::vector<uint8_t> cgbuf(32 * 32 * 4, 0);
+    auto cgCreate = reinterpret_cast<void* (*)(void*, size_t, size_t, size_t, size_t, void*, uint32_t)>(
+        bir_resolve_symbol("_CGBitmapContextCreate"));
+    auto cgColor = reinterpret_cast<void (*)(void*, double, double, double, double)>(
+        bir_resolve_symbol("_CGContextSetRGBFillColor"));
+    auto cgEllipse = reinterpret_cast<void (*)(void*, double, double, double, double)>(
+        bir_resolve_symbol("_CGContextFillEllipseInRect"));
+    auto cgRel = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_CGContextRelease"));
+    void* ctx = cgCreate(cgbuf.data(), 32, 32, 8, 32 * 4, nullptr, 0);
+    cgColor(ctx, 1.0, 0.0, 0.5, 1.0);
+    cgEllipse(ctx, 0, 0, 32, 32);
+    cgRel(ctx);
+    // 中心 (16,16) 命中椭圆，左上角 (0,0) 位于椭圆外保持透明
+    const uint8_t* center = cgbuf.data() + (16 * 32 + 16) * 4;
+    CHECK(center[0] == 255 && center[1] == 0 && center[2] >= 127 && center[3] == 255, "CGContextFillEllipseInRect center");
+    CHECK(cgbuf[3] == 0, "CGContextFillEllipseInRect corner transparent");
+
+    printf("[bir_unit_tests] ALL 15 M3 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

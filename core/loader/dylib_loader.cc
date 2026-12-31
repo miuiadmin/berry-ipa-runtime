@@ -1,0 +1,209 @@
+// 多 Dylib 递归加载器（支持 LC_RPATH、@executable_path / @loader_path / @rpath 展开、
+// MH_DYLIB 导出符号索引与 __mod_init_func / __init_offsets C++ 静态构造器执行）
+#include "bir/macho.h"
+#include "bir/objc.h"
+
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace bir {
+
+constexpr uint32_t kLcRpath = 0x8000001Cu;
+
+namespace {
+
+std::unordered_set<std::string> g_loaded_dylibs;
+std::unordered_map<std::string, void*> g_exported_syms;
+
+std::string dirname_of(const std::string& p) {
+    size_t pos = p.find_last_of('/');
+    return (pos == std::string::npos) ? "." : p.substr(0, pos);
+}
+
+bool starts_with(const std::string& s, const char* pre) {
+    size_t n = strlen(pre);
+    return s.size() >= n && s.compare(0, n, pre) == 0;
+}
+
+} // namespace
+
+// 展开 Apple dyld 三大路径变量（@executable_path / @loader_path / @rpath）为宿主候选文件路径列表
+std::vector<std::string> expand_rpath_candidates(
+    const std::string& install_name,
+    const std::string& exe_dir,
+    const std::string& loader_dir,
+    const std::vector<std::string>& rpaths) {
+    std::vector<std::string> out;
+    if (starts_with(install_name, "@executable_path/")) {
+        out.push_back(exe_dir + install_name.substr(16));
+    } else if (starts_with(install_name, "@loader_path/")) {
+        out.push_back(loader_dir + install_name.substr(12));
+    } else if (starts_with(install_name, "@rpath/")) {
+        std::string tail = install_name.substr(6); // 以 '/' 开头
+        for (const auto& rp : rpaths) {
+            std::string base = rp;
+            if (starts_with(base, "@executable_path")) base = exe_dir + base.substr(16);
+            else if (starts_with(base, "@loader_path")) base = loader_dir + base.substr(12);
+            while (!base.empty() && base.back() == '/') base.pop_back();
+            out.push_back(base + tail);
+        }
+        // 默认兜底 Frameworks 目录
+        out.push_back(exe_dir + "/Frameworks" + tail);
+    } else {
+        out.push_back(install_name);
+    }
+    return out;
+}
+
+void register_exported_symbols(
+    const uint8_t* bin, size_t ssz, const SymtabCommand& symtab, int64_t slide) {
+    if (symtab.nsyms == 0 || symtab.symoff + symtab.nsyms * sizeof(Nlist64) > ssz) return;
+    auto* syms = reinterpret_cast<const Nlist64*>(bin + symtab.symoff);
+    const char* strtab = reinterpret_cast<const char*>(bin + symtab.stroff);
+    for (uint32_t i = 0; i < symtab.nsyms; i++) {
+        // N_EXT(0x01) 且已定义在某个段内 (N_TYPE == 0x0E)
+        if ((syms[i].n_type & 0x01u) && ((syms[i].n_type & 0x0Eu) == 0x0Eu) && syms[i].n_strx < symtab.strsize) {
+            const char* raw = strtab + syms[i].n_strx;
+            const char* clean = (raw[0] == '_') ? raw + 1 : raw;
+            void* addr = reinterpret_cast<void*>(static_cast<int64_t>(syms[i].n_value) + slide);
+            g_exported_syms[clean] = addr;
+        }
+    }
+}
+
+void run_macho_initializers(const std::vector<const Section64*>& all_sections, uint64_t text_vm, int64_t slide) {
+    using InitFn = void (*)();
+    for (const auto* s : all_sections) {
+        uint32_t stype = s->flags & 0xffu;
+        if (stype == 0x9u /* S_MOD_INIT_FUNC_POINTERS */ && s->size >= 8) {
+            auto* fns = reinterpret_cast<InitFn*>(static_cast<int64_t>(s->addr) + slide);
+            size_t n = (size_t)(s->size / 8u);
+            for (size_t i = 0; i < n; i++) if (fns[i]) fns[i]();
+        } else if (stype == 0x16u /* S_INIT_FUNC_OFFSETS (iOS 15+ 32位偏移) */ && s->size >= 4) {
+            auto* offs = reinterpret_cast<const uint32_t*>(static_cast<int64_t>(s->addr) + slide);
+            size_t n = (size_t)(s->size / 4u);
+            for (size_t i = 0; i < n; i++) {
+                auto fn = reinterpret_cast<InitFn>(static_cast<int64_t>(text_vm + offs[i]) + slide);
+                fn();
+            }
+        }
+    }
+}
+
+bool load_bundled_dylib_recursive(
+    const std::string& path, const std::string& exe_dir, const std::vector<std::string>& inherited_rpaths) {
+    if (g_loaded_dylibs.count(path)) return true;
+    int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_size < 32) { close(fd); return false; }
+    std::vector<uint8_t> raw((size_t)st.st_size);
+    if (read(fd, raw.data(), raw.size()) != (ssize_t)raw.size()) { close(fd); return false; }
+    close(fd);
+
+    MachOInspection info = inspect_macho(raw.data(), raw.size());
+    if (!info.ok || info.is_encrypted) return false;
+    g_loaded_dylibs.insert(path);
+
+    const uint8_t* bin = raw.data() + info.slice_offset;
+    size_t ssz = (size_t)info.slice_size;
+    MachHeader64 hdr{}; memcpy(&hdr, bin, sizeof(hdr));
+
+    std::vector<std::string> rpaths = inherited_rpaths;
+    std::vector<std::string> deps;
+    std::vector<const SegmentCommand64*> segs;
+    std::vector<const Section64*> all_sects;
+    SymtabCommand symtab{};
+    uint32_t chained_off = 0, chained_sz = 0;
+    uint64_t min_vm = UINT64_MAX, max_vm = 0, text_vm = 0;
+
+    size_t pos = sizeof(MachHeader64);
+    for (uint32_t i = 0; i < hdr.ncmds && pos + 8 <= ssz; i++) {
+        auto* lc = reinterpret_cast<const LoadCommand*>(bin + pos);
+        if (lc->cmdsize < 8 || pos + lc->cmdsize > ssz) break;
+        if (lc->cmd == kLcRpath && lc->cmdsize >= 12) {
+            uint32_t so = 0; memcpy(&so, bin + pos + 8, 4);
+            if (so < lc->cmdsize) rpaths.emplace_back(reinterpret_cast<const char*>(bin + pos + so));
+        } else if ((lc->cmd == kLcLoadDylib || lc->cmd == kLcLoadWeakDylib) && lc->cmdsize >= 24) {
+            uint32_t so = 0; memcpy(&so, bin + pos + 8, 4);
+            if (so < lc->cmdsize) deps.emplace_back(reinterpret_cast<const char*>(bin + pos + so));
+        } else if (lc->cmd == kLcSymtab) memcpy(&symtab, lc, sizeof(symtab));
+        else if (lc->cmd == kLcDyldChainedFixup && lc->cmdsize >= 16) {
+            memcpy(&chained_off, bin + pos + 8, 4); memcpy(&chained_sz, bin + pos + 12, 4);
+        } else if (lc->cmd == kLcSegment64) {
+            auto* seg = reinterpret_cast<const SegmentCommand64*>(lc);
+            if (strcmp(seg->segname, "__PAGEZERO") != 0 && seg->vmsize > 0) {
+                if (seg->vmaddr < min_vm) min_vm = seg->vmaddr;
+                if (seg->vmaddr + seg->vmsize > max_vm) max_vm = seg->vmaddr + seg->vmsize;
+                if (strcmp(seg->segname, "__TEXT") == 0) text_vm = seg->vmaddr;
+                segs.push_back(seg);
+                auto* sc = reinterpret_cast<const Section64*>(bin + pos + sizeof(SegmentCommand64));
+                for (uint32_t s = 0; s < seg->nsects; s++) all_sects.push_back(&sc[s]);
+            }
+        }
+        pos += lc->cmdsize;
+    }
+
+    // 先递归加载同包内嵌依赖 dylib
+    std::string ldir = dirname_of(path);
+    for (const auto& d : deps) {
+        if (starts_with(d, "/System/") || starts_with(d, "/usr/lib/")) continue;
+        for (const auto& cand : expand_rpath_candidates(d, exe_dir, ldir, rpaths)) {
+            if (access(cand.c_str(), R_OK) == 0) {
+                load_bundled_dylib_recursive(cand, exe_dir, rpaths);
+                break;
+            }
+        }
+    }
+
+    if (min_vm >= max_vm) return false;
+    size_t psz = (size_t)sysconf(_SC_PAGESIZE);
+    size_t mlen = ((size_t)(max_vm - min_vm) + psz - 1) & ~(psz - 1);
+    void* base = mmap(nullptr, mlen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return false;
+    int64_t slide = reinterpret_cast<int64_t>(base) - static_cast<int64_t>(min_vm);
+
+    for (const auto* seg : segs) {
+        auto* dst = reinterpret_cast<uint8_t*>(static_cast<int64_t>(seg->vmaddr) + slide);
+        if (seg->filesize > 0 && seg->fileoff + seg->filesize <= ssz) {
+            memcpy(dst, bin + seg->fileoff, (size_t)seg->filesize);
+        }
+    }
+
+    register_exported_symbols(bin, ssz, symtab, slide);
+    if (chained_sz > 0) {
+        apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide);
+    }
+    register_macho_objc_sections(all_sects, slide);
+
+    for (const auto* seg : segs) {
+        uintptr_t st_a = static_cast<uintptr_t>(static_cast<int64_t>(seg->vmaddr) + slide);
+        uintptr_t al = st_a & ~(psz - 1);
+        size_t l = ((st_a + (size_t)seg->vmsize - al) + psz - 1) & ~(psz - 1);
+        int pr = ((seg->initprot & 1u) ? PROT_READ : 0) | ((seg->initprot & 2u) ? PROT_WRITE : 0) |
+                 ((seg->initprot & 4u) ? PROT_EXEC : 0);
+        if (pr & PROT_EXEC) __builtin___clear_cache(reinterpret_cast<char*>(al), reinterpret_cast<char*>(al + l));
+        mprotect(reinterpret_cast<void*>(al), l, pr);
+    }
+
+    run_macho_initializers(all_sects, text_vm, slide);
+    return true;
+}
+
+} // namespace bir
+
+extern "C" void* bir_resolve_loaded_dylib_symbol(const char* sym) {
+    if (!sym) return nullptr;
+    auto it = bir::g_exported_syms.find(sym);
+    return (it != bir::g_exported_syms.end()) ? it->second : nullptr;
+}

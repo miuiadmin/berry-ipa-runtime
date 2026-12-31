@@ -144,6 +144,9 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         mprotect(reinterpret_cast<void*>(aligned), len, prot);
     }
 
+    // 4b. 执行主二进制 __mod_init_func / __init_offsets 静态构造器，再进入 LC_MAIN
+    run_macho_initializers(all_sects, text_vm, slide);
+
     using MainFn = int (*)(int, char**);
     auto entry = reinterpret_cast<MainFn>(static_cast<int64_t>(text_vm + info.entry_offset) + slide);
     int rc = entry(app_argc, app_argv);

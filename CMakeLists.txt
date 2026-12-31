@@ -17,6 +17,7 @@ set(BIR_CORE_SOURCES
     core/ipa/ipa_bundle.cc
     core/loader/macho_loader.cc
     core/loader/chained_fixups.cc
+    core/loader/dylib_loader.cc
     core/loader/dyld_cache.cc
     core/loader/dyld_resolver.cc
     core/kernel/darwin_bsd.cc
@@ -28,6 +29,7 @@ set(BIR_CORE_SOURCES
     core/swift/swift_runtime.cc
     core/frameworks/corefoundation.cc
     core/frameworks/foundation.cc
+    core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
     core/frameworks/uikit.cc
     core/frameworks/metal_vk.cc

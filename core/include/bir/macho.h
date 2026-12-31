@@ -96,4 +96,17 @@ struct DyldCacheIndex {
 };
 DyldCacheIndex parse_dyld_shared_cache_index(const uint8_t* data, size_t size);
 
+std::vector<std::string> expand_rpath_candidates(
+    const std::string& install_name,
+    const std::string& exe_dir,
+    const std::string& loader_dir,
+    const std::vector<std::string>& rpaths);
+
+bool load_bundled_dylib_recursive(
+    const std::string& path, const std::string& exe_dir,
+    const std::vector<std::string>& inherited_rpaths);
+
+void run_macho_initializers(
+    const std::vector<const Section64*>& all_sections, uint64_t text_vm, int64_t slide);
+
 } // namespace bir

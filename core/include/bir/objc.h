@@ -32,6 +32,7 @@ struct BirViewObj   {
     ObjcObject hdr;
     BirRect frame{0, 0, 1080, 2400};
     uint32_t bg_rgba = 0xFF26100Bu;
+    float corner_radius = 0.f;
     std::vector<BirViewObj*> subviews;
 };
 
@@ -42,9 +43,11 @@ void objc_add_class_method(ObjcClass* cls, const char* sel, void* imp);
 void* objc_alloc_object(ObjcClass* cls);
 
 void register_foundation_classes();
+void register_network_and_runloop_classes();
 void register_coregraphics_classes();
 void register_uikit_classes();
 void register_metal_classes();
+size_t runloop_pump_once();
 
 void uikit_set_key_window(BirViewObj* win);
 BirViewObj* uikit_get_key_window();
@@ -66,8 +69,10 @@ void* bir_resolve_mach_symbol(const char* sym);
 void* bir_resolve_dispatch_symbol(const char* sym);
 void* bir_resolve_cf_symbol(const char* sym);
 void* bir_resolve_foundation_symbol(const char* sym);
+void* bir_resolve_cg_symbol(const char* sym);
 void* bir_resolve_uikit_symbol(const char* sym);
 void* bir_resolve_metal_symbol(const char* sym);
 void* bir_resolve_audio_symbol(const char* sym);
 void* bir_resolve_swift_symbol(const char* sym);
+void* bir_resolve_loaded_dylib_symbol(const char* sym);
 }
