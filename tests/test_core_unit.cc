@@ -9,9 +9,14 @@
 #include "bir/runtime.h"
 #include "bir/zip.h"
 
+#include <arpa/inet.h>
+#include <atomic>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <pthread.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <stdio.h>
@@ -419,6 +424,78 @@ int main() {
           bir::list_space_apps(tmp_base, "default").empty(), "uninstall_space_app");
     unlink(tmp_ipa.c_str());
 
-    printf("[bir_unit_tests] ALL 22 M4-M7 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 23. Metal -[MTLDevice name] 与完整 RenderCommandEncoder 提交链路
+    auto devNameImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mtlDev, "name"));
+    void* gpuName = devNameImp(mtlDev, "name");
+    CHECK(gpuName && strlen(bir::nsstring_to_cstr(gpuName)) > 4, "MTLDevice -name");
+    auto cmdBufImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mq, "commandBuffer"));
+    void* cb = cmdBufImp(mq, "commandBuffer");
+    auto encImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+        bir_objc_lookup_imp(cb, "renderCommandEncoderWithDescriptor:"));
+    void* enc = encImp(cb, "renderCommandEncoderWithDescriptor:", nullptr);
+    auto drawImp = reinterpret_cast<void (*)(void*, const char*, uint64_t, uint64_t, uint64_t)>(
+        bir_objc_lookup_imp(enc, "drawPrimitives:vertexStart:vertexCount:"));
+    auto endImp = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(enc, "endEncoding"));
+    auto comImp = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(cb, "commit"));
+    drawImp(enc, "drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+    endImp(enc, "endEncoding");
+    comImp(cb, "commit");
+
+    // 24. 真实环回 POSIX TCP HTTP/1.1 -> NSURLSession dataTaskWithURL:completionHandler: -> Apple Block 回调
+    int hfd = socket(AF_INET, SOCK_STREAM, 0);
+    int opt = 1; setsockopt(hfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    sockaddr_in sa{}; sa.sin_family = AF_INET; sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK); sa.sin_port = 0;
+    CHECK(bind(hfd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) == 0 && listen(hfd, 2) == 0, "bind http test server");
+    socklen_t slen = sizeof(sa); getsockname(hfd, reinterpret_cast<sockaddr*>(&sa), &slen);
+    uint16_t hport = ntohs(sa.sin_port);
+    pthread_t sth{};
+    pthread_create(&sth, nullptr, [](void* p) -> void* {
+        int sfd = *static_cast<int*>(p);
+        int c = accept(sfd, nullptr, nullptr);
+        if (c >= 0) {
+            char rb[512]; (void)recv(c, rb, sizeof(rb), 0);
+            const char* rep = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\nOK-FROM-HTTP11";
+            (void)send(c, rep, strlen(rep), 0);
+            close(c);
+        }
+        return nullptr;
+    }, &hfd);
+
+    static std::atomic<int> g_http_code{0};
+    static std::atomic<bool> g_http_done{false};
+    static std::string g_http_body;
+    struct HttpBlkDesc { uintptr_t r, sz; } hdesc{0, 40};
+    struct HttpBlk { void* isa; int32_t f, r; void (*invoke)(void*, void*, void*, void*); HttpBlkDesc* d; };
+    HttpBlk hblk{bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+                 +[](void*, void* data, void* resp, void*) {
+                     if (resp) {
+                         auto scImp = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(resp, "statusCode"));
+                         if (scImp) g_http_code.store((int)scImp(resp, "statusCode"));
+                     }
+                     if (data) {
+                         auto bImp = reinterpret_cast<const void* (*)(void*, const char*)>(bir_objc_lookup_imp(data, "bytes"));
+                         auto lImp = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(data, "length"));
+                         if (bImp && lImp) g_http_body.assign(static_cast<const char*>(bImp(data, "bytes")), (size_t)lImp(data, "length"));
+                     }
+                     g_http_done.store(true);
+                 }, &hdesc};
+
+    char url_buf[128];
+    snprintf(url_buf, sizeof(url_buf), "http://127.0.0.1:%u/ping", hport);
+    void* sessCls = getCls("NSURLSession");
+    auto shImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(sessCls, "sharedSession"));
+    void* sess = shImp(sessCls, "sharedSession");
+    auto dtImp = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
+        bir_objc_lookup_imp(sess, "dataTaskWithURL:completionHandler:"));
+    void* reqUrl = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, url_buf, 0));
+    void* task = dtImp(sess, "dataTaskWithURL:completionHandler:", reqUrl, &hblk);
+    auto resImp = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(task, "resume"));
+    resImp(task, "resume");
+    for (int i = 0; i < 200 && !g_http_done.load(); i++) usleep(5000);
+    pthread_join(sth, nullptr); close(hfd);
+    CHECK(g_http_done.load() && g_http_code.load() == 200 && g_http_body == "OK-FROM-HTTP11",
+          "NSURLSession live HTTP/1.1 + Apple Block completion");
+
+    printf("[bir_unit_tests] ALL 24 M9 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

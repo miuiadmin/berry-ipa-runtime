@@ -1,6 +1,7 @@
-// NSRunLoop / NSTimer / NSURL / NSURLRequest / NSURLSession 洁净室实现（含 POSIX HTTP/1.1 请求支持）
+// NSRunLoop / NSTimer / NSURL / NSURLRequest / NSHTTPURLResponse / NSURLSessionDataTask（真 POSIX HTTP/1.1 + Apple Block 回调）
 #include "bir/objc.h"
 
+#include <arpa/inet.h>
 #include <netdb.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -17,6 +18,8 @@
 #include <vector>
 
 namespace bir {
+
+struct BirDataObj { ObjcObject hdr; std::vector<uint8_t> bytes; };
 
 struct BirTimerObj {
     ObjcObject hdr;
@@ -44,12 +47,25 @@ struct BirRequestObj {
     std::string method = "GET";
 };
 
+struct BirHttpResponseObj {
+    ObjcObject hdr;
+    int64_t status_code = 0;
+};
+
+struct BirDataTaskObj {
+    ObjcObject hdr;
+    BirRequestObj* req = nullptr;
+    void* completion_block = nullptr;
+};
+
 namespace {
 
 ObjcClass* g_timer_cls = nullptr;
 ObjcClass* g_runloop_cls = nullptr;
 ObjcClass* g_url_cls = nullptr;
 ObjcClass* g_req_cls = nullptr;
+ObjcClass* g_resp_cls = nullptr;
+ObjcClass* g_task_cls = nullptr;
 ObjcClass* g_sess_cls = nullptr;
 
 ObjcObject* g_main_runloop = nullptr;
@@ -63,12 +79,23 @@ uint64_t now_monotonic_ns() {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+void* get_cls(const char* name) {
+    auto fn = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
+    return fn ? fn(name) : nullptr;
+}
+
 void* make_nsstr(const std::string& s) {
-    auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
-    auto* cls = getCls ? static_cast<ObjcClass*>(getCls("NSString")) : nullptr;
+    auto* cls = static_cast<ObjcClass*>(get_cls("NSString"));
     auto* o = static_cast<BirStringObj*>(objc_alloc_object(cls));
     if (o) o->text = s;
     return o;
+}
+
+void invoke_completion_block(void* blk, void* data, void* resp, void* err) {
+    if (!blk) return;
+    struct RawBlock { void* isa; int32_t flags, res; void (*invoke)(void*, void*, void*, void*); };
+    auto* b = static_cast<RawBlock*>(blk);
+    if (b->invoke) b->invoke(b, data, resp, err);
 }
 
 // ---- NSTimer ----
@@ -114,7 +141,7 @@ void  imp_RL_addTimer(void*, const char*, void* timer, void*) {
     if (std::find(g_timers.begin(), g_timers.end(), t) == g_timers.end()) g_timers.push_back(t);
 }
 
-// ---- NSURL / NSURLRequest / NSURLSession ----
+// ---- NSURL / NSURLRequest ----
 void* imp_URL_withStr(void*, const char*, void* ns_str) {
     auto* u = new BirUrlObj();
     u->hdr.isa = g_url_cls;
@@ -151,11 +178,100 @@ void* imp_Req_withURL(void*, const char*, void* url) {
     return r;
 }
 void* imp_Req_url(void* self, const char*) { return self ? static_cast<BirRequestObj*>(self)->url : nullptr; }
+
+// ---- NSHTTPURLResponse / NSURLSessionDataTask (真实 POSIX TCP HTTP/1.1 异步请求) ----
+int64_t imp_Resp_statusCode(void* self, const char*) {
+    return self ? static_cast<BirHttpResponseObj*>(self)->status_code : 0;
+}
+
+void* http_worker_thread(void* arg) {
+    auto* task = static_cast<BirDataTaskObj*>(arg);
+    void* out_data = nullptr;
+    void* out_resp = nullptr;
+    void* out_err = nullptr;
+
+    if (task && task->req && task->req->url && !task->req->url->host.empty()) {
+        const auto* u = task->req->url;
+        addrinfo hints{}, *res = nullptr;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        char port_str[16];
+        snprintf(port_str, sizeof(port_str), "%u", u->port);
+        if (getaddrinfo(u->host.c_str(), port_str, &hints, &res) == 0 && res) {
+            int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+            if (fd >= 0 && connect(fd, res->ai_addr, res->ai_addrlen) == 0) {
+                std::string wire = task->req->method + " " + u->path + " HTTP/1.1\r\nHost: " + u->host +
+                                   "\r\nConnection: close\r\nUser-Agent: BerryIOSWine/0.1\r\n\r\n";
+                (void)send(fd, wire.data(), wire.size(), 0);
+
+                std::string raw;
+                char buf[4096];
+                ssize_t n;
+                while ((n = recv(fd, buf, sizeof(buf), 0)) > 0 && raw.size() < (8u << 20)) {
+                    raw.append(buf, (size_t)n);
+                }
+                close(fd);
+
+                size_t hdr_end = raw.find("\r\n\r\n");
+                int code = 0;
+                if (raw.rfind("HTTP/", 0) == 0) {
+                    size_t sp = raw.find(' ');
+                    if (sp != std::string::npos) code = atoi(raw.c_str() + sp + 1);
+                }
+                auto* resp = new BirHttpResponseObj();
+                resp->hdr.isa = g_resp_cls;
+                resp->status_code = code;
+                out_resp = resp;
+
+                auto* d = new BirDataObj();
+                d->hdr.isa = static_cast<ObjcClass*>(get_cls("NSData"));
+                if (hdr_end != std::string::npos) {
+                    const char* body = raw.data() + hdr_end + 4;
+                    size_t blen = raw.size() - (hdr_end + 4);
+                    d->bytes.assign(reinterpret_cast<const uint8_t*>(body),
+                                    reinterpret_cast<const uint8_t*>(body) + blen);
+                }
+                out_data = d;
+            } else if (fd >= 0) {
+                close(fd);
+            }
+            freeaddrinfo(res);
+        }
+    }
+
+    if (task && task->completion_block) {
+        invoke_completion_block(task->completion_block, out_data, out_resp, out_err);
+        auto brel = reinterpret_cast<void (*)(const void*)>(bir_resolve_symbol("_Block_release"));
+        if (brel) brel(task->completion_block);
+    }
+    return nullptr;
+}
+
+void imp_Task_resume(void* self, const char*) {
+    if (!self) return;
+    pthread_t th{};
+    if (pthread_create(&th, nullptr, http_worker_thread, self) == 0) pthread_detach(th);
+    else http_worker_thread(self);
+}
+
 void* imp_Sess_shared(void*, const char*) { return g_shared_session; }
+
+void* imp_Sess_dataTaskWithReq(void*, const char*, void* req, void* blk) {
+    auto* t = new BirDataTaskObj();
+    t->hdr.isa = g_task_cls;
+    t->req = static_cast<BirRequestObj*>(req);
+    auto bcopy = reinterpret_cast<void* (*)(const void*)>(bir_resolve_symbol("_Block_copy"));
+    t->completion_block = (blk && bcopy) ? bcopy(blk) : blk;
+    return t;
+}
+
+void* imp_Sess_dataTaskWithURL(void* self, const char*, void* url, void* blk) {
+    void* req = imp_Req_withURL(g_req_cls, "requestWithURL:", url);
+    return imp_Sess_dataTaskWithReq(self, "dataTaskWithRequest:completionHandler:", req, blk);
+}
 
 } // namespace
 
-// 推进一次 NSRunLoop：触发所有已到期的 NSTimer 并清理失效定时器
 size_t runloop_pump_once() {
     uint64_t now = now_monotonic_ns();
     std::vector<BirTimerObj*> due;
@@ -202,8 +318,18 @@ void register_network_and_runloop_classes() {
     objc_add_class_method(g_req_cls, "requestWithURL:", reinterpret_cast<void*>(imp_Req_withURL));
     objc_add_instance_method(g_req_cls, "URL", reinterpret_cast<void*>(imp_Req_url));
 
+    g_resp_cls = objc_register_builtin_class("NSHTTPURLResponse", nsObj);
+    objc_add_instance_method(g_resp_cls, "statusCode", reinterpret_cast<void*>(imp_Resp_statusCode));
+
+    g_task_cls = objc_register_builtin_class("NSURLSessionDataTask", nsObj);
+    objc_add_instance_method(g_task_cls, "resume", reinterpret_cast<void*>(imp_Task_resume));
+
     g_sess_cls = objc_register_builtin_class("NSURLSession", nsObj);
     objc_add_class_method(g_sess_cls, "sharedSession", reinterpret_cast<void*>(imp_Sess_shared));
+    objc_add_instance_method(g_sess_cls, "dataTaskWithURL:completionHandler:",
+                             reinterpret_cast<void*>(imp_Sess_dataTaskWithURL));
+    objc_add_instance_method(g_sess_cls, "dataTaskWithRequest:completionHandler:",
+                             reinterpret_cast<void*>(imp_Sess_dataTaskWithReq));
     g_shared_session = static_cast<ObjcObject*>(objc_alloc_object(g_sess_cls));
 }
 

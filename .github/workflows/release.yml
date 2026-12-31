@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   publish:
-    name: Build & Publish iOS Wine Release
+    name: Build & Publish Berry IPA Runtime Release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -29,12 +29,14 @@ jobs:
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1"
 
-      - name: Build APK & SHA256SUMS
+      - name: Build Material 3 Android APK, Demo UIKit IPA & SHA256SUMS
         run: |
           (cd android && ./gradlew :app:assembleDebug --console=plain --no-daemon)
           mkdir -p dist
           cp android/app/build/outputs/apk/debug/app-debug.apk dist/berry-ipa-runtime-debug.apk
-          (cd dist && sha256sum berry-ipa-runtime-debug.apk > SHA256SUMS.txt)
+          python3 tools/build-demo-ipa.py dist/BerryUIKitDemo.ipa
+          (cd dist && sha256sum berry-ipa-runtime-debug.apk BerryUIKitDemo.ipa > SHA256SUMS.txt)
+          ls -lh dist/
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -43,6 +45,7 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" \
             dist/berry-ipa-runtime-debug.apk \
+            dist/BerryUIKitDemo.ipa \
             dist/SHA256SUMS.txt \
             --title "Berry IPA Runtime ${GITHUB_REF_NAME}" \
             --generate-notes
