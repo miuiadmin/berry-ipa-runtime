@@ -27,6 +27,7 @@ set(BIR_CORE_SOURCES
     core/kernel/darwin_syscalls.cc
     core/kernel/darwin_signal_trap.cc
     core/kernel/darwin_libc_ext.cc
+    core/kernel/darwin_cxx_xml_iconv.cc
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
@@ -36,6 +37,7 @@ set(BIR_CORE_SOURCES
     core/swift/swift_runtime.cc
     core/swift/swift_stdlib_ext.cc
     core/frameworks/corefoundation.cc
+    core/frameworks/cf_ext_transforms.cc
     core/frameworks/foundation.cc
     core/frameworks/foundation_ext.cc
     core/frameworks/foundation_kvc.cc
@@ -49,6 +51,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/uikit_gestures.cc
     core/frameworks/quartzcore_anim.cc
     core/frameworks/metal_vk.cc
+    core/frameworks/opengles_eagl.cc
     core/frameworks/coreaudio.cc
     core/frameworks/media_coreimage.cc
     core/frameworks/security_crypto.cc
@@ -73,9 +76,11 @@ endif()
 
 if(BIR_BUILD_CLI)
     add_executable(bir core/cli/main.cc)
-    target_link_libraries(bir PRIVATE bir_core pthread dl)
     if(ANDROID)
+        target_link_libraries(bir PRIVATE bir_core dl)
         target_link_options(bir PRIVATE -static-libstdc++ -Wl,-z,max-page-size=16384)
+    else()
+        target_link_libraries(bir PRIVATE bir_core pthread dl)
     endif()
 endif()
 

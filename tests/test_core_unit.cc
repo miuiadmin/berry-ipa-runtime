@@ -2099,6 +2099,264 @@ int main() {
         (void)system(rm_cmd.c_str());
     }
 
-    printf("[bir_unit_tests] ALL 54 M17 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 55. EAGLContext (+setCurrentContext:) + OpenGL ES 2.0/3.0 VBO triangle rasterization & glReadPixels
+    {
+        void* eaglCls = getCls("EAGLContext");
+        CHECK(eaglCls != nullptr, "EAGLContext class registered");
+
+        auto fnAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(eaglCls, "alloc"));
+        auto fnSetCur = reinterpret_cast<int (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(eaglCls, "setCurrentContext:"));
+        auto fnGetCur = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(eaglCls, "currentContext"));
+        CHECK(fnAlloc && fnSetCur && fnGetCur, "EAGLContext class methods resolved");
+
+        void* glCtx = fnAlloc(eaglCls, "alloc");
+        auto fnInitApi = reinterpret_cast<void* (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(glCtx, "initWithAPI:"));
+        auto fnGetApi = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(glCtx, "API"));
+        auto fnPresent = reinterpret_cast<int (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(glCtx, "presentRenderbuffer:"));
+        glCtx = fnInitApi(glCtx, "initWithAPI:", 3u);
+        CHECK(glCtx != nullptr && fnGetApi(glCtx, "API") == 3u, "EAGLContext -initWithAPI:3 succeeded");
+        CHECK(fnSetCur(eaglCls, "setCurrentContext:", glCtx) == 1 &&
+              fnGetCur(eaglCls, "currentContext") == glCtx,
+              "EAGLContext +setCurrentContext: & +currentContext active on current thread");
+
+        auto fnViewport   = reinterpret_cast<void (*)(int32_t, int32_t, int32_t, int32_t)>(bir_resolve_symbol("_glViewport"));
+        auto fnClearColor = reinterpret_cast<void (*)(float, float, float, float)>(bir_resolve_symbol("_glClearColor"));
+        auto fnClear      = reinterpret_cast<void (*)(uint32_t)>(bir_resolve_symbol("_glClear"));
+        auto fnGenBuf     = reinterpret_cast<void (*)(int32_t, uint32_t*)>(bir_resolve_symbol("_glGenBuffers"));
+        auto fnBindBuf    = reinterpret_cast<void (*)(uint32_t, uint32_t)>(bir_resolve_symbol("_glBindBuffer"));
+        auto fnBufData    = reinterpret_cast<void (*)(uint32_t, ptrdiff_t, const void*, uint32_t)>(bir_resolve_symbol("_glBufferData"));
+        auto fnEnableAttr = reinterpret_cast<void (*)(uint32_t)>(bir_resolve_symbol("_glEnableVertexAttribArray"));
+        auto fnAttrPtr    = reinterpret_cast<void (*)(uint32_t, int32_t, uint32_t, uint8_t, int32_t, const void*)>(bir_resolve_symbol("_glVertexAttribPointer"));
+        auto fnDrawArrays = reinterpret_cast<void (*)(uint32_t, int32_t, int32_t)>(bir_resolve_symbol("_glDrawArrays"));
+        auto fnReadPixels = reinterpret_cast<void (*)(int32_t, int32_t, int32_t, int32_t, uint32_t, uint32_t, void*)>(bir_resolve_symbol("_glReadPixels"));
+        auto fnDelBuf     = reinterpret_cast<void (*)(int32_t, const uint32_t*)>(bir_resolve_symbol("_glDeleteBuffers"));
+        auto fnGetErr     = reinterpret_cast<uint32_t (*)()>(bir_resolve_symbol("_glGetError"));
+        CHECK(fnViewport && fnClearColor && fnClear && fnGenBuf && fnBindBuf && fnBufData &&
+              fnEnableAttr && fnAttrPtr && fnDrawArrays && fnReadPixels && fnDelBuf && fnGetErr,
+              "OpenGL ES 2.0/3.0 core drawing & readback symbols resolved");
+
+        fnViewport(0, 0, 32, 32);
+        fnClearColor(0.1f, 0.2f, 0.3f, 1.0f);
+        fnClear(0x4000u /* GL_COLOR_BUFFER_BIT */);
+
+        const float triVerts[6] = {
+            -0.5f, -0.5f,
+             0.5f, -0.5f,
+             0.0f,  0.5f,
+        };
+        uint32_t vbo = 0;
+        fnGenBuf(1, &vbo);
+        CHECK(vbo != 0u, "glGenBuffers returned non-zero VBO handle");
+        fnBindBuf(0x8892u /* GL_ARRAY_BUFFER */, vbo);
+        fnBufData(0x8892u, static_cast<ptrdiff_t>(sizeof(triVerts)), triVerts, 0x88E4u /* GL_STATIC_DRAW */);
+        fnEnableAttr(0u);
+        fnAttrPtr(0u, 2, 0x1406u /* GL_FLOAT */, 0u, 0, nullptr);
+        fnDrawArrays(0x0004u /* GL_TRIANGLES */, 0, 3);
+
+        std::vector<uint8_t> glFb(32u * 32u * 4u, 0u);
+        fnReadPixels(0, 0, 32, 32, 0x1908u /* GL_RGBA */, 0x1401u /* GL_UNSIGNED_BYTE */, glFb.data());
+        const uint8_t* bgPx = glFb.data() + (1u * 32u + 1u) * 4u;
+        const uint8_t* ctrPx = glFb.data() + (16u * 32u + 16u) * 4u;
+        CHECK(bgPx[0] == 26u && bgPx[1] == 51u && bgPx[2] == 77u && bgPx[3] == 255u,
+              "glReadPixels verified exact background clear pixel (0.1, 0.2, 0.3, 1.0)");
+        CHECK(ctrPx[0] == 255u && ctrPx[1] == 255u && ctrPx[2] == 255u && ctrPx[3] == 255u,
+              "glReadPixels verified center rasterized NDC triangle pixel (255, 255, 255, 255)");
+        CHECK(fnPresent(glCtx, "presentRenderbuffer:", 0x8D41u) == 1 && fnGetErr() == 0u,
+              "EAGLContext -presentRenderbuffer: succeeded with GL_NO_ERROR");
+
+        fnDelBuf(1, &vbo);
+        fnSetCur(eaglCls, "setCurrentContext:", nullptr);
+    }
+
+    // 56. CGAffineTransform Complete Math ABI + CoreFoundation CFData/CFNumber/CFURL/CFBundle
+    {
+        struct TestCGPoint { double x; double y; };
+        struct TestCGAffineTransform { double a; double b; double c; double d; double tx; double ty; };
+
+        auto fnMakeRot = reinterpret_cast<TestCGAffineTransform (*)(double)>(
+            bir_resolve_symbol("_CGAffineTransformMakeRotation"));
+        auto fnMakeTr  = reinterpret_cast<TestCGAffineTransform (*)(double, double)>(
+            bir_resolve_symbol("_CGAffineTransformMakeTranslation"));
+        auto fnConcat  = reinterpret_cast<TestCGAffineTransform (*)(TestCGAffineTransform, TestCGAffineTransform)>(
+            bir_resolve_symbol("_CGAffineTransformConcat"));
+        auto fnInvert  = reinterpret_cast<TestCGAffineTransform (*)(TestCGAffineTransform)>(
+            bir_resolve_symbol("_CGAffineTransformInvert"));
+        auto fnApplyPt = reinterpret_cast<TestCGPoint (*)(TestCGPoint, TestCGAffineTransform)>(
+            bir_resolve_symbol("_CGPointApplyAffineTransform"));
+        auto fnIsId    = reinterpret_cast<bool (*)(TestCGAffineTransform)>(
+            bir_resolve_symbol("_CGAffineTransformIsIdentity"));
+        auto* pIdent   = static_cast<const TestCGAffineTransform*>(
+            bir_resolve_symbol("_CGAffineTransformIdentity"));
+        CHECK(fnMakeRot && fnMakeTr && fnConcat && fnInvert && fnApplyPt && fnIsId && pIdent,
+              "CGAffineTransform math symbols resolved");
+        CHECK(fnIsId(*pIdent), "CGAffineTransformIdentity verified by CGAffineTransformIsIdentity");
+
+        constexpr double kHalfPi = 1.57079632679489661923;
+        TestCGAffineTransform rot = fnMakeRot(kHalfPi);
+        TestCGAffineTransform tr  = fnMakeTr(10.0, 20.0);
+        TestCGAffineTransform comb = fnConcat(rot, tr);
+        TestCGPoint pt{3.0, 4.0};
+        // Rotate(PI/2): (3, 4) -> (-4, 3); Translate(10, 20): (-4, 3) -> (6, 23)
+        TestCGPoint dst = fnApplyPt(pt, comb);
+        CHECK(std::fabs(dst.x - 6.0) < 1e-9 && std::fabs(dst.y - 23.0) < 1e-9,
+              "CGAffineTransform Concat(Rotation(PI/2), Translation(10,20)) mapped (3,4) -> (6,23)");
+        TestCGAffineTransform inv = fnInvert(comb);
+        TestCGPoint back = fnApplyPt(dst, inv);
+        CHECK(std::fabs(back.x - 3.0) < 1e-9 && std::fabs(back.y - 4.0) < 1e-9,
+              "CGAffineTransformInvert roundtrip restored (6,23) -> (3,4)");
+
+        auto fnDataCreate = reinterpret_cast<void* (*)(void*, const uint8_t*, int64_t)>(
+            bir_resolve_symbol("_CFDataCreate"));
+        auto fnDataPtr    = reinterpret_cast<const uint8_t* (*)(const void*)>(
+            bir_resolve_symbol("_CFDataGetBytePtr"));
+        auto fnDataLen    = reinterpret_cast<int64_t (*)(const void*)>(
+            bir_resolve_symbol("_CFDataGetLength"));
+        auto fnNumCreate  = reinterpret_cast<void* (*)(void*, int64_t, const void*)>(
+            bir_resolve_symbol("_CFNumberCreate"));
+        auto fnNumGet     = reinterpret_cast<uint8_t (*)(const void*, int64_t, void*)>(
+            bir_resolve_symbol("_CFNumberGetValue"));
+        auto fnUrlCreate  = reinterpret_cast<void* (*)(void*, const void*, const void*)>(
+            bir_resolve_symbol("_CFURLCreateWithString"));
+        auto fnUrlStr     = reinterpret_cast<const void* (*)(const void*)>(
+            bir_resolve_symbol("_CFURLGetString"));
+        auto fnMainBnd    = reinterpret_cast<void* (*)()>(
+            bir_resolve_symbol("_CFBundleGetMainBundle"));
+        auto fnBndId      = reinterpret_cast<const void* (*)(void*)>(
+            bir_resolve_symbol("_CFBundleGetIdentifier"));
+        auto fnBndUrl     = reinterpret_cast<void* (*)(void*)>(
+            bir_resolve_symbol("_CFBundleCopyBundleURL"));
+        CHECK(fnDataCreate && fnDataPtr && fnDataLen && fnNumCreate && fnNumGet &&
+              fnUrlCreate && fnUrlStr && fnMainBnd && fnBndId && fnBndUrl,
+              "CoreFoundation extended symbols resolved");
+
+        const uint8_t rawBytes[7] = {'B', 'e', 'r', 'r', 'y', 'C', 'F'};
+        void* cfData = fnDataCreate(nullptr, rawBytes, 7);
+        CHECK(cfData && fnDataLen(cfData) == 7 && memcmp(fnDataPtr(cfData), rawBytes, 7) == 0,
+              "CFDataCreate / CFDataGetLength / CFDataGetBytePtr exact match");
+
+        int64_t bigNum = 9007199254740993LL;
+        int64_t outNum = 0;
+        void* cfNum = fnNumCreate(nullptr, 4 /* kCFNumberSInt64Type */, &bigNum);
+        CHECK(cfNum && fnNumGet(cfNum, 4, &outNum) == 1u && outNum == bigNum,
+              "CFNumberCreate / CFNumberGetValue preserved exact 64-bit integer");
+
+        void* cfUrl = fnUrlCreate(nullptr, cfCreate(nullptr, "https://berry.example/v0.6", 0), nullptr);
+        const void* cfUrlStr = fnUrlStr(cfUrl);
+        CHECK(cfUrl && cfUrlStr &&
+              strcmp(bir::nsstring_to_cstr(cfUrlStr), "https://berry.example/v0.6") == 0,
+              "CFURLCreateWithString / CFURLGetString exact roundtrip");
+
+        void* mainBundle = fnMainBnd();
+        const void* bundleId = fnBndId(mainBundle);
+        void* bundleUrl = fnBndUrl(mainBundle);
+        const void* bundleUrlStr = fnUrlStr(bundleUrl);
+        CHECK(mainBundle && bundleId && strlen(bir::nsstring_to_cstr(bundleId)) > 0 &&
+              bundleUrl && bundleUrlStr &&
+              strncmp(bir::nsstring_to_cstr(bundleUrlStr), "file://", 7) == 0,
+              "CFBundleGetMainBundle / CFBundleGetIdentifier / CFBundleCopyBundleURL verified");
+    }
+
+    // 57. libc++abi (__cxa_guard_*), pure C++20 libiconv, and clean-room libxml2 DOM subset
+    {
+        // libc++abi guard acquire/release
+        auto fnGuardAcq = reinterpret_cast<int (*)(uint64_t*)>(bir_resolve_symbol("___cxa_guard_acquire"));
+        auto fnGuardRel = reinterpret_cast<void (*)(uint64_t*)>(bir_resolve_symbol("___cxa_guard_release"));
+        CHECK(fnGuardAcq && fnGuardRel, "libc++abi __cxa_guard_acquire/release resolved");
+        uint64_t guardVar = 0;
+        CHECK(fnGuardAcq(&guardVar) == 1, "__cxa_guard_acquire returned 1 on first entry");
+        fnGuardRel(&guardVar);
+        CHECK(fnGuardAcq(&guardVar) == 0, "__cxa_guard_acquire returned 0 after __cxa_guard_release");
+
+        // libiconv: UTF-8 "Berry" -> UTF-16LE -> UTF-8 exact roundtrip
+        auto fnIconvOpen  = reinterpret_cast<void* (*)(const char*, const char*)>(bir_resolve_symbol("_iconv_open"));
+        auto fnIconv      = reinterpret_cast<size_t (*)(void*, char**, size_t*, char**, size_t*)>(bir_resolve_symbol("_iconv"));
+        auto fnIconvClose = reinterpret_cast<int (*)(void*)>(bir_resolve_symbol("_iconv_close"));
+        CHECK(fnIconvOpen && fnIconv && fnIconvClose, "libiconv symbols resolved");
+
+        void* cdEnc = fnIconvOpen("UTF-16LE", "UTF-8");
+        CHECK(cdEnc != reinterpret_cast<void*>(static_cast<uintptr_t>(-1)), "iconv_open(UTF-16LE, UTF-8) succeeded");
+        char srcUtf8[] = "Berry";
+        char* inP = srcUtf8;
+        size_t inLeft = 5;
+        char utf16Buf[32]{};
+        char* outP = utf16Buf;
+        size_t outLeft = sizeof(utf16Buf);
+        size_t rcEnc = fnIconv(cdEnc, &inP, &inLeft, &outP, &outLeft);
+        size_t utf16Len = sizeof(utf16Buf) - outLeft;
+        const uint8_t expectedUtf16[10] = {'B', 0, 'e', 0, 'r', 0, 'r', 0, 'y', 0};
+        CHECK(rcEnc == 0u && inLeft == 0u && utf16Len == 10u &&
+              memcmp(utf16Buf, expectedUtf16, 10u) == 0,
+              "libiconv converted UTF-8 \"Berry\" -> UTF-16LE (10 bytes)");
+        CHECK(fnIconvClose(cdEnc) == 0, "iconv_close(encode) succeeded");
+
+        void* cdDec = fnIconvOpen("UTF-8", "UTF-16LE");
+        CHECK(cdDec != reinterpret_cast<void*>(static_cast<uintptr_t>(-1)), "iconv_open(UTF-8, UTF-16LE) succeeded");
+        char* in16 = utf16Buf;
+        size_t in16Left = utf16Len;
+        char roundtripUtf8[32]{};
+        char* out8 = roundtripUtf8;
+        size_t out8Left = sizeof(roundtripUtf8);
+        size_t rcDec = fnIconv(cdDec, &in16, &in16Left, &out8, &out8Left);
+        size_t utf8Len = sizeof(roundtripUtf8) - out8Left;
+        CHECK(rcDec == 0u && in16Left == 0u && utf8Len == 5u &&
+              memcmp(roundtripUtf8, "Berry", 5u) == 0,
+              "libiconv converted UTF-16LE -> UTF-8 \"Berry\" exact roundtrip");
+        CHECK(fnIconvClose(cdDec) == 0, "iconv_close(decode) succeeded");
+
+        // libxml2 DOM subset
+        auto fnXmlRead    = reinterpret_cast<void* (*)(const char*, int, const char*, const char*, int)>(
+            bir_resolve_symbol("_xmlReadMemory"));
+        auto fnXmlRoot    = reinterpret_cast<void* (*)(void*)>(bir_resolve_symbol("_xmlDocGetRootElement"));
+        auto fnXmlProp    = reinterpret_cast<uint8_t* (*)(void*, const uint8_t*)>(bir_resolve_symbol("_xmlGetProp"));
+        auto fnXmlContent = reinterpret_cast<uint8_t* (*)(void*)>(bir_resolve_symbol("_xmlNodeGetContent"));
+        auto fnXmlChild   = reinterpret_cast<void* (*)(void*)>(bir_resolve_symbol("_xmlFirstElementChild"));
+        auto fnXmlFree    = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_xmlFree"));
+        auto fnXmlFreeDoc = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_xmlFreeDoc"));
+        auto fnXmlClean   = reinterpret_cast<void (*)()>(bir_resolve_symbol("_xmlCleanupParser"));
+        CHECK(fnXmlRead && fnXmlRoot && fnXmlProp && fnXmlContent && fnXmlChild &&
+              fnXmlFree && fnXmlFreeDoc && fnXmlClean,
+              "libxml2 DOM subset symbols resolved");
+
+        const char* xmlSrc = "<app id='42'><name>Wine</name></app>";
+        void* xmlDoc = fnXmlRead(xmlSrc, static_cast<int>(strlen(xmlSrc)), nullptr, nullptr, 0);
+        CHECK(xmlDoc != nullptr, "xmlReadMemory parsed XML document");
+        void* xmlRoot = fnXmlRoot(xmlDoc);
+        CHECK(xmlRoot != nullptr, "xmlDocGetRootElement returned <app> root");
+        uint8_t* idAttr = fnXmlProp(xmlRoot, reinterpret_cast<const uint8_t*>("id"));
+        CHECK(idAttr && strcmp(reinterpret_cast<const char*>(idAttr), "42") == 0,
+              "xmlGetProp(\"id\") == \"42\"");
+        void* nameElem = fnXmlChild(xmlRoot);
+        uint8_t* nameText = fnXmlContent(nameElem);
+        CHECK(nameElem && nameText && strcmp(reinterpret_cast<const char*>(nameText), "Wine") == 0,
+              "xmlNodeGetContent(<name>) == \"Wine\"");
+        fnXmlFree(idAttr);
+        fnXmlFree(nameText);
+        fnXmlFreeDoc(xmlDoc);
+        fnXmlClean();
+    }
+
+    // 58. Direct M18 symbol verification (_glGetString version + ___cxa_guard_acquire)
+    {
+        void* glGetStrSym = bir_resolve_symbol("_glGetString");
+        CHECK(glGetStrSym != nullptr && glGetStrSym == bir_resolve_gles_symbol("glGetString"),
+              "bir_resolve_symbol(\"_glGetString\") resolved via bir_resolve_gles_symbol");
+        auto fnGlGetString = reinterpret_cast<const uint8_t* (*)(uint32_t)>(glGetStrSym);
+        const char* verStr = reinterpret_cast<const char*>(fnGlGetString(0x1F02u /* GL_VERSION */));
+        CHECK(verStr != nullptr && strlen(verStr) > 0 && strstr(verStr, "OpenGL ES") != nullptr,
+              "glGetString(GL_VERSION) returned non-empty OpenGL ES version string");
+
+        void* cxaGuardSym = bir_resolve_symbol("___cxa_guard_acquire");
+        CHECK(cxaGuardSym != nullptr &&
+              cxaGuardSym == bir_resolve_syslibs_symbol("__cxa_guard_acquire") &&
+              cxaGuardSym == bir_resolve_symbol("__cxa_guard_acquire"),
+              "bir_resolve_symbol(\"___cxa_guard_acquire\") resolved cleanly via bir_resolve_syslibs_symbol");
+    }
+
+    printf("[bir_unit_tests] ALL 58 M18 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }
