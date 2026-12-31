@@ -5,6 +5,7 @@
 #include "bir/objc.h"
 #include "bir/plist.h"
 #include "bir/runtime.h"
+#include "bir/zip.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -116,6 +117,72 @@ int main() {
     bir::cg_paint_view_tree(fb.data(), 64 * 4, 64, 64, &root, 0, 0);
     CHECK(fb[0] == 0x6D && fb[1] == 0x28 && fb[2] == 0xD9 && fb[3] == 0xFF, "CoreGraphics software paint");
 
-    printf("[bir_unit_tests] ALL C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 5. 纯 C++20 Zip Slip 路径校验
+    CHECK(bir::validate_safe_zip_path("Payload/Demo.app/Info.plist"), "valid ipa path");
+    CHECK(!bir::validate_safe_zip_path("../etc/passwd") && !bir::validate_safe_zip_path("/abs/path"), "block zip slip");
+
+    // 6. CoreFoundation Toll-Free Bridging + Foundation 集合 + NSNotificationCenter
+    auto cfCreate = reinterpret_cast<void* (*)(void*, const char*, uint32_t)>(bir_resolve_symbol("_CFStringCreateWithCString"));
+    auto cfLen = reinterpret_cast<int64_t (*)(const void*)>(bir_resolve_symbol("_CFStringGetLength"));
+    void* s1 = cfCreate(nullptr, "BerryWine", 0);
+    CHECK(s1 && cfLen(s1) == 9 && strcmp(bir::nsstring_to_cstr(s1), "BerryWine") == 0, "CFString toll-free bridge");
+
+    // 7. UIKit UIButton 触摸命中测试 + ObjC Action 路由
+    static int g_btn_taps = 0;
+    auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_symbol("_objc_getClass"));
+    auto allocPair = reinterpret_cast<void* (*)(void*, const char*, size_t)>(bir_resolve_symbol("_objc_allocateClassPair"));
+    auto addMeth = reinterpret_cast<int (*)(void*, const char*, void*, const char*)>(bir_resolve_symbol("_class_addMethod"));
+    void* handlerCls = allocPair(getCls("NSObject"), "TestTapHandler", 0);
+    auto onTap = +[](void*, const char*, void*) { g_btn_taps++; };
+    addMeth(handlerCls, "onTap:", reinterpret_cast<void*>(onTap), "v@:@");
+    void* handler = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(handlerCls));
+
+    auto* win = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(getCls("UIWindow"))));
+    win->frame = {0, 0, 400, 800};
+    auto* btn = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(getCls("UIButton"))));
+    btn->frame = {100, 200, 120, 60};
+    win->subviews.push_back(btn);
+    bir::uikit_set_key_window(win);
+    auto addTargetImp = reinterpret_cast<void (*)(void*, const char*, void*, const char*, uint64_t)>(
+        bir_objc_lookup_imp(btn, "addTarget:action:forControlEvents:"));
+    addTargetImp(btn, "addTarget:action:forControlEvents:", handler, "onTap:", 64);
+    CHECK(!bir::uikit_dispatch_touch(10, 10) && g_btn_taps == 0, "touch outside misses button");
+    CHECK(bir::uikit_dispatch_touch(150, 220) && g_btn_taps == 1, "touch inside fires UIButton ObjC action");
+
+    // 8. LC_DYLD_CHAINED_FIXUPS (DYLD_CHAINED_PTR_64_OFFSET rebase + bind) 验证
+    std::vector<uint8_t> image_mem(4096, 0);
+    // 槽位 0 = bind ordinal 0 (_sysctlbyname), next=+2 (stride 4 -> +8 bytes)
+    uint64_t slot0 = (1ull << 63) | (2ull << 51) | 0ull;
+    // 槽位 1 = rebase target offset 0x1234, next=0
+    uint64_t slot1 = 0x1234ull;
+    memcpy(image_mem.data() + 16, &slot0, 8);
+    memcpy(image_mem.data() + 24, &slot1, 8);
+
+    std::vector<uint8_t> fx(256, 0);
+    auto w32 = [&](size_t off, uint32_t v) { memcpy(fx.data() + off, &v, 4); };
+    auto w16 = [&](size_t off, uint16_t v) { memcpy(fx.data() + off, &v, 2); };
+    auto w64 = [&](size_t off, uint64_t v) { memcpy(fx.data() + off, &v, 8); };
+    // header: version=0, starts=32, imports=128, symbols=144, imports_count=1, format=1
+    w32(0, 0); w32(4, 32); w32(8, 128); w32(12, 144); w32(16, 1); w32(20, 1); w32(24, 0);
+    // starts_in_image @ 32: seg_count=1, seg_info_offset[0]=8 (abs 40)
+    w32(32, 1); w32(36, 8);
+    // starts_in_segment @ 40: size=24, page_size=4096, fmt=6 (PTR_64_OFFSET), seg_off=0, max=0, page_cnt=1, page_start[0]=16
+    w32(40, 24); w16(44, 4096); w16(46, 6); w64(48, 0); w32(56, 0); w16(60, 1); w16(62, 16);
+    // import[0] @ 128: name_offset=0 -> "_sysctlbyname" @ 144
+    w32(128, 0);
+    strcpy(reinterpret_cast<char*>(fx.data() + 144), "_sysctlbyname");
+
+    size_t rebased = 0, bound = 0;
+    CHECK(bir::apply_chained_fixups(fx.data(), fx.size(), 0, (uint32_t)fx.size(),
+                                   image_mem.data(), 0x100000000ull, 0x200000000ll, &rebased, &bound),
+          "apply_chained_fixups");
+    uint64_t out0 = 0, out1 = 0;
+    memcpy(&out0, image_mem.data() + 16, 8);
+    memcpy(&out1, image_mem.data() + 24, 8);
+    CHECK(bound == 1 && rebased == 1, "chained fixups counts");
+    CHECK(out0 == reinterpret_cast<uint64_t>(bir_resolve_symbol("_sysctlbyname")), "chained bind resolved _sysctlbyname");
+    CHECK(out1 == 0x300001234ull, "chained rebase applied slide");
+
+    printf("[bir_unit_tests] ALL C++20 iOS WINE CORE TESTS PASSED (incl. chained fixups, CF/Foundation, UIButton hit-test)!\n");
     return 0;
 }

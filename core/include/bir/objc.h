@@ -48,18 +48,23 @@ void register_metal_classes();
 
 void uikit_set_key_window(BirViewObj* win);
 BirViewObj* uikit_get_key_window();
+bool uikit_dispatch_touch(int x, int y);
+const char* nsstring_to_cstr(const void* obj);
 void cg_paint_view_tree(uint8_t* px, uint32_t stride, int W, int H, const BirViewObj* v, int ox, int oy);
 
 } // namespace bir
 
 extern "C" {
 void  bir_objc_msgSend();
+void  bir_objc_msgSendSuper2();
 void* bir_objc_lookup_imp(void* obj, const char* sel);
+void* bir_objc_lookup_super2_imp(void* super_struct, const char* sel);
 void* bir_resolve_symbol(const char* darwin_sym);
 void* bir_resolve_objc_symbol(const char* sym);
 void* bir_resolve_darwin_symbol(const char* sym);
 void* bir_resolve_mach_symbol(const char* sym);
 void* bir_resolve_dispatch_symbol(const char* sym);
+void* bir_resolve_cf_symbol(const char* sym);
 void* bir_resolve_foundation_symbol(const char* sym);
 void* bir_resolve_uikit_symbol(const char* sym);
 void* bir_resolve_metal_symbol(const char* sym);

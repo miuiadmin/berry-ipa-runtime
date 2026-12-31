@@ -1,4 +1,5 @@
-// UIKit 洁净室实现（UIColor / UIView / UIWindow / UIApplicationMain -> display.h 呈像到宿主 ASurfaceControl）
+// UIKit 洁净室实现：UIResponder / UIScreen / UIColor / UIFont / UIView / UILabel / UIButton(触摸命中路由) /
+// UIViewController / UIWindow / UIApplication / UIApplicationMain -> display.h 呈像到 Android ASurfaceControl
 #include "bir/display.h"
 #include "bir/objc.h"
 
@@ -10,21 +11,32 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace bir {
 
 const std::string& runtime_space_id();
-const std::string& runtime_data_dir();
+const char* nsstring_to_cstr(const void* obj);
+
+struct ButtonAction { void* target = nullptr; std::string action; uint64_t events = 0; };
+struct ViewControllerObj { ObjcObject hdr; BirViewObj* view = nullptr; bool loaded = false; };
 
 namespace {
 
 BirViewObj* g_key_window = nullptr;
+ObjcObject* g_main_screen = nullptr;
+ObjcObject* g_shared_app = nullptr;
+ObjcClass*  g_uiview_cls = nullptr;
+std::unordered_map<const BirViewObj*, std::string> g_view_texts;
+std::unordered_map<const BirViewObj*, std::vector<ButtonAction>> g_btn_actions;
 
 void* imp_UIColor_rgba(void* cls, const char*, double r, double g, double b, double a) {
     auto* c = static_cast<BirColorObj*>(objc_alloc_object(static_cast<ObjcClass*>(cls)));
     c->r = (float)r; c->g = (float)g; c->b = (float)b; c->a = (float)a;
     return c;
 }
+
 void* imp_UIView_initWithFrame(void* self, const char*, double x, double y, double w, double h) {
     static_cast<BirViewObj*>(self)->frame = {x, y, w, h};
     return self;
@@ -41,8 +53,84 @@ void imp_UIView_setBg(void* self, const char*, void* color) {
 void imp_UIView_addSubview(void* self, const char*, void* sub) {
     if (self && sub) static_cast<BirViewObj*>(self)->subviews.push_back(static_cast<BirViewObj*>(sub));
 }
-void imp_UIWindow_makeKeyAndVisible(void* self, const char*) {
-    g_key_window = static_cast<BirViewObj*>(self);
+
+// UILabel / UIButton
+void imp_UILabel_setText(void* self, const char*, void* ns_str) {
+    if (self) g_view_texts[static_cast<BirViewObj*>(self)] = nsstring_to_cstr(ns_str);
+}
+void imp_UIButton_setTitle(void* self, const char*, void* ns_str, uint64_t) {
+    if (self) g_view_texts[static_cast<BirViewObj*>(self)] = nsstring_to_cstr(ns_str);
+}
+void imp_UIButton_addTarget(void* self, const char*, void* target, const char* action, uint64_t events) {
+    if (self && target && action) {
+        g_btn_actions[static_cast<BirViewObj*>(self)].push_back({target, action, events});
+    }
+}
+
+// UIViewController
+void* imp_VC_alloc(void* cls, const char*) {
+    auto* vc = new ViewControllerObj(); vc->hdr.isa = static_cast<ObjcClass*>(cls); return vc;
+}
+void imp_VC_loadView(void* self, const char*) {
+    auto* vc = static_cast<ViewControllerObj*>(self);
+    if (!vc->view) {
+        vc->view = static_cast<BirViewObj*>(objc_alloc_object(g_uiview_cls));
+        vc->view->frame = {0, 0, 1080, 2400};
+    }
+}
+void imp_VC_viewDidLoad(void*, const char*) {}
+void* imp_VC_view(void* self, const char*) {
+    auto* vc = static_cast<ViewControllerObj*>(self);
+    if (!vc->loaded) {
+        vc->loaded = true;
+        if (void* lv = bir_objc_lookup_imp(self, "loadView")) {
+            reinterpret_cast<void (*)(void*, const char*)>(lv)(self, "loadView");
+        }
+        if (void* vdl = bir_objc_lookup_imp(self, "viewDidLoad")) {
+            reinterpret_cast<void (*)(void*, const char*)>(vdl)(self, "viewDidLoad");
+        }
+    }
+    return vc->view;
+}
+void imp_VC_setView(void* self, const char*, void* v) {
+    if (self) static_cast<ViewControllerObj*>(self)->view = static_cast<BirViewObj*>(v);
+}
+
+// UIWindow
+void imp_UIWindow_setRootVC(void* self, const char*, void* vc) {
+    if (!self || !vc) return;
+    if (void* getV = bir_objc_lookup_imp(vc, "view")) {
+        void* rootView = reinterpret_cast<void* (*)(void*, const char*)>(getV)(vc, "view");
+        imp_UIView_addSubview(self, "addSubview:", rootView);
+    }
+}
+void imp_UIWindow_makeKeyAndVisible(void* self, const char*) { g_key_window = static_cast<BirViewObj*>(self); }
+
+// UIScreen / UIApplication
+void* imp_UIScreen_main(void*, const char*) { return g_main_screen; }
+double imp_UIScreen_scale(void*, const char*) { return 3.0; }
+void* imp_UIApp_shared(void*, const char*) { return g_shared_app; }
+
+bool hit_test_and_fire(const BirViewObj* v, int tx, int ty, int ox, int oy) {
+    if (!v) return false;
+    int x0 = ox + (int)v->frame.x, y0 = oy + (int)v->frame.y;
+    int x1 = x0 + (int)v->frame.w, y1 = y0 + (int)v->frame.h;
+    if (tx < x0 || tx >= x1 || ty < y0 || ty >= y1) return false;
+    // 子视图逆序（最上层）优先命中
+    for (auto it = v->subviews.rbegin(); it != v->subviews.rend(); ++it) {
+        if (hit_test_and_fire(*it, tx, ty, x0, y0)) return true;
+    }
+    auto ait = g_btn_actions.find(v);
+    if (ait != g_btn_actions.end() && !ait->second.empty()) {
+        for (const auto& act : ait->second) {
+            if (void* imp = bir_objc_lookup_imp(act.target, act.action.c_str())) {
+                reinterpret_cast<void (*)(void*, const char*, void*)>(imp)(
+                    act.target, act.action.c_str(), const_cast<BirViewObj*>(v));
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 int connect_host() {
@@ -70,13 +158,13 @@ bool recv_disp(int fd, BirDispMsg& m, int& out_fd) {
 
 int darwin_UIApplicationMain(int, char**, void*, void* delegate_name) {
     if (delegate_name) {
-        const char* cname = static_cast<BirStringObj*>(delegate_name)->text.c_str();
+        const char* cname = nsstring_to_cstr(delegate_name);
         auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
         if (void* dcls = getCls ? getCls(cname) : nullptr) {
             void* del = objc_alloc_object(static_cast<ObjcClass*>(dcls));
             if (void* imp = bir_objc_lookup_imp(del, "application:didFinishLaunchingWithOptions:")) {
                 reinterpret_cast<int (*)(void*, const char*, void*, void*)>(imp)(
-                    del, "application:didFinishLaunchingWithOptions:", nullptr, nullptr);
+                    del, "application:didFinishLaunchingWithOptions:", g_shared_app, nullptr);
             }
         }
     }
@@ -124,19 +212,49 @@ int darwin_UIApplicationMain(int, char**, void*, void* delegate_name) {
 
 void uikit_set_key_window(BirViewObj* win) { g_key_window = win; }
 BirViewObj* uikit_get_key_window() { return g_key_window; }
+bool uikit_dispatch_touch(int x, int y) { return hit_test_and_fire(g_key_window, x, y, 0, 0); }
 
 void register_uikit_classes() {
     auto* nsObj = objc_register_builtin_class("NSObject", nullptr);
+    auto* resp  = objc_register_builtin_class("UIResponder", nsObj);
+
     auto* col = objc_register_builtin_class("UIColor", nsObj);
     objc_add_class_method(col, "colorWithRed:green:blue:alpha:", reinterpret_cast<void*>(imp_UIColor_rgba));
 
-    auto* view = objc_register_builtin_class("UIView", nsObj);
-    objc_add_instance_method(view, "initWithFrame:", reinterpret_cast<void*>(imp_UIView_initWithFrame));
-    objc_add_instance_method(view, "setBackgroundColor:", reinterpret_cast<void*>(imp_UIView_setBg));
-    objc_add_instance_method(view, "addSubview:", reinterpret_cast<void*>(imp_UIView_addSubview));
+    objc_register_builtin_class("UIFont", nsObj);
 
-    auto* win = objc_register_builtin_class("UIWindow", view);
+    g_uiview_cls = objc_register_builtin_class("UIView", resp);
+    objc_add_instance_method(g_uiview_cls, "initWithFrame:", reinterpret_cast<void*>(imp_UIView_initWithFrame));
+    objc_add_instance_method(g_uiview_cls, "setBackgroundColor:", reinterpret_cast<void*>(imp_UIView_setBg));
+    objc_add_instance_method(g_uiview_cls, "addSubview:", reinterpret_cast<void*>(imp_UIView_addSubview));
+
+    auto* lbl = objc_register_builtin_class("UILabel", g_uiview_cls);
+    objc_add_instance_method(lbl, "setText:", reinterpret_cast<void*>(imp_UILabel_setText));
+
+    auto* ctrl = objc_register_builtin_class("UIControl", g_uiview_cls);
+    objc_add_instance_method(ctrl, "addTarget:action:forControlEvents:", reinterpret_cast<void*>(imp_UIButton_addTarget));
+    auto* btn = objc_register_builtin_class("UIButton", ctrl);
+    objc_add_instance_method(btn, "setTitle:forState:", reinterpret_cast<void*>(imp_UIButton_setTitle));
+
+    auto* vc = objc_register_builtin_class("UIViewController", resp);
+    objc_add_class_method(vc, "alloc", reinterpret_cast<void*>(imp_VC_alloc));
+    objc_add_instance_method(vc, "loadView", reinterpret_cast<void*>(imp_VC_loadView));
+    objc_add_instance_method(vc, "viewDidLoad", reinterpret_cast<void*>(imp_VC_viewDidLoad));
+    objc_add_instance_method(vc, "view", reinterpret_cast<void*>(imp_VC_view));
+    objc_add_instance_method(vc, "setView:", reinterpret_cast<void*>(imp_VC_setView));
+
+    auto* win = objc_register_builtin_class("UIWindow", g_uiview_cls);
+    objc_add_instance_method(win, "setRootViewController:", reinterpret_cast<void*>(imp_UIWindow_setRootVC));
     objc_add_instance_method(win, "makeKeyAndVisible", reinterpret_cast<void*>(imp_UIWindow_makeKeyAndVisible));
+
+    auto* scr = objc_register_builtin_class("UIScreen", nsObj);
+    objc_add_class_method(scr, "mainScreen", reinterpret_cast<void*>(imp_UIScreen_main));
+    objc_add_instance_method(scr, "scale", reinterpret_cast<void*>(imp_UIScreen_scale));
+    g_main_screen = static_cast<ObjcObject*>(objc_alloc_object(scr));
+
+    auto* app = objc_register_builtin_class("UIApplication", resp);
+    objc_add_class_method(app, "sharedApplication", reinterpret_cast<void*>(imp_UIApp_shared));
+    g_shared_app = static_cast<ObjcObject*>(objc_alloc_object(app));
 }
 
 } // namespace bir

@@ -10,16 +10,20 @@ option(BIR_BUILD_TESTS "Build native C++20 unit tests" ON)
 option(BIR_BUILD_ANDROID_JNI "Build Android NDK JNI bridge library" OFF)
 
 set(BIR_CORE_SOURCES
+    core/ipa/zip_reader.cc
     core/ipa/plist.cc
     core/ipa/cgbi.cc
     core/ipa/macho_inspect.cc
     core/ipa/ipa_bundle.cc
     core/loader/macho_loader.cc
+    core/loader/chained_fixups.cc
     core/loader/dyld_resolver.cc
     core/kernel/darwin_bsd.cc
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
+    core/objc/objc_sections.cc
+    core/frameworks/corefoundation.cc
     core/frameworks/foundation.cc
     core/frameworks/coregraphics.cc
     core/frameworks/uikit.cc

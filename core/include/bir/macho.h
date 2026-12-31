@@ -66,4 +66,18 @@ struct MachOInspection {
 MachOInspection inspect_macho(const uint8_t* data, size_t size);
 int run_macho_file(const char* path, int app_argc, char** app_argv);
 
+bool apply_chained_fixups(
+    const uint8_t* bin, size_t slice_sz,
+    uint32_t dataoff, uint32_t datasize,
+    uint8_t* image_base, uint64_t text_vm, int64_t slide,
+    size_t* out_rebased = nullptr, size_t* out_bound = nullptr);
+
+void apply_dyld_info_binds(
+    const uint8_t* bin, size_t slice_sz,
+    uint32_t bind_off, uint32_t bind_size,
+    const std::vector<const SegmentCommand64*>& segs, int64_t slide);
+
+void register_macho_objc_sections(
+    const std::vector<const Section64*>& all_sections, int64_t slide);
+
 } // namespace bir

@@ -40,3 +40,46 @@ bir_objc_msgSend:
     mov     x0, #0
     ret
 .size bir_objc_msgSend, .-bir_objc_msgSend
+
+// ARM64 _objc_msgSendSuper2(struct objc_super2 *super, SEL _cmd, ...):
+//   super->receiver = [x0, #0], super->current_class = [x0, #8]
+//   将 x0 替换为 receiver 后尾跳到 current_class->superclass 的 IMP！
+.global bir_objc_msgSendSuper2
+.type bir_objc_msgSendSuper2, %function
+.p2align 4
+bir_objc_msgSendSuper2:
+    cbz     x0, .Lsuper_nil
+
+    stp     x29, x30, [sp, #-144]!
+    mov     x29, sp
+    stp     x0,  x1,  [sp, #16]
+    stp     x2,  x3,  [sp, #32]
+    stp     x4,  x5,  [sp, #48]
+    stp     x6,  x7,  [sp, #64]
+    stp     d0,  d1,  [sp, #80]
+    stp     d2,  d3,  [sp, #96]
+    stp     d4,  d5,  [sp, #112]
+    stp     d6,  d7,  [sp, #128]
+
+    bl      bir_objc_lookup_super2_imp
+    mov     x16, x0
+
+    ldp     d6,  d7,  [sp, #128]
+    ldp     d4,  d5,  [sp, #112]
+    ldp     d2,  d3,  [sp, #96]
+    ldp     d0,  d1,  [sp, #80]
+    ldp     x6,  x7,  [sp, #64]
+    ldp     x4,  x5,  [sp, #48]
+    ldp     x2,  x3,  [sp, #32]
+    ldp     x0,  x1,  [sp, #16]
+    ldp     x29, x30, [sp], #144
+
+    ldr     x0, [x0]        // x0 = super->receiver
+    cbz     x0, .Lsuper_nil
+    cbz     x16, .Lsuper_nil
+    br      x16
+
+.Lsuper_nil:
+    mov     x0, #0
+    ret
+.size bir_objc_msgSendSuper2, .-bir_objc_msgSendSuper2

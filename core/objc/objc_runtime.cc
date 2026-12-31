@@ -116,7 +116,19 @@ void* objc_alloc_object(ObjcClass* cls) {
 #ifndef BIR_ARCH_ARM64
 // 非 ARM64 主机编译单测时的占位声明（真实 ARM64 平台由 objc_msg_arm64.S 提供）
 extern "C" void bir_objc_msgSend() {}
+extern "C" void bir_objc_msgSendSuper2() {}
 #endif
+
+extern "C" void* bir_objc_lookup_super2_imp(void* super_struct, const char* sel) {
+    if (!super_struct || !sel) return nullptr;
+    struct ObjcSuper2 { void* receiver; bir::ObjcClass* current_class; };
+    auto* s = static_cast<ObjcSuper2*>(super_struct);
+    if (!s->current_class || !s->current_class->superclass) return nullptr;
+    for (auto* c = s->current_class->superclass; c; c = c->superclass) {
+        for (const auto& m : c->instance_methods) if (m.sel == sel) return m.imp;
+    }
+    return nullptr;
+}
 
 extern "C" void* bir_objc_lookup_imp(void* obj, const char* sel) {
     if (!obj || !sel) return nullptr;
@@ -134,6 +146,7 @@ extern "C" void* bir_objc_lookup_imp(void* obj, const char* sel) {
 
 extern "C" void* bir_resolve_objc_symbol(const char* s) {
     if (strcmp(s, "objc_msgSend") == 0) return reinterpret_cast<void*>(bir_objc_msgSend);
+    if (strcmp(s, "objc_msgSendSuper2") == 0) return reinterpret_cast<void*>(bir_objc_msgSendSuper2);
     if (strcmp(s, "objc_getClass") == 0) return reinterpret_cast<void*>(bir::darwin_objc_getClass);
     if (strcmp(s, "sel_registerName") == 0) return reinterpret_cast<void*>(bir::darwin_sel_registerName);
     if (strcmp(s, "objc_allocateClassPair") == 0) return reinterpret_cast<void*>(bir::darwin_objc_allocateClassPair);

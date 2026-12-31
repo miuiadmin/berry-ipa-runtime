@@ -46,8 +46,11 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
     uint64_t min_vm = UINT64_MAX, max_vm = 0, text_vm = 0;
     SymtabCommand symtab{};
     DysymtabCommand dysymtab{};
+    uint32_t chained_off = 0, chained_sz = 0;
+    uint32_t dyld_bind_off = 0, dyld_bind_sz = 0, dyld_lazy_off = 0, dyld_lazy_sz = 0;
     std::vector<const SegmentCommand64*> segs;
     std::vector<const Section64*> ptr_sects;
+    std::vector<const Section64*> all_sects;
 
     size_t pos = sizeof(MachHeader64);
     for (uint32_t i = 0; i < hdr.ncmds && pos + sizeof(LoadCommand) <= ssz; i++) {
@@ -55,7 +58,15 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         if (lc->cmdsize < 8 || pos + lc->cmdsize > ssz) break;
         if (lc->cmd == kLcSymtab) memcpy(&symtab, lc, sizeof(symtab));
         else if (lc->cmd == kLcDysymtab) memcpy(&dysymtab, lc, sizeof(dysymtab));
-        else if (lc->cmd == kLcSegment64) {
+        else if (lc->cmd == kLcDyldChainedFixup && lc->cmdsize >= 16) {
+            memcpy(&chained_off, bin + pos + 8, 4);
+            memcpy(&chained_sz, bin + pos + 12, 4);
+        } else if (lc->cmd == kLcDyldInfoOnly && lc->cmdsize >= 48) {
+            memcpy(&dyld_bind_off, bin + pos + 16, 4);
+            memcpy(&dyld_bind_sz, bin + pos + 20, 4);
+            memcpy(&dyld_lazy_off, bin + pos + 32, 4);
+            memcpy(&dyld_lazy_sz, bin + pos + 36, 4);
+        } else if (lc->cmd == kLcSegment64) {
             auto* seg = reinterpret_cast<const SegmentCommand64*>(lc);
             if (strcmp(seg->segname, "__PAGEZERO") != 0 && seg->vmsize > 0) {
                 if (seg->vmaddr < min_vm) min_vm = seg->vmaddr;
@@ -64,6 +75,7 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
                 segs.push_back(seg);
                 auto* sc = reinterpret_cast<const Section64*>(bin + pos + sizeof(SegmentCommand64));
                 for (uint32_t s = 0; s < seg->nsects; s++) {
+                    all_sects.push_back(&sc[s]);
                     uint32_t stype = sc[s].flags & 0xffu;
                     if (stype == 0x6u || stype == 0x7u) ptr_sects.push_back(&sc[s]);
                 }
@@ -110,6 +122,16 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
             }
         }
     }
+
+    // 3b. 现代 Xcode LC_DYLD_CHAINED_FIXUPS（含 arm64e 去 PAC）与经典 LC_DYLD_INFO_ONLY 绑定
+    if (chained_sz > 0) {
+        apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide);
+    }
+    if (dyld_bind_sz > 0) apply_dyld_info_binds(bin, ssz, dyld_bind_off, dyld_bind_sz, segs, slide);
+    if (dyld_lazy_sz > 0) apply_dyld_info_binds(bin, ssz, dyld_lazy_off, dyld_lazy_sz, segs, slide);
+
+    // 3c. 自动注册 Mach-O 内的 Objective-C 2.0 元数据节（__objc_selrefs / __objc_classlist / __objc_catlist / __cfstring）
+    register_macho_objc_sections(all_sects, slide);
 
     for (const auto* seg : segs) {
         uintptr_t st_addr = static_cast<uintptr_t>(static_cast<int64_t>(seg->vmaddr) + slide);
