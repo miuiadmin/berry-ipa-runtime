@@ -125,8 +125,17 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
                                     }
                                 })
                                 setOnTouchListener { _, ev ->
-                                    if (BirNative.loaded && ev.actionMasked == MotionEvent.ACTION_UP) {
-                                        BirNative.sendTouch(ev.x.toInt(), ev.y.toInt())
+                                    if (BirNative.loaded) {
+                                        val phase = when (ev.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> 0
+                                            MotionEvent.ACTION_MOVE -> 1
+                                            MotionEvent.ACTION_UP -> 2
+                                            MotionEvent.ACTION_CANCEL -> 3
+                                            else -> -1
+                                        }
+                                        if (phase >= 0) {
+                                            BirNative.sendTouchPhase(phase, ev.x.toInt(), ev.y.toInt())
+                                        }
                                     }
                                     true
                                 }

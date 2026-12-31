@@ -12,6 +12,7 @@
 #include <android/surface_control.h>
 #include <jni.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -227,6 +228,34 @@ JNIEXPORT jlong JNICALL Java_com_berry_iparuntime_BirNative_presentedFrames(JNIE
 
 JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_sendTouch(JNIEnv*, jclass, jint x, jint y) {
     return bir::uikit_dispatch_touch((int)x, (int)y) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_sendTouchPhase(
+    JNIEnv*, jclass, jint phase, jint x, jint y) {
+    return bir::uikit_dispatch_touch_event((int)phase, (int)x, (int)y) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_setStubMissing(
+    JNIEnv*, jclass, jboolean enabled) {
+    setenv("BIR_STUB_MISSING", enabled ? "1" : "0", 1);
+}
+
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_gpuName(JNIEnv* env, jclass) {
+    auto createDev = reinterpret_cast<void* (*)()>(bir_resolve_metal_symbol("MTLCreateSystemDefaultDevice"));
+    void* dev = createDev ? createDev() : nullptr;
+    if (!dev) {
+        bir_runtime_init(nullptr);
+        dev = createDev ? createDev() : nullptr;
+    }
+    const char* gpu = "Vulkan / Software";
+    if (dev) {
+        if (void* nameImp = bir_objc_lookup_imp(dev, "name")) {
+            void* nsName = reinterpret_cast<void* (*)(void*, const char*)>(nameImp)(dev, "name");
+            const char* cstr = bir::nsstring_to_cstr(nsName);
+            if (cstr && cstr[0] != '\0') gpu = cstr;
+        }
+    }
+    return env->NewStringUTF(gpu);
 }
 
 JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_sendText(JNIEnv* env, jclass, jstring jText) {

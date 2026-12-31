@@ -15,6 +15,7 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_foundation_classes();
     bir::register_foundation_ext_classes();
     bir::register_foundation_kvc_classes();
+    bir::register_regex_class();
     bir::register_network_and_runloop_classes();
     bir::register_coregraphics_classes();
     bir::register_uikit_classes();
@@ -22,6 +23,7 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_plist_serialization_class();
     bir::register_coretext_classes();
     bir::register_uikit_table_classes();
+    bir::register_uikit_gesture_classes();
     bir::register_quartzcore_anim_classes();
     bir::register_metal_classes();
     bir::register_security_and_displaylink_classes();
@@ -48,6 +50,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_metal_symbol(s)) return p;
     if (void* p = bir_resolve_audio_symbol(s)) return p;
     if (void* p = bir_resolve_security_symbol(s)) return p;
+    if (void* p = bir_resolve_compression_crypto_symbol(s)) return p;
     if (void* p = bir_resolve_sqlite_symbol(s)) return p;
     if (void* p = bir_resolve_darwin_symbol(s)) return p;
     if (void* p = bir_resolve_libc_ext_symbol(darwin_sym)) return p;

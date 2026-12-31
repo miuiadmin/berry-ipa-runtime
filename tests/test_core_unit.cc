@@ -1594,6 +1594,223 @@ int main() {
         CHECK(fnSetName("bir.m15.worker") == 0, "1-arg Darwin pthread_setname_np succeeds");
     }
 
-    printf("[bir_unit_tests] ALL 46 M15 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 47. UIScrollView live drag via uikit_dispatch_touch_event(0->1->2) + clamped contentOffset + UITapGestureRecognizer
+    {
+        static int g_m16_scroll_hits = 0;
+        static int g_m16_tap_hits = 0;
+        g_m16_scroll_hits = 0;
+        g_m16_tap_hits = 0;
+
+        void* delCls47 = allocPair(nsObjCls, "M16ScrollTapDelegate", 0);
+        auto onDidScroll = +[](void*, const char*, void*) { g_m16_scroll_hits++; };
+        auto onTapAction = +[](void*, const char*, void*) { g_m16_tap_hits++; };
+        addMeth(delCls47, "scrollViewDidScroll:", reinterpret_cast<void*>(onDidScroll), "v@:@");
+        addMeth(delCls47, "handleTap:", reinterpret_cast<void*>(onTapAction), "v@:@");
+        void* del47 = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(delCls47));
+
+        void* winCls47 = getCls("UIWindow");
+        void* svCls47 = getCls("UIScrollView");
+        void* viewCls47 = getCls("UIView");
+        void* tapCls47 = getCls("UITapGestureRecognizer");
+        CHECK(winCls47 && svCls47 && viewCls47 && tapCls47, "UIScrollView & UITapGestureRecognizer registered");
+
+        auto* win47 = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(winCls47)));
+        auto* sv47 = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(svCls47)));
+        auto* card47 = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(viewCls47)));
+        win47->frame = {0.0, 0.0, 320.0, 480.0};
+        sv47->frame = {0.0, 0.0, 320.0, 400.0};
+        card47->frame = {10.0, 50.0, 100.0, 100.0};
+        sv47->subviews.push_back(card47);
+        win47->subviews.push_back(sv47);
+        bir::uikit_set_key_window(win47);
+
+        auto setContentSz = reinterpret_cast<void (*)(void*, const char*, double, double)>(
+            bir_objc_lookup_imp(sv47, "setContentSize:"));
+        auto setScrollDel = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(sv47, "setDelegate:"));
+        auto getOffsetY = reinterpret_cast<double (*)(void*, const char*)>(
+            bir_objc_lookup_imp(sv47, "contentOffsetY"));
+        auto setOffset = reinterpret_cast<void (*)(void*, const char*, double, double)>(
+            bir_objc_lookup_imp(sv47, "setContentOffset:"));
+        auto addGest = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(card47, "addGestureRecognizer:"));
+        CHECK(setContentSz && setScrollDel && getOffsetY && setOffset && addGest,
+              "UIScrollView & UIView gesture selectors resolved");
+
+        setContentSz(sv47, "setContentSize:", 320.0, 1000.0);
+        setScrollDel(sv47, "setDelegate:", del47);
+
+        auto tapAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(tapCls47, "alloc"));
+        void* rawTap = tapAlloc(tapCls47, "alloc");
+        auto tapInit = reinterpret_cast<void* (*)(void*, const char*, void*, const char*)>(
+            bir_objc_lookup_imp(rawTap, "initWithTarget:action:"));
+        void* tapRec = tapInit(rawTap, "initWithTarget:action:", del47, "handleTap:");
+        addGest(card47, "addGestureRecognizer:", tapRec);
+
+        // Live drag: Began(0) -> Moved(1) -> Moved(1, past max clamp) -> Ended(2)
+        CHECK(bir::uikit_dispatch_touch_event(0, 60, 200), "touch Began inside UIScrollView");
+        CHECK(bir::uikit_dispatch_touch_event(1, 60, 120), "touch Moved scrolled UIScrollView by +80");
+        CHECK(std::fabs(getOffsetY(sv47, "contentOffsetY") - 80.0) < 1e-6 &&
+              std::fabs(card47->frame.y - (-30.0)) < 1e-6 && g_m16_scroll_hits >= 1,
+              "UIScrollView contentOffsetY == 80, subview shifted, delegate fired");
+
+        CHECK(bir::uikit_dispatch_touch_event(1, 60, -700), "touch Moved clamped at max contentOffsetY");
+        CHECK(std::fabs(getOffsetY(sv47, "contentOffsetY") - 600.0) < 1e-6,
+              "UIScrollView contentOffsetY clamped cleanly at 1000 - 400 == 600");
+        bir::uikit_dispatch_touch_event(2, 60, -700);
+        CHECK(g_m16_tap_hits == 0, "UITapGestureRecognizer did not fire on long drag");
+
+        // Reset scroll offset and perform a short tap (<16px) on card47
+        setOffset(sv47, "setContentOffset:", 0.0, 0.0);
+        CHECK(std::fabs(card47->frame.y - 50.0) < 1e-6, "setContentOffset:(0,0) restored subview frame.y");
+        CHECK(bir::uikit_dispatch_touch_event(0, 50, 90), "short tap Began on card47");
+        bir::uikit_dispatch_touch_event(1, 52, 93);
+        CHECK(bir::uikit_dispatch_touch_event(2, 52, 93), "short tap Ended on card47");
+        CHECK(g_m16_tap_hits == 1, "UITapGestureRecognizer fired exactly once on short tap");
+    }
+
+    // 48. FIPS-197 CCCrypt AES-128-ECB NIST vector + AES-128-CBC PKCS7 roundtrip + RFC 4231 CCHmac(HMAC-SHA256)
+    {
+        auto fnCCCrypt = reinterpret_cast<int32_t (*)(
+            uint32_t, uint32_t, uint32_t, const void*, size_t, const void*,
+            const void*, size_t, void*, size_t, size_t*)>(bir_resolve_symbol("_CCCrypt"));
+        auto fnCCHmac = reinterpret_cast<void (*)(
+            uint32_t, const void*, size_t, const void*, size_t, void*)>(bir_resolve_symbol("_CCHmac"));
+        CHECK(fnCCCrypt && fnCCHmac, "CommonCrypto CCCrypt & CCHmac symbols resolved");
+
+        // FIPS-197 Appendix C.1 AES-128-ECB test vector
+        const uint8_t ecb_key[16] = {
+            0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u,
+            0x08u, 0x09u, 0x0au, 0x0bu, 0x0cu, 0x0du, 0x0eu, 0x0fu
+        };
+        const uint8_t ecb_pt[16] = {
+            0x00u, 0x11u, 0x22u, 0x33u, 0x44u, 0x55u, 0x66u, 0x77u,
+            0x88u, 0x99u, 0xaau, 0xbbu, 0xccu, 0xddu, 0xeeu, 0xffu
+        };
+        const uint8_t ecb_expected[16] = {
+            0x69u, 0xc4u, 0xe0u, 0xd8u, 0x6au, 0x7bu, 0x04u, 0x30u,
+            0xd8u, 0xcdu, 0xb7u, 0x80u, 0x70u, 0xb4u, 0xc5u, 0x5au
+        };
+        uint8_t ecb_ct[16]{};
+        size_t ecb_moved = 0;
+        CHECK(fnCCCrypt(0u, 0u, 2u /* kCCOptionECBMode */, ecb_key, 16u, nullptr,
+                        ecb_pt, 16u, ecb_ct, sizeof(ecb_ct), &ecb_moved) == 0 &&
+              ecb_moved == 16u && memcmp(ecb_ct, ecb_expected, 16u) == 0,
+              "FIPS-197 Appendix C.1 AES-128-ECB encryption matched NIST vector");
+
+        // AES-128-CBC + PKCS7 encrypt/decrypt roundtrip
+        const uint8_t cbc_iv[16] = {
+            0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x17u,
+            0x18u, 0x19u, 0x1au, 0x1bu, 0x1cu, 0x1du, 0x1eu, 0x1fu
+        };
+        const char* cbc_msg = "Berry iOS Wine AES-128-CBC PKCS7!";
+        const size_t cbc_msg_len = strlen(cbc_msg);
+        uint8_t cbc_ct[64]{};
+        size_t cbc_ct_len = 0;
+        CHECK(fnCCCrypt(0u, 0u, 1u /* kCCOptionPKCS7Padding */, ecb_key, 16u, cbc_iv,
+                        cbc_msg, cbc_msg_len, cbc_ct, sizeof(cbc_ct), &cbc_ct_len) == 0 &&
+              cbc_ct_len == 48u,
+              "AES-128-CBC + PKCS7 encryption succeeded");
+        uint8_t cbc_dec[64]{};
+        size_t cbc_dec_len = 0;
+        CHECK(fnCCCrypt(1u, 0u, 1u /* kCCOptionPKCS7Padding */, ecb_key, 16u, cbc_iv,
+                        cbc_ct, cbc_ct_len, cbc_dec, sizeof(cbc_dec), &cbc_dec_len) == 0 &&
+              cbc_dec_len == cbc_msg_len && memcmp(cbc_dec, cbc_msg, cbc_msg_len) == 0,
+              "AES-128-CBC + PKCS7 decryption roundtrip matched original plaintext");
+
+        // RFC 4231 Test Case 2: HMAC-SHA256("Jefe", "what do ya want for nothing?")
+        const uint8_t hmac_expected[32] = {
+            0x5bu, 0xdcu, 0xc1u, 0x46u, 0xbfu, 0x60u, 0x75u, 0x4eu,
+            0x6au, 0x04u, 0x24u, 0x26u, 0x08u, 0x95u, 0x75u, 0xc7u,
+            0x5au, 0x00u, 0x3fu, 0x08u, 0x9du, 0x27u, 0x39u, 0x83u,
+            0x9du, 0xecu, 0x58u, 0xb9u, 0x64u, 0xecu, 0x38u, 0x43u
+        };
+        uint8_t hmac_out[32]{};
+        fnCCHmac(2u /* kCCHmacAlgSHA256 */, "Jefe", 4u, "what do ya want for nothing?", 28u, hmac_out);
+        CHECK(memcmp(hmac_out, hmac_expected, 32u) == 0,
+              "RFC 4231 TC2 CCHmac(kCCHmacAlgSHA256) matched exact 32-byte digest");
+    }
+
+    // 49. libz.1.dylib (zlibVersion, crc32, adler32, uncompress) + POSIX <regex.h> NSRegularExpression
+    {
+        auto fnZver = reinterpret_cast<const char* (*)()>(bir_resolve_symbol("_zlibVersion"));
+        auto fnCrc32 = reinterpret_cast<unsigned long (*)(unsigned long, const uint8_t*, uint32_t)>(
+            bir_resolve_symbol("_crc32"));
+        auto fnAdler32 = reinterpret_cast<unsigned long (*)(unsigned long, const uint8_t*, uint32_t)>(
+            bir_resolve_symbol("_adler32"));
+        auto fnUncomp = reinterpret_cast<int (*)(uint8_t*, unsigned long*, const uint8_t*, unsigned long)>(
+            bir_resolve_symbol("_uncompress"));
+        CHECK(fnZver && fnCrc32 && fnAdler32 && fnUncomp, "libz.1.dylib C API symbols resolved");
+        CHECK(strcmp(fnZver(), "1.2.12-bir") == 0, "zlibVersion == 1.2.12-bir");
+        CHECK(fnCrc32(0ul, reinterpret_cast<const uint8_t*>("123456789"), 9u) == 0xCBF43926ul,
+              "libz crc32(\"123456789\") == 0xCBF43926");
+        CHECK(fnAdler32(1ul, reinterpret_cast<const uint8_t*>("Wikipedia"), 9u) == 0x11E60398ul,
+              "libz adler32(\"Wikipedia\") == 0x11E60398");
+
+        const uint8_t zstream[] = {
+            0x78u, 0x9cu, 0x73u, 0x4au, 0x2du, 0x2au, 0xaau, 0x54u, 0xc8u, 0xf4u, 0x0fu, 0x56u,
+            0x08u, 0xcfu, 0xccu, 0x4bu, 0x55u, 0xc8u, 0xc9u, 0x4cu, 0xaau, 0x52u, 0x28u, 0xcdu,
+            0x4bu, 0xceu, 0xcfu, 0x2du, 0x28u, 0x4au, 0x2du, 0x2eu, 0x56u, 0xf0u, 0xf7u, 0x56u,
+            0x04u, 0x00u, 0xd3u, 0x61u, 0x0bu, 0xfeu
+        };
+        uint8_t zout[64]{};
+        unsigned long zout_len = sizeof(zout);
+        CHECK(fnUncomp(zout, &zout_len, zstream, sizeof(zstream)) == 0 &&
+              zout_len == 34ul && memcmp(zout, "Berry iOS Wine libz uncompress OK!", 34u) == 0,
+              "libz uncompress inflated real RFC 1950 zlib stream with Adler32 verification");
+
+        void* rxCls = getCls("NSRegularExpression");
+        CHECK(rxCls != nullptr, "NSRegularExpression class registered");
+        auto rxMake = reinterpret_cast<void* (*)(void*, const char*, void*, uint64_t, void**)>(
+            bir_objc_lookup_imp(rxCls, "regularExpressionWithPattern:options:error:"));
+        CHECK(rxMake != nullptr, "NSRegularExpression +regularExpressionWithPattern:options:error: resolved");
+        void* rxErr = nullptr;
+        void* rx = rxMake(rxCls, "regularExpressionWithPattern:options:error:",
+                          cfCreate(nullptr, "[0-9]+", 0), 0u, &rxErr);
+        CHECK(rx != nullptr && rxErr == nullptr, "NSRegularExpression compiled POSIX REG_EXTENDED pattern");
+        auto rxPatImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(rx, "pattern"));
+        CHECK(rxPatImp && strcmp(bir::nsstring_to_cstr(rxPatImp(rx, "pattern")), "[0-9]+") == 0,
+              "NSRegularExpression -pattern matched");
+
+        struct BirRangeTest { uint64_t location; uint64_t length; };
+        auto rxNumImp = reinterpret_cast<uint64_t (*)(void*, const char*, void*, uint64_t, BirRangeTest)>(
+            bir_objc_lookup_imp(rx, "numberOfMatchesInString:options:range:"));
+        CHECK(rxNumImp != nullptr, "NSRegularExpression -numberOfMatchesInString:options:range: resolved");
+        const char* hay = "iOS 15, iOS 16, iOS 17, iOS 18!";
+        uint64_t nMatches = rxNumImp(rx, "numberOfMatchesInString:options:range:",
+                                     cfCreate(nullptr, hay, 0), 0u, BirRangeTest{0u, strlen(hay)});
+        CHECK(nMatches == 4u, "NSRegularExpression matched 4 numeric tokens across range");
+    }
+
+    // 50. Verify bir::inspect_macho() accepts authentic Xcode 15/16 ARM64 Mach-O from tests/gen_xcode_objc_macho.py
+    {
+        std::string this_file(__FILE__);
+        size_t slash = this_file.find_last_of('/');
+        std::string script_path = (slash != std::string::npos)
+            ? (this_file.substr(0, slash + 1) + "gen_xcode_objc_macho.py")
+            : "tests/gen_xcode_objc_macho.py";
+        char tmp_macho[128];
+        snprintf(tmp_macho, sizeof(tmp_macho), "/tmp/bir_test50_xcode_%d.macho", static_cast<int>(getpid()));
+        std::string cmd = "python3 \"" + script_path + "\" \"" + tmp_macho + "\"";
+        int py_rc = system(cmd.c_str());
+        CHECK(py_rc == 0, "tests/gen_xcode_objc_macho.py generated ARM64 Mach-O cleanly");
+
+        int fd50 = open(tmp_macho, O_RDONLY);
+        CHECK(fd50 >= 0, "opened generated Xcode ARM64 Mach-O");
+        struct stat st50{};
+        CHECK(fstat(fd50, &st50) == 0 && st50.st_size >= 0x8000, "Xcode ARM64 Mach-O has valid size");
+        std::vector<uint8_t> raw50(static_cast<size_t>(st50.st_size));
+        CHECK(read(fd50, raw50.data(), raw50.size()) == static_cast<ssize_t>(raw50.size()),
+              "read generated Xcode ARM64 Mach-O bytes");
+        close(fd50);
+        unlink(tmp_macho);
+
+        bir::MachOInspection xm = bir::inspect_macho(raw50.data(), raw50.size());
+        CHECK(xm.ok && !xm.is_encrypted && xm.has_chained_fixups &&
+              xm.entry_offset == 0x1060u && xm.min_ios == "15.0" && xm.dylibs.size() >= 2u,
+              "bir::inspect_macho() verified Xcode LC_DYLD_CHAINED_FIXUPS + LC_MAIN + iOS 15.0 Mach-O");
+    }
+
+    printf("[bir_unit_tests] ALL 50 M16 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

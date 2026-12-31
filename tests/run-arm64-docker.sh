@@ -24,5 +24,11 @@ docker run --rm --platform linux/arm64 \
     echo "=== M8: End-to-End Real ARM64 Mach-O UIKit GUI IPA -> CgBI -> Host Pixels ==="
     python3 /work/tools/build-demo-ipa.py /tmp/bir-build/BerryUIKitDemo.ipa
     su-exec nobody /tmp/bir-build/bir_uikit_e2e /tmp/bir-build/BerryUIKitDemo.ipa
+
+    echo "=== M16: Authentic Xcode ChainedFixups + __mod_init_func + ObjC Small MethodList + Super2 ==="
+    python3 /work/tests/gen_xcode_objc_macho.py /tmp/bir-build/test_xcode_objc.macho
+    XOUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/test_xcode_objc.macho 2>&1)"
+    echo "$XOUT"
+    echo "$XOUT" | grep -q "Xcode Chained+ObjC+Super2 OK!"
     echo "=== ALL ARM64 iOS WINE C++20 + REAL MACH-O UIKIT GUI TESTS PASSED ==="
   '

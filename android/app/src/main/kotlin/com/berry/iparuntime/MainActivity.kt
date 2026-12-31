@@ -39,7 +39,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -53,19 +52,15 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface as ComposeSurface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,7 +69,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.berry.iparuntime.ui.BerryMaterialTheme
+import com.berry.iparuntime.ui.RuntimeDiagnosticsSheet
 
 object BirNative {
     val loaded: Boolean = runCatching { System.loadLibrary("bir_android"); true }.getOrDefault(false)
@@ -91,6 +86,9 @@ object BirNative {
     @JvmStatic external fun runMachO(path: String, spaceId: String, dataDir: String): Int
     @JvmStatic external fun presentedFrames(): Long
     @JvmStatic external fun sendTouch(x: Int, y: Int): Boolean
+    @JvmStatic external fun sendTouchPhase(phase: Int, x: Int, y: Int): Boolean
+    @JvmStatic external fun setStubMissing(enabled: Boolean)
+    @JvmStatic external fun gpuName(): String
     @JvmStatic external fun sendText(text: String)
     @JvmStatic external fun requestQuit()
     @JvmStatic external fun installIpa(baseDir: String, spaceId: String, ipaPath: String): String
@@ -166,12 +164,18 @@ class MainActivity : ComponentActivity() {
         reloadApps(activeSpaceIdState)
 
         val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.0-ios-wine"
+        val gpuName = if (BirNative.loaded) {
+            runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Software")
+        } else {
+            "Vulkan / Software"
+        }
         val defaultLabel = getString(R.string.default_space)
 
         setContent {
             BerryMaterialTheme {
                 SpaceHomeScreen(
                     coreVersion = coreVersion,
+                    gpuName = gpuName,
                     initialSpaces = remember { listOf(SpaceUiItem("default", defaultLabel)) },
                     apps = appsState,
                     onSpaceChanged = { sid -> activeSpaceIdState = sid; reloadApps(sid) },
@@ -204,6 +208,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SpaceHomeScreen(
     coreVersion: String,
+    gpuName: String,
     initialSpaces: List<SpaceUiItem>,
     apps: List<AppUiItem>,
     onSpaceChanged: (String) -> Unit,
@@ -217,6 +222,7 @@ private fun SpaceHomeScreen(
     var spaces by remember { mutableStateOf(initialSpaces) }
     var activeSpaceId by remember { mutableStateOf(initialSpaces.first().id) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var stubMissingEnabled by remember { mutableStateOf(false) }
     var managingApp by remember { mutableStateOf<AppUiItem?>(null) }
 
     Scaffold(
@@ -434,50 +440,19 @@ private fun SpaceHomeScreen(
         }
     }
 
-    // M3 Expressive 设置 ModalBottomSheet
+    // M3 Expressive 运行时诊断与 Wine Relay Inspector ModalBottomSheet
     if (showSettingsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            dragHandle = { BottomSheetDefaults.DragHandle() },
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.engine_core_label)) },
-                    supportingContent = { Text("C++20 + ARM64 ASM ($coreVersion)") },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.runtime_mode_label)) },
-                    supportingContent = { Text(stringResource(R.string.runtime_mode_cleanroom)) },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                )
-                HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                FilledTonalButton(
-                    onClick = { showSettingsSheet = false; onImportBase() },
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.FolderZip, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.import_base))
-                }
-            }
-        }
+        RuntimeDiagnosticsSheet(
+            coreVersion = coreVersion,
+            gpuName = gpuName,
+            stubMissingEnabled = stubMissingEnabled,
+            onToggleStubMissing = { enabled ->
+                stubMissingEnabled = enabled
+                if (BirNative.loaded) BirNative.setStubMissing(enabled)
+            },
+            onImportBase = onImportBase,
+            onDismiss = { showSettingsSheet = false },
+        )
     }
 
     // M3 应用长按管理 ModalBottomSheet

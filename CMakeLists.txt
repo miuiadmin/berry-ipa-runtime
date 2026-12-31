@@ -44,10 +44,12 @@ set(BIR_CORE_SOURCES
     core/frameworks/uikit.cc
     core/frameworks/uikit_controls.cc
     core/frameworks/uikit_table.cc
+    core/frameworks/uikit_gestures.cc
     core/frameworks/quartzcore_anim.cc
     core/frameworks/metal_vk.cc
     core/frameworks/coreaudio.cc
     core/frameworks/security_crypto.cc
+    core/frameworks/compression_crypto.cc
     core/frameworks/platform_services.cc
     core/frameworks/sqlite3_shim.cc
 )
