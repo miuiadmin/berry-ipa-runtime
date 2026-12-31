@@ -2600,6 +2600,471 @@ int main() {
               "UIApplication -openURL:options:completionHandler: invoked Apple Block with 1");
     }
 
-    printf("[bir_unit_tests] ALL 62 M19 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 63. CoreData Full Stack (NSPersistentContainer -> Apple Block -> NSManagedObject -> SQLite save: -> NSFetchRequest + NSPredicate)
+    {
+        char cdDirBuf[128];
+        snprintf(cdDirBuf, sizeof(cdDirBuf), "/tmp/bir_test63_cd_%d", static_cast<int>(getpid()));
+        std::string cdDir(cdDirBuf);
+        mkdir(cdDir.c_str(), 0755);
+        BirRuntimeConfig cfgCd{"cd_test63", "", cdDir.c_str(), ""};
+        bir_runtime_init(&cfgCd);
+
+        void* pcCls = getCls("NSPersistentContainer");
+        void* frCls = getCls("NSFetchRequest");
+        void* predCls = getCls("NSPredicate");
+        void* numCls = getCls("NSNumber");
+        CHECK(pcCls && frCls && predCls && numCls, "CoreData classes registered");
+
+        auto pcWithName = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(pcCls, "persistentContainerWithName:"));
+        void* container = pcWithName(pcCls, "persistentContainerWithName:", cfCreate(nullptr, "BerryNotes", 0));
+        CHECK(container != nullptr, "NSPersistentContainer +persistentContainerWithName: succeeded");
+
+        static std::atomic<int> g_m20_store_loaded{0};
+        static void* g_m20_store_desc = nullptr;
+        static void* g_m20_store_err = reinterpret_cast<void*>(0x1);
+        g_m20_store_loaded.store(0);
+        g_m20_store_desc = nullptr;
+        g_m20_store_err = reinterpret_cast<void*>(0x1);
+
+        struct M20StoreBlkDesc { uintptr_t reserved; uintptr_t size; } storeDescMeta{0, 32};
+        struct M20StoreBlk {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*, void*, void*);
+            M20StoreBlkDesc* desc;
+        };
+        M20StoreBlk loadBlk{
+            bir_resolve_symbol("__NSConcreteGlobalBlock"),
+            (1 << 28),
+            0,
+            +[](void*, void* desc, void* err) {
+                g_m20_store_desc = desc;
+                g_m20_store_err = err;
+                g_m20_store_loaded.fetch_add(1);
+            },
+            &storeDescMeta
+        };
+
+        auto loadStores = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(container, "loadPersistentStoresWithCompletionHandler:"));
+        auto getViewCtx = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(container, "viewContext"));
+        CHECK(loadStores && getViewCtx, "NSPersistentContainer selectors resolved");
+
+        loadStores(container, "loadPersistentStoresWithCompletionHandler:", &loadBlk);
+        CHECK(g_m20_store_loaded.load() == 1 && g_m20_store_desc != nullptr && g_m20_store_err == nullptr,
+              "NSPersistentContainer invoked Apple Block with valid store description and nil error");
+
+        void* ctx = getViewCtx(container, "viewContext");
+        CHECK(ctx != nullptr, "NSPersistentContainer -viewContext returned non-null NSManagedObjectContext");
+
+        auto insertObj = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(ctx, "insertNewObjectForEntityForName:"));
+        auto saveCtx = reinterpret_cast<int (*)(void*, const char*, void**)>(
+            bir_objc_lookup_imp(ctx, "save:"));
+        auto execFetch = reinterpret_cast<void* (*)(void*, const char*, void*, void**)>(
+            bir_objc_lookup_imp(ctx, "executeFetchRequest:error:"));
+        auto numInt = reinterpret_cast<void* (*)(void*, const char*, int32_t)>(
+            bir_objc_lookup_imp(numCls, "numberWithInt:"));
+
+        void* obj1 = insertObj(ctx, "insertNewObjectForEntityForName:", cfCreate(nullptr, "Note", 0));
+        void* obj2 = insertObj(ctx, "insertNewObjectForEntityForName:", cfCreate(nullptr, "Note", 0));
+        CHECK(obj1 && obj2, "inserted 2 NSManagedObjects for entity Note");
+
+        auto moSetVal = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(obj1, "setValue:forKey:"));
+        auto moGetVal = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(obj1, "valueForKey:"));
+
+        moSetVal(obj1, "setValue:forKey:", cfCreate(nullptr, "Alice", 0), cfCreate(nullptr, "author", 0));
+        moSetVal(obj1, "setValue:forKey:", numInt(numCls, "numberWithInt:", 95), cfCreate(nullptr, "score", 0));
+        moSetVal(obj2, "setValue:forKey:", cfCreate(nullptr, "Bob", 0), cfCreate(nullptr, "author", 0));
+        moSetVal(obj2, "setValue:forKey:", numInt(numCls, "numberWithInt:", 40), cfCreate(nullptr, "score", 0));
+
+        void* saveErr = nullptr;
+        CHECK(saveCtx(ctx, "save:", &saveErr) == 1 && saveErr == nullptr,
+              "NSManagedObjectContext -save: persisted to SQLite cleanly");
+
+        std::string sqlitePath = cdDir + "/Library/Application Support/BerryNotes.sqlite";
+        struct stat stCd{};
+        CHECK(stat(sqlitePath.c_str(), &stCd) == 0 && stCd.st_size > 0,
+              "CoreData backing SQLite file created on disk");
+
+        // Reload via a brand new NSPersistentContainer to prove genuine SQLite roundtrip persistence
+        void* container2 = pcWithName(pcCls, "persistentContainerWithName:", cfCreate(nullptr, "BerryNotes", 0));
+        g_m20_store_loaded.store(0);
+        loadStores(container2, "loadPersistentStoresWithCompletionHandler:", &loadBlk);
+        CHECK(g_m20_store_loaded.load() == 1 && g_m20_store_err == nullptr,
+              "second NSPersistentContainer loaded existing SQLite store");
+        void* ctx2 = getViewCtx(container2, "viewContext");
+
+        auto frWithEnt = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(frCls, "fetchRequestWithEntityName:"));
+        void* req = frWithEnt(frCls, "fetchRequestWithEntityName:", cfCreate(nullptr, "Note", 0));
+        auto predWithFmt = reinterpret_cast<void* (*)(void*, const char*, void*, ...)>(
+            bir_objc_lookup_imp(predCls, "predicateWithFormat:"));
+        void* pred = predWithFmt(predCls, "predicateWithFormat:",
+                                 cfCreate(nullptr, "author == 'Alice' AND score >= 90", 0));
+        auto reqSetPred = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(req, "setPredicate:"));
+        reqSetPred(req, "setPredicate:", pred);
+
+        void* fetchErr = nullptr;
+        void* rows = execFetch(ctx2, "executeFetchRequest:error:", req, &fetchErr);
+        CHECK(rows != nullptr && fetchErr == nullptr, "executeFetchRequest:error: succeeded");
+        auto arrCnt = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(rows, "count"));
+        auto arrAt  = reinterpret_cast<void* (*)(void*, const char*, uint64_t)>(bir_objc_lookup_imp(rows, "objectAtIndex:"));
+        CHECK(arrCnt(rows, "count") == 1u, "NSFetchRequest + NSPredicate returned exact count == 1");
+        void* hit = arrAt(rows, "objectAtIndex:", 0u);
+        void* hitAuthor = moGetVal(hit, "valueForKey:", cfCreate(nullptr, "author", 0));
+        void* hitScore  = moGetVal(hit, "valueForKey:", cfCreate(nullptr, "score", 0));
+        auto numIntVal = reinterpret_cast<int32_t (*)(void*, const char*)>(bir_objc_lookup_imp(hitScore, "intValue"));
+        CHECK(hitAuthor && strcmp(bir::nsstring_to_cstr(hitAuthor), "Alice") == 0 &&
+              hitScore && numIntVal(hitScore, "intValue") == 95,
+              "CoreData SQLite roundtrip & NSPredicate filter preserved exact author=='Alice' & score==95");
+
+        std::string rmCd = std::string("rm -rf \"") + cdDir + "\"";
+        (void)system(rmCd.c_str());
+    }
+
+    // 64. UITabBarController + UICollectionView (FlowLayout 2-col grid) + UISegmentedControl + UISlider + UIProgressView
+    {
+        // 64a. UITabBarController
+        void* tbcCls = getCls("UITabBarController");
+        void* tbiCls = getCls("UITabBarItem");
+        void* vcCls  = getCls("UIViewController");
+        void* arrCls = getCls("NSMutableArray");
+        CHECK(tbcCls && tbiCls && vcCls && arrCls, "UITabBarController & UITabBarItem classes registered");
+
+        auto allocFn = [](void* cls) -> void* {
+            auto fn = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(cls, "alloc"));
+            return fn ? fn(cls, "alloc") : nullptr;
+        };
+        auto initFn = [](void* obj) -> void* {
+            auto fn = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(obj, "init"));
+            return fn ? fn(obj, "init") : obj;
+        };
+
+        void* vc0 = initFn(allocFn(vcCls));
+        void* vc1 = initFn(allocFn(vcCls));
+        void* item0 = allocFn(tbiCls);
+        auto tbiInit = reinterpret_cast<void* (*)(void*, const char*, void*, void*, int64_t)>(
+            bir_objc_lookup_imp(item0, "initWithTitle:image:tag:"));
+        item0 = tbiInit(item0, "initWithTitle:image:tag:", cfCreate(nullptr, "Home", 0), nullptr, 0);
+        auto vcSetTbi = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(vc0, "setTabBarItem:"));
+        vcSetTbi(vc0, "setTabBarItem:", item0);
+
+        void* vcsArr = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(arrCls, "array"))(arrCls, "array");
+        auto arrAdd = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(vcsArr, "addObject:"));
+        arrAdd(vcsArr, "addObject:", vc0);
+        arrAdd(vcsArr, "addObject:", vc1);
+
+        void* tbc = initFn(allocFn(tbcCls));
+        auto tbcSetVCs = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(tbc, "setViewControllers:"));
+        auto tbcSelIdx = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(tbc, "selectedIndex"));
+        auto tbcSetSelIdx = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(tbc, "setSelectedIndex:"));
+        auto tbcSelVC = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(tbc, "selectedViewController"));
+        auto vcViewImp = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(tbc, "view"));
+
+        tbcSetVCs(tbc, "setViewControllers:", vcsArr);
+        CHECK(tbcSelIdx(tbc, "selectedIndex") == 0u && tbcSelVC(tbc, "selectedViewController") == vc0,
+              "UITabBarController defaults to index 0 (vc0)");
+        tbcSetSelIdx(tbc, "setSelectedIndex:", 1u);
+        auto* tbcRootView = static_cast<bir::BirViewObj*>(vcViewImp(tbc, "view"));
+        void* vc1View = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(vc1, "view"))(vc1, "view");
+        CHECK(tbcSelIdx(tbc, "selectedIndex") == 1u &&
+              tbcSelVC(tbc, "selectedViewController") == vc1 &&
+              tbcRootView && tbcRootView->subviews.size() == 1u && tbcRootView->subviews[0] == vc1View,
+              "UITabBarController setSelectedIndex:1 switched selectedViewController & root subview to vc1");
+
+        // 64b. UICollectionView + UICollectionViewFlowLayout multi-column grid (4 cells in 2x2)
+        void* flCls = getCls("UICollectionViewFlowLayout");
+        void* cvCls = getCls("UICollectionView");
+        void* cvCellCls = getCls("UICollectionViewCell");
+        CHECK(flCls && cvCls && cvCellCls, "UICollectionView classes registered");
+
+        void* layout = initFn(allocFn(flCls));
+        auto flSetSize = reinterpret_cast<void (*)(void*, const char*, double, double)>(
+            bir_objc_lookup_imp(layout, "setItemSize:"));
+        auto flSetInter = reinterpret_cast<void (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(layout, "setMinimumInteritemSpacing:"));
+        auto flSetLine = reinterpret_cast<void (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(layout, "setMinimumLineSpacing:"));
+        flSetSize(layout, "setItemSize:", 100.0, 80.0);
+        flSetInter(layout, "setMinimumInteritemSpacing:", 10.0);
+        flSetLine(layout, "setMinimumLineSpacing:", 12.0);
+
+        auto* cv = static_cast<bir::BirViewObj*>(allocFn(cvCls));
+        auto cvInitFL = reinterpret_cast<void* (*)(void*, const char*, double, double, double, double, void*)>(
+            bir_objc_lookup_imp(cv, "initWithFrame:collectionViewLayout:"));
+        cv = static_cast<bir::BirViewObj*>(
+            cvInitFL(cv, "initWithFrame:collectionViewLayout:", 0.0, 0.0, 220.0, 400.0, layout));
+
+        auto cvRegCls = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(cv, "registerClass:forCellWithReuseIdentifier:"));
+        cvRegCls(cv, "registerClass:forCellWithReuseIdentifier:", cvCellCls, cfCreate(nullptr, "GridCell", 0));
+
+        void* dsCls = allocPair(nsObjCls, "M20GridDataSource", 0);
+        auto dsNumItems = +[](void*, const char*, void*, int64_t) -> int64_t { return 4; };
+        auto dsCellForItem = +[](void*, const char*, void* collectionView, void* indexPath) -> void* {
+            auto deq = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
+                bir_objc_lookup_imp(collectionView, "dequeueReusableCellWithReuseIdentifier:forIndexPath:"));
+            auto mkStr = reinterpret_cast<void* (*)(void*, const char*, uint32_t)>(
+                bir_resolve_symbol("_CFStringCreateWithCString"));
+            return deq(collectionView, "dequeueReusableCellWithReuseIdentifier:forIndexPath:",
+                       mkStr(nullptr, "GridCell", 0), indexPath);
+        };
+        addMeth(dsCls, "collectionView:numberOfItemsInSection:", reinterpret_cast<void*>(dsNumItems), "q@:@q");
+        addMeth(dsCls, "collectionView:cellForItemAtIndexPath:", reinterpret_cast<void*>(dsCellForItem), "@@:@@");
+        void* dsObj = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(dsCls));
+
+        auto cvSetDS = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(cv, "setDataSource:"));
+        auto cvReload = reinterpret_cast<void (*)(void*, const char*)>(
+            bir_objc_lookup_imp(cv, "reloadData"));
+        cvSetDS(cv, "setDataSource:", dsObj);
+        cvReload(cv, "reloadData");
+
+        CHECK(cv->subviews.size() == 4u &&
+              std::fabs(cv->subviews[0]->frame.x - 0.0) < 1e-6   && std::fabs(cv->subviews[0]->frame.y - 0.0) < 1e-6 &&
+              std::fabs(cv->subviews[1]->frame.x - 110.0) < 1e-6 && std::fabs(cv->subviews[1]->frame.y - 0.0) < 1e-6 &&
+              std::fabs(cv->subviews[2]->frame.x - 0.0) < 1e-6   && std::fabs(cv->subviews[2]->frame.y - 92.0) < 1e-6 &&
+              std::fabs(cv->subviews[3]->frame.x - 110.0) < 1e-6 && std::fabs(cv->subviews[3]->frame.y - 92.0) < 1e-6,
+              "UICollectionView FlowLayout laid out 4 cells in exact 2x2 grid");
+
+        // 64c. UISegmentedControl / UISlider / UIProgressView
+        void* segCls = getCls("UISegmentedControl");
+        void* sldCls = getCls("UISlider");
+        void* prgCls = getCls("UIProgressView");
+        CHECK(segCls && sldCls && prgCls, "UISegmentedControl / UISlider / UIProgressView registered");
+
+        void* segItems = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(arrCls, "array"))(arrCls, "array");
+        arrAdd(segItems, "addObject:", cfCreate(nullptr, "One", 0));
+        arrAdd(segItems, "addObject:", cfCreate(nullptr, "Two", 0));
+        arrAdd(segItems, "addObject:", cfCreate(nullptr, "Three", 0));
+        void* seg = allocFn(segCls);
+        seg = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(seg, "initWithItems:"))(seg, "initWithItems:", segItems);
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(
+            bir_objc_lookup_imp(seg, "setSelectedSegmentIndex:"))(seg, "setSelectedSegmentIndex:", 2);
+        auto segCnt = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(seg, "numberOfSegments"));
+        auto segIdx = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(seg, "selectedSegmentIndex"));
+        auto segTitle = reinterpret_cast<void* (*)(void*, const char*, uint64_t)>(bir_objc_lookup_imp(seg, "titleForSegmentAtIndex:"));
+        CHECK(segCnt(seg, "numberOfSegments") == 3u &&
+              segIdx(seg, "selectedSegmentIndex") == 2 &&
+              strcmp(bir::nsstring_to_cstr(segTitle(seg, "titleForSegmentAtIndex:", 1u)), "Two") == 0,
+              "UISegmentedControl segments & selectedSegmentIndex verified");
+
+        void* sld = initFn(allocFn(sldCls));
+        reinterpret_cast<void (*)(void*, const char*, float)>(bir_objc_lookup_imp(sld, "setMinimumValue:"))(sld, "setMinimumValue:", 10.0f);
+        reinterpret_cast<void (*)(void*, const char*, float)>(bir_objc_lookup_imp(sld, "setMaximumValue:"))(sld, "setMaximumValue:", 20.0f);
+        auto sldSetVal = reinterpret_cast<void (*)(void*, const char*, float)>(bir_objc_lookup_imp(sld, "setValue:"));
+        auto sldGetVal = reinterpret_cast<float (*)(void*, const char*)>(bir_objc_lookup_imp(sld, "value"));
+        sldSetVal(sld, "setValue:", 99.0f);
+        CHECK(std::fabs(sldGetVal(sld, "value") - 20.0f) < 1e-5f, "UISlider clamped upper bound to 20.0f");
+        sldSetVal(sld, "setValue:", 14.5f);
+        CHECK(std::fabs(sldGetVal(sld, "value") - 14.5f) < 1e-5f, "UISlider stored 14.5f");
+        sldSetVal(sld, "setValue:", -5.0f);
+        CHECK(std::fabs(sldGetVal(sld, "value") - 10.0f) < 1e-5f, "UISlider clamped lower bound to 10.0f");
+
+        void* prg = initFn(allocFn(prgCls));
+        auto prgSet = reinterpret_cast<void (*)(void*, const char*, float)>(bir_objc_lookup_imp(prg, "setProgress:"));
+        auto prgGet = reinterpret_cast<float (*)(void*, const char*)>(bir_objc_lookup_imp(prg, "progress"));
+        prgSet(prg, "setProgress:", 1.8f);
+        CHECK(std::fabs(prgGet(prg, "progress") - 1.0f) < 1e-5f, "UIProgressView clamped upper bound to 1.0f");
+        prgSet(prg, "setProgress:", 0.42f);
+        CHECK(std::fabs(prgGet(prg, "progress") - 0.42f) < 1e-5f, "UIProgressView stored 0.42f");
+        prgSet(prg, "setProgress:", -0.3f);
+        CHECK(std::fabs(prgGet(prg, "progress") - 0.0f) < 1e-5f, "UIProgressView clamped lower bound to 0.0f");
+    }
+
+    // 65. NSKeyedArchiver / NSKeyedUnarchiver nested roundtrip + NSData Base64 + NSURLComponents/NSURLQueryItem
+    {
+        void* dataCls = getCls("NSData");
+        void* archCls = getCls("NSKeyedArchiver");
+        void* unarchCls = getCls("NSKeyedUnarchiver");
+        void* dictCls = getCls("NSMutableDictionary");
+        void* arrCls = getCls("NSMutableArray");
+        void* numCls = getCls("NSNumber");
+        void* ucCls = getCls("NSURLComponents");
+        void* qiCls = getCls("NSURLQueryItem");
+        CHECK(dataCls && archCls && unarchCls && dictCls && arrCls && numCls && ucCls && qiCls,
+              "Archiver / Base64 / NSURLComponents classes registered");
+
+        // 65a. NSData RFC 4648 Base64: "BerryWine" <-> "QmVycnlXaW5l"
+        const char* rawTxt = "BerryWine";
+        auto dataWithBytes = reinterpret_cast<void* (*)(void*, const char*, const void*, uint64_t)>(
+            bir_objc_lookup_imp(dataCls, "dataWithBytes:length:"));
+        void* rawData = dataWithBytes(dataCls, "dataWithBytes:length:", rawTxt, 9u);
+        auto b64Enc = reinterpret_cast<void* (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(rawData, "base64EncodedStringWithOptions:"));
+        void* b64Str = b64Enc(rawData, "base64EncodedStringWithOptions:", 0u);
+        CHECK(b64Str && strcmp(bir::nsstring_to_cstr(b64Str), "QmVycnlXaW5l") == 0,
+              "NSData -base64EncodedStringWithOptions: encoded \"BerryWine\" -> \"QmVycnlXaW5l\"");
+
+        auto dataAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(dataCls, "alloc"));
+        void* decData = dataAlloc(dataCls, "alloc");
+        auto b64Dec = reinterpret_cast<void* (*)(void*, const char*, void*, uint64_t)>(
+            bir_objc_lookup_imp(decData, "initWithBase64EncodedString:options:"));
+        decData = b64Dec(decData, "initWithBase64EncodedString:options:", b64Str, 0u);
+        auto dataLen = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(decData, "length"));
+        auto dataBytes = reinterpret_cast<const void* (*)(void*, const char*)>(bir_objc_lookup_imp(decData, "bytes"));
+        CHECK(decData && dataLen(decData, "length") == 9u &&
+              memcmp(dataBytes(decData, "bytes"), rawTxt, 9u) == 0,
+              "NSData -initWithBase64EncodedString:options: decoded \"QmVycnlXaW5l\" -> \"BerryWine\"");
+
+        // 65b. NSKeyedArchiver / NSKeyedUnarchiver nested NSDictionary -> NSArray / NSString / NSNumber roundtrip
+        void* rootDict = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(dictCls, "dictionary"))(dictCls, "dictionary");
+        auto dictSet = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(rootDict, "setObject:forKey:"));
+        auto dictGet = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(rootDict, "objectForKey:"));
+
+        void* tagsArr = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(arrCls, "array"))(arrCls, "array");
+        auto arrAdd = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(tagsArr, "addObject:"));
+        auto arrCnt = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(tagsArr, "count"));
+        auto arrAt = reinterpret_cast<void* (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(tagsArr, "objectAtIndex:"));
+
+        auto numInt = reinterpret_cast<void* (*)(void*, const char*, int32_t)>(
+            bir_objc_lookup_imp(numCls, "numberWithInt:"));
+        arrAdd(tagsArr, "addObject:", cfCreate(nullptr, "ios", 0));
+        arrAdd(tagsArr, "addObject:", numInt(numCls, "numberWithInt:", 8));
+
+        dictSet(rootDict, "setObject:forKey:", cfCreate(nullptr, "BerryRuntime", 0), cfCreate(nullptr, "name", 0));
+        dictSet(rootDict, "setObject:forKey:", numInt(numCls, "numberWithInt:", 2026), cfCreate(nullptr, "year", 0));
+        dictSet(rootDict, "setObject:forKey:", tagsArr, cfCreate(nullptr, "tags", 0));
+
+        auto archiveFn = reinterpret_cast<void* (*)(void*, const char*, void*, int, void**)>(
+            bir_objc_lookup_imp(archCls, "archivedDataWithRootObject:requiringSecureCoding:error:"));
+        auto unarchiveFn = reinterpret_cast<void* (*)(void*, const char*, void*, void*, void**)>(
+            bir_objc_lookup_imp(unarchCls, "unarchivedObjectOfClass:fromData:error:"));
+        void* archErr = nullptr;
+        void* blob = archiveFn(archCls, "archivedDataWithRootObject:requiringSecureCoding:error:", rootDict, 1, &archErr);
+        CHECK(blob != nullptr && archErr == nullptr && dataLen(blob, "length") > 6u &&
+              memcmp(dataBytes(blob, "bytes"), "BIRA01", 6u) == 0,
+              "NSKeyedArchiver produced BIRA01 archive blob");
+
+        void* unarchErr = nullptr;
+        void* restored = unarchiveFn(unarchCls, "unarchivedObjectOfClass:fromData:error:",
+                                     getCls("NSDictionary"), blob, &unarchErr);
+        CHECK(restored != nullptr && unarchErr == nullptr, "NSKeyedUnarchiver restored nested NSDictionary");
+        void* rName = dictGet(restored, "objectForKey:", cfCreate(nullptr, "name", 0));
+        void* rYear = dictGet(restored, "objectForKey:", cfCreate(nullptr, "year", 0));
+        void* rTags = dictGet(restored, "objectForKey:", cfCreate(nullptr, "tags", 0));
+        auto numIntVal = reinterpret_cast<int32_t (*)(void*, const char*)>(bir_objc_lookup_imp(rYear, "intValue"));
+        CHECK(rName && strcmp(bir::nsstring_to_cstr(rName), "BerryRuntime") == 0 &&
+              rYear && numIntVal(rYear, "intValue") == 2026 &&
+              rTags && arrCnt(rTags, "count") == 2u &&
+              strcmp(bir::nsstring_to_cstr(arrAt(rTags, "objectAtIndex:", 0u)), "ios") == 0 &&
+              numIntVal(arrAt(rTags, "objectAtIndex:", 1u), "intValue") == 8,
+              "NSKeyedArchiver/Unarchiver nested NSDictionary/NSArray/NSString/NSNumber exact roundtrip");
+
+        // 65c. NSURLComponents & NSURLQueryItem RFC 3986 parsing & reconstruction
+        auto ucWithStr = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(ucCls, "componentsWithString:"));
+        void* uc = ucWithStr(ucCls, "componentsWithString:",
+                             cfCreate(nullptr, "https://api.berry.dev/v1/apps?q=hello%20wine&page=2", 0));
+        CHECK(uc != nullptr, "NSURLComponents +componentsWithString: parsed URL");
+        auto ucScheme = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(uc, "scheme"));
+        auto ucHost   = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(uc, "host"));
+        auto ucPath   = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(uc, "path"));
+        auto ucQItems = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(uc, "queryItems"));
+        CHECK(strcmp(bir::nsstring_to_cstr(ucScheme(uc, "scheme")), "https") == 0 &&
+              strcmp(bir::nsstring_to_cstr(ucHost(uc, "host")), "api.berry.dev") == 0 &&
+              strcmp(bir::nsstring_to_cstr(ucPath(uc, "path")), "/v1/apps") == 0,
+              "NSURLComponents scheme/host/path parsed cleanly");
+        void* qArr = ucQItems(uc, "queryItems");
+        CHECK(qArr && arrCnt(qArr, "count") == 2u, "NSURLComponents parsed 2 queryItems");
+        void* q0 = arrAt(qArr, "objectAtIndex:", 0u);
+        void* q1 = arrAt(qArr, "objectAtIndex:", 1u);
+        auto qiName = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(q0, "name"));
+        auto qiVal  = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(q0, "value"));
+        CHECK(strcmp(bir::nsstring_to_cstr(qiName(q0, "name")), "q") == 0 &&
+              strcmp(bir::nsstring_to_cstr(qiVal(q0, "value")), "hello wine") == 0 &&
+              strcmp(bir::nsstring_to_cstr(qiName(q1, "name")), "page") == 0 &&
+              strcmp(bir::nsstring_to_cstr(qiVal(q1, "value")), "2") == 0,
+              "NSURLQueryItem percent-decoded q='hello wine' & page='2'");
+
+        // Rebuild URL via setQueryItems:
+        auto qiMake = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(qiCls, "queryItemWithName:value:"));
+        void* newQ = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(arrCls, "array"))(arrCls, "array");
+        arrAdd(newQ, "addObject:", qiMake(qiCls, "queryItemWithName:value:",
+                                          cfCreate(nullptr, "ver", 0), cfCreate(nullptr, "0.8.0", 0)));
+        reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(uc, "setQueryItems:"))(uc, "setQueryItems:", newQ);
+        void* builtUrl = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(uc, "URL"))(uc, "URL");
+        void* absStr = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(builtUrl, "absoluteString"))(builtUrl, "absoluteString");
+        CHECK(builtUrl && absStr &&
+              strcmp(bir::nsstring_to_cstr(absStr), "https://api.berry.dev/v1/apps?ver=0.8.0") == 0,
+              "NSURLComponents -setQueryItems: & -URL rebuilt exact URL string");
+    }
+
+    // 66. M20 Symbol Completeness (Swift 5/6 Runtime + Collections Bridge + CoreData + KeyedArchiver + gen_swift_macho.py)
+    {
+        CHECK(bir_resolve_symbol("_swift_once") != nullptr &&
+              bir_resolve_symbol("_swift_allocObject") != nullptr &&
+              bir_resolve_symbol("_swift_retain") != nullptr &&
+              bir_resolve_symbol("_swift_release") != nullptr &&
+              bir_resolve_symbol("_$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC") != nullptr &&
+              bir_resolve_symbol("_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF") != nullptr &&
+              bir_resolve_symbol("_NSLog") != nullptr,
+              "all 7 CI Gate #4 Swift 5/6 + Foundation symbols resolved");
+        CHECK(getCls("NSPredicate") && getCls("NSFetchRequest") && getCls("NSManagedObject") &&
+              getCls("NSManagedObjectContext") && getCls("NSPersistentContainer") &&
+              getCls("UITabBarController") && getCls("UICollectionView") &&
+              getCls("UICollectionViewFlowLayout") && getCls("UISegmentedControl") &&
+              getCls("UISlider") && getCls("UIProgressView") &&
+              getCls("NSKeyedArchiver") && getCls("NSKeyedUnarchiver") &&
+              getCls("NSURLComponents") && getCls("NSURLQueryItem"),
+              "all M20 CoreData / UIKit Containers / KeyedArchiver / URLComponents classes registered");
+
+        std::string this_file(__FILE__);
+        size_t slash = this_file.find_last_of('/');
+        std::string swift_gen = (slash != std::string::npos)
+            ? (this_file.substr(0, slash + 1) + "gen_swift_macho.py")
+            : "tests/gen_swift_macho.py";
+        char tmp_swift[128];
+        snprintf(tmp_swift, sizeof(tmp_swift), "/tmp/bir_test66_swift_%d.macho", static_cast<int>(getpid()));
+        std::string cmd66 = "python3 \"" + swift_gen + "\" \"" + tmp_swift + "\"";
+        CHECK(system(cmd66.c_str()) == 0, "tests/gen_swift_macho.py generated Swift 5/6 ARM64 Mach-O");
+
+        int fd66 = open(tmp_swift, O_RDONLY);
+        CHECK(fd66 >= 0, "open generated Swift ARM64 Mach-O");
+        struct stat st66{};
+        CHECK(fstat(fd66, &st66) == 0 && st66.st_size >= 0x8000, "Swift ARM64 Mach-O has valid size");
+        std::vector<uint8_t> raw66(static_cast<size_t>(st66.st_size));
+        CHECK(read(fd66, raw66.data(), raw66.size()) == static_cast<ssize_t>(raw66.size()),
+              "read generated Swift ARM64 Mach-O bytes");
+        close(fd66);
+        unlink(tmp_swift);
+
+        bir::MachOInspection sm = bir::inspect_macho(raw66.data(), raw66.size());
+        CHECK(sm.ok && !sm.is_encrypted && sm.has_chained_fixups &&
+              sm.entry_offset == 0x1040u && sm.min_ios == "15.0" && sm.dylibs.size() == 3u,
+              "bir::inspect_macho() verified Swift 5/6 ARM64 PIE (LC_DYLD_CHAINED_FIXUPS + 3 dylibs)");
+    }
+
+    printf("[bir_unit_tests] ALL 66 M20 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

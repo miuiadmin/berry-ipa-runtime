@@ -33,5 +33,11 @@ docker run --rm --platform linux/arm64 \
     XOUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/test_xcode_objc.macho 2>&1)"
     echo "$XOUT"
     echo "$XOUT" | grep -q "Xcode Chained+ObjC+Super2 OK!"
+
+    echo "=== M20: Real ARM64 Swift 5/6 Mach-O PIE (LC_DYLD_CHAINED_FIXUPS + swift_once + ARC + String->NSString->NSLog) ==="
+    python3 /work/tests/gen_swift_macho.py /tmp/bir-build/test_swift_arm64.macho
+    SWOUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/test_swift_arm64.macho 2>&1)"
+    echo "$SWOUT"
+    echo "$SWOUT" | grep -q "Hello from real ARM64 Swift Mach-O!"
     echo "=== ALL ARM64 iOS WINE C++20 + REAL MACH-O UIKIT GUI TESTS PASSED ==="
   '

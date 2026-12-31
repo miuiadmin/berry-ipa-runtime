@@ -42,6 +42,8 @@ set(BIR_CORE_SOURCES
     core/frameworks/foundation.cc
     core/frameworks/foundation_ext.cc
     core/frameworks/foundation_kvc.cc
+    core/frameworks/foundation_archiver.cc
+    core/frameworks/coredata.cc
     core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
     core/frameworks/coregraphics_paths.cc
@@ -49,6 +51,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/uikit.cc
     core/frameworks/uikit_controls.cc
     core/frameworks/uikit_table.cc
+    core/frameworks/uikit_containers.cc
     core/frameworks/uikit_gestures.cc
     core/frameworks/quartzcore_anim.cc
     core/frameworks/metal_vk.cc

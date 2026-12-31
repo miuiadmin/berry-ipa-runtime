@@ -108,6 +108,9 @@ void* objc_alloc_object(ObjcClass* cls) {
         cls->name == "UIImageView" || cls->name == "UIControl" || cls->name == "UIButton" ||
         cls->name == "UIScrollView" || cls->name == "UITableView" ||
         cls->name == "UITableViewCell" ||
+        cls->name == "UICollectionView" || cls->name == "UICollectionViewCell" ||
+        cls->name == "UISegmentedControl" || cls->name == "UISlider" ||
+        cls->name == "UIProgressView" ||
         cls->name == "UITextField" || cls->name == "UISwitch" ||
         cls->name == "UIActivityIndicatorView" || cls->name == "WKWebView") {
         auto* v = new BirViewObj(); v->hdr.isa = cls; v->hdr.kind = 3; return v;
