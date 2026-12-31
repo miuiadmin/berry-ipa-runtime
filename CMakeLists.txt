@@ -36,6 +36,7 @@ set(BIR_CORE_SOURCES
     core/objc/blocks.cc
     core/swift/swift_runtime.cc
     core/swift/swift_stdlib_ext.cc
+    core/swift/swift_collections_bridge.cc
     core/frameworks/corefoundation.cc
     core/frameworks/cf_ext_transforms.cc
     core/frameworks/foundation.cc
@@ -58,6 +59,8 @@ set(BIR_CORE_SOURCES
     core/frameworks/compression_crypto.cc
     core/frameworks/platform_services.cc
     core/frameworks/sqlite3_shim.cc
+    core/frameworks/sensors_haptics.cc
+    core/frameworks/system_config_pasteboard.cc
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)

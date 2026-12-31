@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.berry.iparuntime.ui.BerryMaterialTheme
+import com.berry.iparuntime.ui.SensorBridge
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -78,10 +79,17 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var ready by mutableStateOf(false)
     private var baseFrames = 0L
     private var vsyncActive = false
+    private var sensorBridge: SensorBridge? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        sensorBridge = SensorBridge(this) { ax, ay, az, gx, gy, gz ->
+            if (BirNative.loaded) {
+                BirNative.updateMotion(ax, ay, az, gx, gy, gz)
+            }
+        }
 
         val spaceId = intent.getStringExtra(EXTRA_SPACE_ID) ?: "default"
         val label = intent.getStringExtra(EXTRA_LABEL) ?: "iOS App"
@@ -215,7 +223,18 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
         Choreographer.getInstance().postFrameCallback(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        sensorBridge?.start()
+    }
+
+    override fun onPause() {
+        sensorBridge?.stop()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        sensorBridge?.stop()
         vsyncActive = false
         if (BirNative.loaded) {
             BirNative.requestQuit()

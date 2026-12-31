@@ -2357,6 +2357,249 @@ int main() {
               "bir_resolve_symbol(\"___cxa_guard_acquire\") resolved cleanly via bir_resolve_syslibs_symbol");
     }
 
-    printf("[bir_unit_tests] ALL 58 M18 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 59. CoreMotion (CMMotionManager live accel/gyro injection) + UIImpactFeedbackGenerator + AudioServices + GCController
+    {
+        void* mmCls = getCls("CMMotionManager");
+        CHECK(mmCls != nullptr, "CMMotionManager class registered");
+        auto mmAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mmCls, "alloc"));
+        void* mm = mmAlloc(mmCls, "alloc");
+        auto mmInit = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "init"));
+        mm = mmInit(mm, "init");
+        auto isAccAvail = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "isAccelerometerAvailable"));
+        auto isGyrAvail = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "isGyroAvailable"));
+        auto startAcc = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "startAccelerometerUpdates"));
+        auto isAccAct = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "isAccelerometerActive"));
+        auto startGyr = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "startGyroUpdates"));
+        auto isGyrAct = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "isGyroActive"));
+        auto accDataImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "accelerometerData"));
+        auto gyrDataImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mm, "gyroData"));
+        CHECK(mm && isAccAvail(mm, "isAccelerometerAvailable") == 1 && isGyrAvail(mm, "isGyroAvailable") == 1,
+              "CMMotionManager reports accelerometer & gyro available");
+
+        startAcc(mm, "startAccelerometerUpdates");
+        startGyr(mm, "startGyroUpdates");
+        CHECK(isAccAct(mm, "isAccelerometerActive") == 1 && isGyrAct(mm, "isGyroActive") == 1,
+              "CMMotionManager active state updated");
+
+        bir::motion_update_accel(0.25, -0.5, 0.9);
+        bir::motion_update_gyro(0.15, -0.35, 0.75);
+        void* accData = accDataImp(mm, "accelerometerData");
+        void* gyrData = gyrDataImp(mm, "gyroData");
+        CHECK(accData != nullptr && gyrData != nullptr, "CMMotionManager returned accelerometerData & gyroData");
+        auto accX = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(accData, "accelerationX"));
+        auto accY = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(accData, "accelerationY"));
+        auto accZ = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(accData, "accelerationZ"));
+        auto gyrX = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(gyrData, "rotationRateX"));
+        auto gyrY = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(gyrData, "rotationRateY"));
+        auto gyrZ = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(gyrData, "rotationRateZ"));
+        CHECK(std::fabs(accX(accData, "accelerationX") - 0.25) < 1e-9 &&
+              std::fabs(accY(accData, "accelerationY") - (-0.5)) < 1e-9 &&
+              std::fabs(accZ(accData, "accelerationZ") - 0.9) < 1e-9,
+              "CMMotionManager accelerometerData exact (0.25, -0.5, 0.9)");
+        CHECK(std::fabs(gyrX(gyrData, "rotationRateX") - 0.15) < 1e-9 &&
+              std::fabs(gyrY(gyrData, "rotationRateY") - (-0.35)) < 1e-9 &&
+              std::fabs(gyrZ(gyrData, "rotationRateZ") - 0.75) < 1e-9,
+              "CMMotionManager gyroData exact (0.15, -0.35, 0.75)");
+
+        // UIImpactFeedbackGenerator + AudioServicesPlaySystemSound
+        void* impCls = getCls("UIImpactFeedbackGenerator");
+        CHECK(impCls != nullptr, "UIImpactFeedbackGenerator class registered");
+        auto impAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(impCls, "alloc"));
+        void* rawGen = impAlloc(impCls, "alloc");
+        auto impInitStyle = reinterpret_cast<void* (*)(void*, const char*, int64_t)>(
+            bir_objc_lookup_imp(rawGen, "initWithStyle:"));
+        void* hapticsGen = impInitStyle(rawGen, "initWithStyle:", 2);
+        auto impPrep = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(hapticsGen, "prepare"));
+        auto impTrig = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(hapticsGen, "impactOccurred"));
+        CHECK(hapticsGen && impPrep && impTrig, "UIImpactFeedbackGenerator selectors resolved");
+        impPrep(hapticsGen, "prepare");
+        impTrig(hapticsGen, "impactOccurred");
+
+        auto playSound = reinterpret_cast<void (*)(uint32_t)>(bir_resolve_symbol("_AudioServicesPlaySystemSound"));
+        CHECK(playSound != nullptr && reinterpret_cast<void*>(playSound) == bir_resolve_haptics_symbol("AudioServicesPlaySystemSound"),
+              "AudioServicesPlaySystemSound resolved via bir_resolve_symbol");
+        playSound(1519u);
+
+        // GCController & GCExtendedGamepad
+        void* gcCls = getCls("GCController");
+        CHECK(gcCls != nullptr, "GCController class registered");
+        auto gcCurrentImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(gcCls, "current"));
+        auto gcListImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(gcCls, "controllers"));
+        void* gcCur = gcCurrentImp(gcCls, "current");
+        void* gcArr = gcListImp(gcCls, "controllers");
+        CHECK(gcCur != nullptr && gcArr != nullptr, "GCController +current & +controllers returned valid objects");
+        auto gcVendorImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(gcCur, "vendorName"));
+        auto gcPadImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(gcCur, "extendedGamepad"));
+        void* gcVendor = gcVendorImp(gcCur, "vendorName");
+        void* gcPad = gcPadImp(gcCur, "extendedGamepad");
+        CHECK(gcVendor && strcmp(bir::nsstring_to_cstr(gcVendor), "Berry Virtual Gamepad") == 0 && gcPad != nullptr,
+              "GCController vendorName & extendedGamepad verified");
+    }
+
+    // 60. Real Swift 5/6 mangled String literal + Foundation NSString bridge + _allocateUninitializedArray
+    {
+        struct TestSwiftString { uint64_t countAndFlags; void* object; };
+        struct TestSwiftArrayPair { void* arrayObj; void* elemPtr; };
+
+        void* symLit = bir_resolve_symbol("_$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC");
+        void* symLitNoUs = bir_resolve_symbol("$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC");
+        void* symToObjc = bir_resolve_symbol("_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF");
+        void* symFromObjc = bir_resolve_symbol("_$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ");
+        void* symAllocArr = bir_resolve_symbol("_$ss27_allocateUninitializedArrayySayxG_BptBwlF");
+        void* symTuple2 = bir_resolve_symbol("_swift_getTupleTypeMetadata2");
+        CHECK(symLit != nullptr && symLit == symLitNoUs && symToObjc != nullptr &&
+              symFromObjc != nullptr && symAllocArr != nullptr && symTuple2 != nullptr,
+              "Swift 5/6 mangled stdlib & composite metadata symbols resolved");
+
+        auto fnLit = reinterpret_cast<TestSwiftString (*)(const char*, size_t, uint8_t)>(symLit);
+        auto fnToObjc = reinterpret_cast<void* (*)(TestSwiftString)>(symToObjc);
+        auto fnFromObjc = reinterpret_cast<TestSwiftString (*)(const void*)>(symFromObjc);
+        auto fnAllocArr = reinterpret_cast<TestSwiftArrayPair (*)(size_t, const void*)>(symAllocArr);
+
+        const char* literalText = "SwiftOnBerry";
+        TestSwiftString swStr = fnLit(literalText, strlen(literalText), 1u);
+        CHECK((swStr.countAndFlags & 0x0000FFFFFFFFFFFFull) == 12u && swStr.object != nullptr,
+              "Swift _builtinStringLiteral constructed 16-byte Swift.String(\"SwiftOnBerry\")");
+
+        void* bridgedNs = fnToObjc(swStr);
+        CHECK(bridgedNs != nullptr && strcmp(bir::nsstring_to_cstr(bridgedNs), "SwiftOnBerry") == 0,
+              "Swift.String._bridgeToObjectiveC bridged straight to NSString*(\"SwiftOnBerry\")");
+
+        TestSwiftString roundtripSw = fnFromObjc(bridgedNs);
+        void* roundtripNs = fnToObjc(roundtripSw);
+        CHECK(roundtripNs != nullptr && strcmp(bir::nsstring_to_cstr(roundtripNs), "SwiftOnBerry") == 0,
+              "Swift.String._unconditionallyBridgeFromObjectiveC roundtripped cleanly");
+
+        TestSwiftArrayPair arrPair = fnAllocArr(4u, nullptr);
+        CHECK(arrPair.arrayObj != nullptr && arrPair.elemPtr != nullptr &&
+              reinterpret_cast<uintptr_t>(arrPair.elemPtr) > reinterpret_cast<uintptr_t>(arrPair.arrayObj),
+              "Swift._allocateUninitializedArray returned valid {arrayObj, elemPtr} pair");
+
+        struct TestMetaResp { const void* value; size_t state; };
+        auto fnTuple2 = reinterpret_cast<TestMetaResp (*)(size_t, const void*, const void*, const char*, const void*)>(symTuple2);
+        TestMetaResp tm1 = fnTuple2(0u, reinterpret_cast<const void*>(0x1110), reinterpret_cast<const void*>(0x2220), "a b", nullptr);
+        TestMetaResp tm2 = fnTuple2(0u, reinterpret_cast<const void*>(0x1110), reinterpret_cast<const void*>(0x2220), "a b", nullptr);
+        CHECK(tm1.value != nullptr && tm1.state == 0u && tm1.value == tm2.value,
+              "swift_getTupleTypeMetadata2 canonical metadata cache verified");
+    }
+
+    // 61. SystemConfiguration SCNetworkReachability + UIPasteboard + NSProcessInfo
+    {
+        auto fnReachName = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_resolve_symbol("_SCNetworkReachabilityCreateWithName"));
+        auto fnReachFlags = reinterpret_cast<int (*)(void*, uint32_t*)>(
+            bir_resolve_symbol("_SCNetworkReachabilityGetFlags"));
+        auto fnCfRelease = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_CFRelease"));
+        CHECK(fnReachName && fnReachFlags && fnCfRelease,
+              "SystemConfiguration SCNetworkReachability symbols resolved");
+
+        void* reach = fnReachName(nullptr, "apple.com");
+        uint32_t reachFlags = 0u;
+        CHECK(reach != nullptr && fnReachFlags(reach, &reachFlags) == 1 && (reachFlags & 2u) != 0u,
+              "SCNetworkReachabilityGetFlags reported kSCNetworkReachabilityFlagsReachable (flags & 2)");
+        fnCfRelease(reach);
+
+        // UIPasteboard
+        void* pbCls = getCls("UIPasteboard");
+        CHECK(pbCls != nullptr, "UIPasteboard class registered");
+        auto pbGenImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(pbCls, "generalPasteboard"));
+        void* pb = pbGenImp(pbCls, "generalPasteboard");
+        auto pbSetStr = reinterpret_cast<void (*)(void*, const char*, void*)>(bir_objc_lookup_imp(pb, "setString:"));
+        auto pbGetStr = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(pb, "string"));
+        auto pbHasStr = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(pb, "hasStrings"));
+        CHECK(pb && pbSetStr && pbGetStr && pbHasStr, "UIPasteboard selectors resolved");
+        pbSetStr(pb, "setString:", cfCreate(nullptr, "BerryClipboardM19", 0));
+        void* pbOut = pbGetStr(pb, "string");
+        CHECK(pbHasStr(pb, "hasStrings") == 1 && pbOut &&
+              strcmp(bir::nsstring_to_cstr(pbOut), "BerryClipboardM19") == 0,
+              "UIPasteboard setString:/string/hasStrings exact match");
+
+        // NSProcessInfo
+        void* piCls = getCls("NSProcessInfo");
+        CHECK(piCls != nullptr, "NSProcessInfo class registered");
+        auto piGetImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(piCls, "processInfo"));
+        void* pi = piGetImp(piCls, "processInfo");
+        auto piCpuImp = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(pi, "processorCount"));
+        auto piMemImp = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(pi, "physicalMemory"));
+        auto piOsImp  = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(pi, "operatingSystemVersionString"));
+        auto piNamImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(pi, "processName"));
+        CHECK(pi && piCpuImp(pi, "processorCount") >= 1u && piMemImp(pi, "physicalMemory") > 0u,
+              "NSProcessInfo processorCount >= 1 & physicalMemory > 0");
+        void* piOs = piOsImp(pi, "operatingSystemVersionString");
+        void* piNam = piNamImp(pi, "processName");
+        CHECK(piOs && strlen(bir::nsstring_to_cstr(piOs)) > 0 &&
+              piNam && strlen(bir::nsstring_to_cstr(piNam)) > 0,
+              "NSProcessInfo operatingSystemVersionString & processName non-empty");
+    }
+
+    // 62. NSOperationQueue (+mainQueue -> -addOperationWithBlock: invoking real Apple Block) + UIApplication URL handlers
+    {
+        static std::atomic<int> g_m19_op_hits{0};
+        g_m19_op_hits.store(0);
+
+        struct M19OpBlkDesc { uintptr_t reserved; uintptr_t size; } opDesc{0, 32};
+        struct M19OpBlk {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*);
+            M19OpBlkDesc* desc;
+        };
+        M19OpBlk opBlk{
+            bir_resolve_symbol("__NSConcreteGlobalBlock"),
+            (1 << 28),
+            0,
+            +[](void*) { g_m19_op_hits.fetch_add(1); },
+            &opDesc
+        };
+
+        void* oqCls = getCls("NSOperationQueue");
+        CHECK(oqCls != nullptr, "NSOperationQueue class registered");
+        auto oqMainImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(oqCls, "mainQueue"));
+        void* mainQ = oqMainImp(oqCls, "mainQueue");
+        auto oqAddBlk = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(mainQ, "addOperationWithBlock:"));
+        auto oqCount = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(mainQ, "operationCount"));
+        CHECK(mainQ && oqAddBlk && oqCount, "NSOperationQueue +mainQueue & -addOperationWithBlock: resolved");
+
+        oqAddBlk(mainQ, "addOperationWithBlock:", &opBlk);
+        CHECK(g_m19_op_hits.load() == 1 && oqCount(mainQ, "operationCount") == 0u,
+              "NSOperationQueue -addOperationWithBlock: invoked real Apple Block cleanly");
+
+        // UIApplication -canOpenURL: & -openURL:options:completionHandler:
+        static std::atomic<int> g_m19_open_ok{0};
+        g_m19_open_ok.store(0);
+        struct M19BoolBlk {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*, int);
+            M19OpBlkDesc* desc;
+        };
+        M19BoolBlk openBlk{
+            bir_resolve_symbol("__NSConcreteGlobalBlock"),
+            (1 << 28),
+            0,
+            +[](void*, int ok) { g_m19_open_ok.store(ok); },
+            &opDesc
+        };
+        void* uiAppCls = getCls("UIApplication");
+        auto sharedAppImp = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(uiAppCls, "sharedApplication"));
+        void* app = sharedAppImp(uiAppCls, "sharedApplication");
+        auto canOpenImp = reinterpret_cast<int (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(app, "canOpenURL:"));
+        auto openUrlImp = reinterpret_cast<void (*)(void*, const char*, void*, void*, void*)>(
+            bir_objc_lookup_imp(app, "openURL:options:completionHandler:"));
+        void* demoUrl = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, "https://berry.example", 0));
+        CHECK(app && canOpenImp && openUrlImp && canOpenImp(app, "canOpenURL:", demoUrl) == 1,
+              "UIApplication -canOpenURL: returned 1");
+        openUrlImp(app, "openURL:options:completionHandler:", demoUrl, nullptr, &openBlk);
+        CHECK(g_m19_open_ok.load() == 1,
+              "UIApplication -openURL:options:completionHandler: invoked Apple Block with 1");
+    }
+
+    printf("[bir_unit_tests] ALL 62 M19 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

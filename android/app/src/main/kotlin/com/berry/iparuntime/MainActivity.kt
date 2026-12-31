@@ -91,6 +91,7 @@ object BirNative {
     @JvmStatic external fun gpuName(): String
     @JvmStatic external fun sendText(text: String)
     @JvmStatic external fun requestQuit()
+    @JvmStatic external fun updateMotion(ax: Float, ay: Float, az: Float, gx: Float, gy: Float, gz: Float)
     @JvmStatic external fun installIpa(baseDir: String, spaceId: String, ipaPath: String): String
     @JvmStatic external fun listApps(baseDir: String, spaceId: String): String
     @JvmStatic external fun clearAppData(baseDir: String, spaceId: String, bundleId: String): Boolean

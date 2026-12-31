@@ -271,6 +271,12 @@ JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_requestQuit(JNIEnv*, 
     bir::uikit_request_quit();
 }
 
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_updateMotion(
+    JNIEnv*, jclass, jfloat ax, jfloat ay, jfloat az, jfloat gx, jfloat gy, jfloat gz) {
+    bir::motion_update_accel(static_cast<double>(ax), static_cast<double>(ay), static_cast<double>(az));
+    bir::motion_update_gyro(static_cast<double>(gx), static_cast<double>(gy), static_cast<double>(gz));
+}
+
 JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_clearAppData(
     JNIEnv* env, jclass, jstring jBaseDir, jstring jSpace, jstring jBundle) {
     const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
