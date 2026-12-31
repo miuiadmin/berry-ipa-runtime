@@ -1,18 +1,15 @@
-# Berry IPA Runtime — 工程铁律
+# Berry IPA Runtime — 工程铁律（iOS Wine）
 
-## 定位与目标
-- **产品形态**：面向 arm64 Android 12–16 的 **iOS `.ipa` 应用虚拟空间 APK**（`com.berry.ipa.runtime`，无 Root、无虚拟机）。
-- **核心策略（混合洁净室）**：
-  1. 默认通过**纯洁净室用户态 ARM64 运行时**逐层拆补 iOS 执行栈（Mach-O/dyld 加载器 → Darwin XNU BSD + Mach IPC 翻译层 → Objective-C 2.0 / CoreFoundation / Foundation / CoreGraphics / QuartzCore / UIKit / Metal→Vulkan / CoreAudio→AAudio）；
-  2. 同步预留可选的用户自备 iOS IPSW / `dyld_shared_cache` 底座导入通道，仓库**严禁**提交任何 Apple 专有固件、密钥、签名或 `.ipa` 文件。
+## 技术栈定位（已定型：方案 1）
+- **核心引擎（`core/`，95% 代码）**：**100% 纯原生 C++20 + ARM64 汇编 + CMake**，零 Java、零 JVM 依赖，可在 Android NDK、Linux ARM64、Docker 与 macOS 上共用同一套源码。
+- **Android 宿主壳（`android/`，~5% 代码）**：仅保留系统强制要求的极薄 Activity/SurfaceView 壳与 NDK JNI 胶水，**禁止在 Kotlin/Java 层编写任何 iOS 解析或运行时逻辑**。
+- **混合洁净室策略**：默认纯洁净室逐层补齐 iOS 框架（类似 Wine），同步预留用户自备 iOS IPSW / `dyld_shared_cache` 底座扩展口；仓库严禁包含任何 Apple 专有固件或 `.ipa`。
 
-## 模块边界
-- `shared/`：纯 Kotlin 领域层（`ZipReader`、`PlistParser` 二进制+XML、`CgBiPngDecoder`、`MachOParser`、`IpaParser`、`SpaceStore`、`IpswBaseImporter`），无 Android SDK 依赖，必须可在 JVM 下独立跑通 `:shared:test`。
-- `runtime/`：ARM64 C++20/汇编用户态运行时 `bir`（Mach-O 64 位加载器 + dyld 符号绑定 + Darwin/Mach 系统调用与 IPC + 洁净室 ObjC/Foundation/UIKit 框架桩），打进 APK 为 `libbir_exec.so`。
-- `protocol/`：宿主与运行时共享的唯一 ABI 头文件 `disp.h`（12 层合成、Audio Ring、焦点退回）。
-- `native/`：Android NDK 28.2 JNI 桥 `libbir_native.so`（`-static-libstdc++`、16 KB 页对齐、12 层原子 `ASurfaceControl` + `AAudio` + 非阻塞 `/dev/input` 触摸/手势管道）。
-- `app/`：Material 3 Compose 虚拟空间桌面与全屏会话宿主。
-
-## 验证底线
-- 每次改动必须通过：`./gradlew :shared:test`、`bash tests/run-m1-docker.sh`（原生 arm64 Linux 下真 Mach-O 执行）与 `bash build.sh`（全栈编译 + arm64 APK 组装）。
-- 仅报告真实执行并通过的结果；未经用户明确要求不执行 git commit/push。
+## 目录边界（Wine 模块化分层）
+- `core/ipa/`：`bplist00` + XML Plist、Apple `CgBI` PNG、ARM64/ARM64e Mach-O 与 FairPlay `cryptid` 检查、`dyld_shared_cache` 校验。
+- `core/loader/`：ARM64 Mach-O 64-bit / Fat 内存装载器（4K/16K 页）、`__got` / `LC_DYLD_CHAINED_FIXUPS` 绑定与 dyld 符号总路由。
+- `core/kernel/`：Darwin XNU BSD 系统调用（`darwin_bsd.cc`）、Mach IPC（`mach_ipc.cc`）、Grand Central Dispatch（`dispatch.cc`）。
+- `core/objc/`：ARM64 汇编 `_objc_msgSend`（`objc_msg_arm64.S`）与 Objective-C 2.0 运行时（`objc_runtime.cc`）。
+- `core/frameworks/`：按框架拆分的洁净室实现——`foundation.cc`、`coregraphics.cc`、`uikit.cc`、`metal_vk.cc`（后续按需接入 Skia / FreeType / SPIRV-Cross / Swift Runtime）。
+- `core/cli/`：独立命令行入口 `bir`。
+- `android/`：极薄 Android APK 壳 + `android/jni/bir_android_jni.cc`（通过 `externalNativeBuild` 直接复用根 `CMakeLists.txt`）。

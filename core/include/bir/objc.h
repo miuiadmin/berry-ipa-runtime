@@ -1,0 +1,66 @@
+// Objective-C 2.0 洁净室运行时接口（与 ARM64 objc_msgSend 汇编对接）
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string>
+#include <vector>
+
+namespace bir {
+
+struct ObjcMethod { std::string sel; void* imp = nullptr; };
+struct ObjcClass;
+
+struct ObjcObject {
+    ObjcClass* isa = nullptr;
+    int32_t    refcount = 1;
+    uint32_t   kind = 0; // 0=generic, 1=NSString, 2=UIColor, 3=UIView/UIWindow, 4=NSArray
+};
+
+struct ObjcClass {
+    ObjcObject hdr;
+    std::string name;
+    ObjcClass* superclass = nullptr;
+    std::vector<ObjcMethod> instance_methods;
+    std::vector<ObjcMethod> class_methods;
+    size_t extra_bytes = 0;
+};
+
+struct BirStringObj { ObjcObject hdr; std::string text; };
+struct BirColorObj  { ObjcObject hdr; float r = 0.f, g = 0.f, b = 0.f, a = 1.f; };
+struct BirRect      { double x = 0, y = 0, w = 0, h = 0; };
+struct BirViewObj   {
+    ObjcObject hdr;
+    BirRect frame{0, 0, 1080, 2400};
+    uint32_t bg_rgba = 0xFF26100Bu;
+    std::vector<BirViewObj*> subviews;
+};
+
+void objc_init_runtime();
+ObjcClass* objc_register_builtin_class(const char* name, ObjcClass* super, size_t extra = 0);
+void objc_add_instance_method(ObjcClass* cls, const char* sel, void* imp);
+void objc_add_class_method(ObjcClass* cls, const char* sel, void* imp);
+void* objc_alloc_object(ObjcClass* cls);
+
+void register_foundation_classes();
+void register_coregraphics_classes();
+void register_uikit_classes();
+void register_metal_classes();
+
+void uikit_set_key_window(BirViewObj* win);
+BirViewObj* uikit_get_key_window();
+void cg_paint_view_tree(uint8_t* px, uint32_t stride, int W, int H, const BirViewObj* v, int ox, int oy);
+
+} // namespace bir
+
+extern "C" {
+void  bir_objc_msgSend();
+void* bir_objc_lookup_imp(void* obj, const char* sel);
+void* bir_resolve_symbol(const char* darwin_sym);
+void* bir_resolve_objc_symbol(const char* sym);
+void* bir_resolve_darwin_symbol(const char* sym);
+void* bir_resolve_mach_symbol(const char* sym);
+void* bir_resolve_dispatch_symbol(const char* sym);
+void* bir_resolve_foundation_symbol(const char* sym);
+void* bir_resolve_uikit_symbol(const char* sym);
+void* bir_resolve_metal_symbol(const char* sym);
+}

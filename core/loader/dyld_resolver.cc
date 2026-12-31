@@ -1,0 +1,29 @@
+// dyld 符号总路由表：按 Wine 模块分层依次解析 ObjC / Darwin BSD / Mach / GCD / Foundation / UIKit / Metal
+#include "bir/objc.h"
+#include "bir/runtime.h"
+
+namespace bir {
+void set_runtime_config(const BirRuntimeConfig* cfg);
+}
+
+extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
+    bir::set_runtime_config(cfg);
+    bir::objc_init_runtime();
+    bir::register_foundation_classes();
+    bir::register_coregraphics_classes();
+    bir::register_uikit_classes();
+    bir::register_metal_classes();
+}
+
+extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
+    if (!darwin_sym) return nullptr;
+    const char* s = (darwin_sym[0] == '_') ? darwin_sym + 1 : darwin_sym;
+    if (void* p = bir_resolve_objc_symbol(s)) return p;
+    if (void* p = bir_resolve_mach_symbol(s)) return p;
+    if (void* p = bir_resolve_dispatch_symbol(s)) return p;
+    if (void* p = bir_resolve_foundation_symbol(s)) return p;
+    if (void* p = bir_resolve_uikit_symbol(s)) return p;
+    if (void* p = bir_resolve_metal_symbol(s)) return p;
+    if (void* p = bir_resolve_darwin_symbol(s)) return p;
+    return nullptr;
+}

@@ -1,23 +1,23 @@
-# Building Berry IPA Runtime
+# Building Berry IPA Runtime (CMake + Android NDK)
 
-## Prerequisites
-
-- **JDK 21** (`JAVA_HOME`)
-- **Android SDK** (`compileSdk 36`, `build-tools 36.0.0`) + **Android NDK 28.x** (`ANDROID_HOME`)
-- **LLVM Clang + LLD** (18+ on Linux or Homebrew `llvm@21` on macOS)
-- **Docker** (arm64 Linux or QEMU `linux/arm64` binfmt) + **Python 3**
-
-## Commands
+## 1. Pure Native C++20 Core + CLI + Unit Tests (Linux / macOS / ARM64)
 
 ```bash
-# Run pure-Kotlin domain unit tests (bplist00, CgBI PNG, Mach-O, IPA, SpaceStore)
-./gradlew :shared:test --console=plain --no-daemon
-
-# Run real ARM64 Mach-O execution + ObjC + UIKit Display loopback test in arm64 Docker
-bash tests/run-m1-docker.sh
-
-# Build everything: runtime/bir + native/libbir_native.so + :shared:test + arm64 Debug APK
-bash build.sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
-Output APK: `build/berry-ipa-runtime-debug.apk`.
+## 2. Real ARM64 Mach-O Execution Test (Docker ARM64)
+
+```bash
+bash tests/run-arm64-docker.sh
+```
+
+## 3. Thin Android ARM64 APK Shell
+
+```bash
+cd android
+./gradlew :app:assembleDebug --console=plain --no-daemon
+# Output: android/app/build/outputs/apk/debug/app-debug.apk
+```

@@ -1,0 +1,69 @@
+// Mach-O 64-bit / Fat Universal / LC_DYLD_CHAINED_FIXUPS 与检查器接口
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string>
+#include <vector>
+
+namespace bir {
+
+constexpr uint32_t kMachMagic64        = 0xFEEDFACFu;
+constexpr uint32_t kFatMagic           = 0xCAFEBABEu;
+constexpr uint32_t kCpuTypeArm64       = 0x0100000Cu;
+constexpr uint32_t kCpuSubtypeArm64e   = 2u;
+
+constexpr uint32_t kLcSymtab           = 0x02u;
+constexpr uint32_t kLcDysymtab         = 0x0Bu;
+constexpr uint32_t kLcLoadDylib        = 0x0Cu;
+constexpr uint32_t kLcSegment64        = 0x19u;
+constexpr uint32_t kLcEncryptionInfo64 = 0x2Cu;
+constexpr uint32_t kLcBuildVersion     = 0x32u;
+constexpr uint32_t kLcLoadWeakDylib    = 0x80000018u;
+constexpr uint32_t kLcDyldInfoOnly     = 0x80000022u;
+constexpr uint32_t kLcMain             = 0x80000028u;
+constexpr uint32_t kLcDyldChainedFixup = 0x80000034u;
+
+struct MachHeader64 {
+    uint32_t magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved;
+};
+struct LoadCommand { uint32_t cmd, cmdsize; };
+struct SegmentCommand64 {
+    uint32_t cmd, cmdsize;
+    char segname[16];
+    uint64_t vmaddr, vmsize, fileoff, filesize;
+    uint32_t maxprot, initprot, nsects, flags;
+};
+struct Section64 {
+    char sectname[16], segname[16];
+    uint64_t addr, size;
+    uint32_t offset, align, reloff, nreloc, flags, reserved1, reserved2, reserved3;
+};
+struct SymtabCommand { uint32_t cmd, cmdsize, symoff, nsyms, stroff, strsize; };
+struct DysymtabCommand {
+    uint32_t cmd, cmdsize;
+    uint32_t ilocalsym, nlocalsym, iextdefsym, nextdefsym, iundefsym, nundefsym;
+    uint32_t tocoff, ntoc, modtaboff, nmodtab, extrefsymoff, nextrefsyms;
+    uint32_t indirectsymoff, nindirectsyms, extreloff, nextrel, locreloff, nlocrel;
+};
+struct Nlist64 { uint32_t n_strx; uint8_t n_type, n_sect; uint16_t n_desc; uint64_t n_value; };
+struct EntryPointCommand { uint32_t cmd, cmdsize; uint64_t entryoff, stacksize; };
+struct EncryptionInfo64 { uint32_t cmd, cmdsize, cryptoff, cryptsize, cryptid, pad; };
+
+struct MachOInspection {
+    bool ok = false;
+    std::string error;
+    uint64_t slice_offset = 0;
+    uint64_t slice_size = 0;
+    uint64_t entry_offset = 0;
+    bool is_arm64e = false;
+    bool is_encrypted = false;
+    bool has_chained_fixups = false;
+    std::string min_ios;
+    std::vector<std::string> segments;
+    std::vector<std::string> dylibs;
+};
+
+MachOInspection inspect_macho(const uint8_t* data, size_t size);
+int run_macho_file(const char* path, int app_argc, char** app_argv);
+
+} // namespace bir

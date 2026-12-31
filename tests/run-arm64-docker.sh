@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# 原生 ARM64 Docker 集成测试（供 CI ubuntu-24.04-arm 执行）：
+# 1) CMake 编译纯 C++20 + ARM64 汇编 bir_core / bir / bir_unit_tests
+# 2) 运行全部 C++20 单元测试
+# 3) 生成真实 ARM64 Mach-O 64-bit 可执行文件，以非特权 nobody 在 bir 中执行 objc_msgSend + NSString + NSLog
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+docker run --rm --platform linux/arm64 \
+  -v "$(pwd):/work" \
+  alpine:3.21 sh -eu -c '
+    apk add --no-cache cmake ninja clang lld python3 su-exec libstdc++-dev >/dev/null
+    cmake -S /work -B /tmp/bir-build -G Ninja \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+      -DCMAKE_BUILD_TYPE=Release
+    cmake --build /tmp/bir-build
+    /tmp/bir-build/bir_unit_tests
+
+    python3 /work/tests/gen_macho_test.py /tmp/bir-build/test_arm64.macho
+    OUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/test_arm64.macho 2>&1)"
+    echo "$OUT"
+    echo "$OUT" | grep -q "Hello from real ARM64 Mach-O inside Berry iOS Wine!"
+    echo "=== ALL ARM64 iOS WINE C++20 + REAL MACH-O TESTS PASSED ==="
+  '

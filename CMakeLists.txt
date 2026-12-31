@@ -1,0 +1,61 @@
+cmake_minimum_required(VERSION 3.22)
+project(berry_ipa_runtime LANGUAGES C CXX ASM)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(BIR_BUILD_CLI "Build standalone bir CLI executable" ON)
+option(BIR_BUILD_TESTS "Build native C++20 unit tests" ON)
+option(BIR_BUILD_ANDROID_JNI "Build Android NDK JNI bridge library" OFF)
+
+set(BIR_CORE_SOURCES
+    core/ipa/plist.cc
+    core/ipa/cgbi.cc
+    core/ipa/macho_inspect.cc
+    core/ipa/ipa_bundle.cc
+    core/loader/macho_loader.cc
+    core/loader/dyld_resolver.cc
+    core/kernel/darwin_bsd.cc
+    core/kernel/mach_ipc.cc
+    core/kernel/dispatch.cc
+    core/objc/objc_runtime.cc
+    core/frameworks/foundation.cc
+    core/frameworks/coregraphics.cc
+    core/frameworks/uikit.cc
+    core/frameworks/metal_vk.cc
+)
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    list(APPEND BIR_CORE_SOURCES core/objc/objc_msg_arm64.S)
+    add_compile_definitions(BIR_ARCH_ARM64=1)
+endif()
+
+add_library(bir_core STATIC ${BIR_CORE_SOURCES})
+target_include_directories(bir_core PUBLIC core/include)
+target_compile_options(bir_core PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
+
+if(ANDROID)
+    target_link_options(bir_core INTERFACE -Wl,-z,max-page-size=16384)
+endif()
+
+if(BIR_BUILD_CLI)
+    add_executable(bir core/cli/main.cc)
+    target_link_libraries(bir PRIVATE bir_core pthread dl)
+    if(ANDROID)
+        target_link_options(bir PRIVATE -static-libstdc++ -Wl,-z,max-page-size=16384)
+    endif()
+endif()
+
+if(BIR_BUILD_ANDROID_JNI AND ANDROID)
+    add_library(bir_android SHARED android/jni/bir_android_jni.cc)
+    target_link_libraries(bir_android PRIVATE bir_core android aaudio log)
+    target_link_options(bir_android PRIVATE -static-libstdc++ -Wl,-z,max-page-size=16384)
+endif()
+
+if(BIR_BUILD_TESTS)
+    enable_testing()
+    add_executable(bir_unit_tests tests/test_core_unit.cc)
+    target_link_libraries(bir_unit_tests PRIVATE bir_core pthread dl)
+    add_test(NAME bir_unit_tests COMMAND bir_unit_tests)
+endif()

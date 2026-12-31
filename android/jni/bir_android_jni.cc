@@ -1,0 +1,191 @@
+// 极薄 Android NDK JNI 桥（libbir_android.so）：
+// 将 Android SurfaceView / MotionEvent / AAudio 桥接到纯 C++20 iOS Wine 核心（core/）
+#include "bir/display.h"
+#include "bir/macho.h"
+#include "bir/runtime.h"
+
+#include <android/hardware_buffer.h>
+#include <android/log.h>
+#include <android/native_window_jni.h>
+#include <android/surface_control.h>
+#include <jni.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "bir_android", __VA_ARGS__)
+
+namespace {
+
+struct HostBuf { AHardwareBuffer* ahb = nullptr; int fd = -1; void* ptr = nullptr; size_t sz = 0; uint32_t w = 0, h = 0, st = 0; };
+struct HostState {
+    std::mutex mu;
+    ANativeWindow* win = nullptr;
+    ASurfaceControl* root = nullptr;
+    ASurfaceControl* layers[BIR_DISP_MAX_LAYERS]{};
+    int lfd = -1;
+    pthread_t th{};
+    std::atomic<bool> running{false};
+    std::atomic<uint64_t> frames{0};
+    int32_t w = 1080, h = 2400;
+    uint64_t next_id = 1;
+    std::unordered_map<uint64_t, HostBuf> bufs;
+} g;
+
+void detach_locked() {
+    ASurfaceTransaction* tx = nullptr;
+    for (uint32_t i = 0; i < BIR_DISP_MAX_LAYERS; i++) {
+        if (!g.layers[i]) continue;
+        if (!tx) tx = ASurfaceTransaction_create();
+        ASurfaceTransaction_reparent(tx, g.layers[i], nullptr);
+        ASurfaceControl_release(g.layers[i]);
+        g.layers[i] = nullptr;
+    }
+    if (tx) { ASurfaceTransaction_apply(tx); ASurfaceTransaction_delete(tx); }
+    if (g.root) { ASurfaceControl_release(g.root); g.root = nullptr; }
+    if (g.win) { ANativeWindow_release(g.win); g.win = nullptr; }
+}
+
+bool send_fd(int fd, const BirDispMsg& m, int pfd) {
+    iovec iov{const_cast<BirDispMsg*>(&m), BIR_DISP_HEAD_SIZE};
+    msghdr mh{}; mh.msg_iov = &iov; mh.msg_iovlen = 1;
+    char cb[CMSG_SPACE(sizeof(int))]{};
+    if (pfd >= 0) {
+        mh.msg_control = cb; mh.msg_controllen = sizeof(cb);
+        cmsghdr* cm = CMSG_FIRSTHDR(&mh);
+        cm->cmsg_level = SOL_SOCKET; cm->cmsg_type = SCM_RIGHTS; cm->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cm), &pfd, sizeof(int));
+    }
+    return sendmsg(fd, &mh, MSG_NOSIGNAL) == (ssize_t)BIR_DISP_HEAD_SIZE;
+}
+
+void* host_loop(void*) {
+    while (g.running.load()) {
+        int cfd = accept(g.lfd, nullptr, nullptr);
+        if (cfd < 0) break;
+        BirDispMsg m{};
+        while (g.running.load() && recv(cfd, &m, sizeof(m), 0) >= (ssize_t)BIR_DISP_HEAD_SIZE) {
+            if (m.op == BIR_OP_DISPLAY) {
+                BirDispMsg h{}; h.abi_version = BIR_DISP_ABI_VERSION; h.op = BIR_OP_HELLO; h.width = g.w; h.height = g.h;
+                send_fd(cfd, h, -1);
+            } else if (m.op == BIR_OP_ALLOC && m.width > 0 && m.height > 0) {
+                uint32_t st = bir_row_stride((uint32_t)m.width * 4u);
+                size_t sz = (size_t)st * (size_t)m.height;
+                AHardwareBuffer_Desc d{(uint32_t)m.width, (uint32_t)m.height, 1, AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+                                       AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, 0, 0, 0};
+                AHardwareBuffer* ahb = nullptr;
+                int mfd = (int)syscall(SYS_memfd_create, "bir", 1);
+                void* ptr = (mfd >= 0 && ftruncate(mfd, (off_t)sz) == 0)
+                    ? mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0) : MAP_FAILED;
+                BirDispMsg r{}; r.abi_version = BIR_DISP_ABI_VERSION; r.op = BIR_OP_ALLOC;
+                if (AHardwareBuffer_allocate(&d, &ahb) == 0 && ahb && ptr != MAP_FAILED) {
+                    std::lock_guard<std::mutex> lk(g.mu);
+                    uint64_t bid = g.next_id++;
+                    g.bufs[bid] = {ahb, mfd, ptr, sz, (uint32_t)m.width, (uint32_t)m.height, st};
+                    r.buffer_id = bid; r.stride = st;
+                    send_fd(cfd, r, mfd);
+                } else {
+                    if (ptr != MAP_FAILED) munmap(ptr, sz);
+                    if (mfd >= 0) close(mfd);
+                    if (ahb) AHardwareBuffer_release(ahb);
+                    send_fd(cfd, r, -1);
+                }
+            } else if (m.op == BIR_OP_SHOW && m.layer_count > 0) {
+                {
+                    std::lock_guard<std::mutex> lk(g.mu);
+                    auto it = g.bufs.find(m.layers[0].buffer_id);
+                    if (g.layers[0] && it != g.bufs.end()) {
+                        void* bits = nullptr;
+                        if (AHardwareBuffer_lock(it->second.ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &bits) == 0 && bits) {
+                            AHardwareBuffer_Desc d{}; AHardwareBuffer_describe(it->second.ahb, &d);
+                            for (uint32_t y = 0; y < it->second.h; y++) {
+                                memcpy(static_cast<uint8_t*>(bits) + (size_t)y * d.stride * 4u,
+                                       static_cast<uint8_t*>(it->second.ptr) + (size_t)y * it->second.st,
+                                       it->second.w * 4u);
+                            }
+                            AHardwareBuffer_unlock(it->second.ahb, nullptr);
+                        }
+                        ASurfaceTransaction* tx = ASurfaceTransaction_create();
+                        ASurfaceTransaction_setBuffer(tx, g.layers[0], it->second.ahb, -1);
+                        ASurfaceTransaction_setVisibility(tx, g.layers[0], ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+                        ASurfaceTransaction_apply(tx);
+                        ASurfaceTransaction_delete(tx);
+                    }
+                }
+                g.frames.fetch_add(1);
+                BirDispMsg dn{}; dn.abi_version = BIR_DISP_ABI_VERSION; dn.op = BIR_OP_DONE; dn.seq = m.seq;
+                send_fd(cfd, dn, -1);
+            } else if (m.op == BIR_OP_FREE) {
+                std::lock_guard<std::mutex> lk(g.mu);
+                auto it = g.bufs.find(m.buffer_id);
+                if (it != g.bufs.end()) {
+                    munmap(it->second.ptr, it->second.sz); close(it->second.fd); AHardwareBuffer_release(it->second.ahb);
+                    g.bufs.erase(it);
+                }
+            }
+        }
+        close(cfd);
+    }
+    return nullptr;
+}
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_version(JNIEnv* env, jclass) {
+    return env->NewStringUTF(bir_runtime_version());
+}
+
+JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_startDisplay(
+    JNIEnv* env, jclass, jstring jSpace, jint w, jint h) {
+    if (g.running.load()) return JNI_TRUE;
+    const char* s = env->GetStringUTFChars(jSpace, nullptr);
+    std::string nm = std::string("bir_disp_") + (s ? s : "default");
+    if (s) env->ReleaseStringUTFChars(jSpace, s);
+    g.lfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (g.lfd < 0) return JNI_FALSE;
+    sockaddr_un a{}; a.sun_family = AF_UNIX; a.sun_path[0] = '\0'; memcpy(a.sun_path + 1, nm.c_str(), nm.size());
+    if (bind(g.lfd, reinterpret_cast<sockaddr*>(&a), (socklen_t)(offsetof(sockaddr_un, sun_path) + 1 + nm.size())) != 0 ||
+        listen(g.lfd, 8) != 0) { close(g.lfd); return JNI_FALSE; }
+    g.w = w; g.h = h; g.running.store(true);
+    pthread_create(&g.th, nullptr, host_loop, nullptr);
+    LOGI("Berry iOS Wine Android display host ready (%dx%d)", w, h);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_attachSurface(JNIEnv* env, jclass, jobject surf) {
+    ANativeWindow* nw = surf ? ANativeWindow_fromSurface(env, surf) : nullptr;
+    std::lock_guard<std::mutex> lk(g.mu);
+    detach_locked();
+    g.win = nw;
+    if (nw) {
+        g.root = ASurfaceControl_createFromWindow(nw, "bir_root");
+        if (g.root) g.layers[0] = ASurfaceControl_create(g.root, "bir_layer_0");
+    }
+}
+
+JNIEXPORT jint JNICALL Java_com_berry_iparuntime_BirNative_runMachO(
+    JNIEnv* env, jclass, jstring jPath, jstring jSpace, jstring jDataDir) {
+    const char* p = env->GetStringUTFChars(jPath, nullptr);
+    const char* sp = env->GetStringUTFChars(jSpace, nullptr);
+    const char* dd = env->GetStringUTFChars(jDataDir, nullptr);
+    BirRuntimeConfig cfg{sp, p, dd, ""};
+    bir_runtime_init(&cfg);
+    char* av[2] = {const_cast<char*>(p), nullptr};
+    int rc = bir_runtime_exec_macho(p, 1, av);
+    env->ReleaseStringUTFChars(jPath, p);
+    env->ReleaseStringUTFChars(jSpace, sp);
+    env->ReleaseStringUTFChars(jDataDir, dd);
+    return rc;
+}
+
+} // extern "C"

@@ -7,11 +7,10 @@
 </p>
 
 <p align="center">
-  A rootless virtual space APK for arm64 Android phones that unpacks, loads, and runs decrypted ARM64 iOS <code>.ipa</code> apps natively — by dismantling and rebuilding the iOS user-space runtime layer by layer.
+  <strong>iOS Wine for ARM64 Android</strong> — a 100% native <strong>C++20 + ARM64 Assembly</strong> user-space compatibility layer that dismantles and rebuilds the iOS runtime stack to run decrypted ARM64 <code>.ipa</code> apps on Android without root or a VM.
 </p>
 
 <p align="center">
-  <a href="#getting-started">Getting started</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="docs/architecture.md">Design doc</a> ·
   <a href="docs/building.md">Building</a> ·
@@ -20,40 +19,24 @@
 
 ---
 
-## Why Berry IPA Runtime?
+## Tech Stack (Zero-Java Core)
 
-iOS is closed-source, so instead of relying on heavyweight emulation or a full VM, **Berry IPA Runtime** takes the **hybrid clean-room dismantling approach**:
-
-1. **Native ARM64 execution**: Modern Android phones and iPhones share the exact same ARM64 ISA — no CPU emulation needed.
-2. **Clean-room runtime by default**: Built-in ARM64 Mach-O/dyld loader, Darwin BSD + Mach IPC translation layer, ARM64 `objc_msgSend` Objective-C 2.0 runtime, and modular `CoreFoundation` / `Foundation` / `CoreGraphics` / `QuartzCore` / `UIKit` / `Metal → Vulkan` / `CoreAudio → AAudio` shims — zero Apple firmware required out of the box.
-3. **Optional iOS Runtime Base channel**: For complex commercial `.ipa` apps, users can optionally import a self-supplied decrypted iOS IPSW / `dyld_shared_cache` into a virtual space. This repository contains **zero** Apple proprietary code, binaries, or firmware.
+- **Core iOS Wine Engine (`core/`, ~95%)**: Pure **C++20 + ARM64 Assembly + CMake** — zero Java/JVM dependency. Directly compatible with iOS C/ObjC/`libc++` ABIs and open-source native building blocks (`libdispatch`, Skia, FreeType+HarfBuzz, SPIRV-Cross/Vulkan).
+- **Thin Android Shell (`android/`, ~5%)**: Minimal Android Activity + `SurfaceView` + NDK JNI (`ASurfaceControl`/`AHardwareBuffer`/`AAudio`) that calls `libbir_core` directly via CMake `externalNativeBuild`.
+- **Hybrid Clean-Room Strategy**: Clean-room shims out of the box (no Apple firmware required), plus an optional user-supplied `dyld_shared_cache` / IPSW base hook for complex commercial `.ipa` apps. Zero Apple proprietary assets in this repo.
 
 ## Architecture
 
-| Layer | Directory | Responsibility |
+| Subsystem | Directory | Responsibility |
 |---|---|---|
-| Virtual Space APK | `app/` | Material 3 Compose desktop, multi-space cloning, `.ipa` import, fullscreen `AppSessionActivity` |
-| Pure Kotlin Core | `shared/` | Safe ZIP, Binary (`bplist00`) & XML `Info.plist`, Apple `CgBI` PNG → RGBA converter, Mach-O 64/Fat + FairPlay `cryptid` inspector, iOS sandbox container store, IPSW/`dyld_shared_cache` importer |
-| ARM64 Runtime | `runtime/` | `bir` (`libbir_exec.so`): Mach-O 64-bit loader (4 KB/16 KB pages), dyld bind resolver, Darwin/Mach syscalls, ARM64 `objc_msgSend` + ObjC 2.0 + Foundation + UIKit/CG clean-room shims |
-| Display/Audio ABI | `protocol/` | Single ABI header `disp.h` shared by `bir` and Android JNI |
-| Android NDK Bridge | `native/` | `libbir_native.so`: 12-layer atomic `ASurfaceControl` + `AHardwareBuffer`, `AAudio` ring, non-blocking touch/gesture input pipes |
-
-## Getting Started
-
-```bash
-# 1. Run pure-Kotlin unit tests (bplist00, CgBI PNG, Mach-O, IPA, SpaceStore)
-./gradlew :shared:test
-
-# 2. Run real ARM64 Mach-O execution test in arm64 Docker (unprivileged nobody)
-bash tests/run-m1-docker.sh
-
-# 3. Build full runtime + NDK JNI + Android arm64 Debug APK
-bash build.sh
-# Output: build/berry-ipa-runtime-debug.apk
-```
-
-See [docs/building.md](docs/building.md) and [docs/architecture.md](docs/architecture.md) for details.
+| IPA / Binary Parsers | `core/ipa/` | `bplist00` & XML `Info.plist`, Apple `CgBI` PNG, ARM64/ARM64e Mach-O + FairPlay `cryptid`, `dyld_shared_cache` header |
+| Mach-O / dyld Loader | `core/loader/` | ARM64 Mach-O 64-bit & Fat loader (4 KB / 16 KB pages), GOT / chained fixups, symbol router |
+| Darwin / Mach Kernel | `core/kernel/` | `libSystem` BSD shims (`sysctlbyname`), Mach IPC (`mach_absolute_time`, `mach_port`), GCD (`libdispatch`) |
+| Objective-C 2.0 | `core/objc/` | ARM64 assembly `objc_msgSend` (`objc_msg_arm64.S`) + Class/SEL/Method/ARC runtime |
+| iOS Frameworks | `core/frameworks/` | Wine-style modular `Foundation`, `CoreGraphics`/`QuartzCore`, `UIKit`, `Metal → Vulkan` |
+| Standalone CLI | `core/cli/` | Native `bir` executable for Linux ARM64 / Docker / Android testing |
+| Android Host Shell | `android/` | Paper-thin APK shell + `ASurfaceControl` / `AAudio` JNI bridge |
 
 ## Acknowledgements
 
-Inspired by open-source Darwin/iOS compatibility research including [Darling](https://github.com/darlinghq/darling), [touchHLE](https://github.com/touchHLE/touchHLE), and [Cycada/Cider](https://www.cs.columbia.edu/~nieh/pubs/asplos2014_cider.pdf), and built in the sibling virtual-space architecture of [berry-hap-runtime](https://github.com/miuiadmin/berry-hap-runtime).
+Inspired by [Wine](https://www.winehq.org/), [Darling](https://github.com/darlinghq/darling), [touchHLE](https://github.com/touchHLE/touchHLE), and [Cycada/Cider](https://www.cs.columbia.edu/~nieh/pubs/asplos2014_cider.pdf).

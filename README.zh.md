@@ -7,11 +7,10 @@
 </p>
 
 <p align="center">
-  面向 arm64 Android 手机的 iPhone <code>.ipa</code> 应用虚拟空间：无需 Root，也不使用虚拟机，通过逐层拆解并洁净室补全 iOS 用户态运行栈，在 Android 原生 ARM64 CPU 上加载与运行已脱壳的 64 位 <code>.ipa</code> 应用。
+  <strong>面向 ARM64 Android 的「iOS Wine」</strong>：100% 纯原生 <strong>C++20 + ARM64 汇编</strong> 用户态兼容层，无需 Root、不使用虚拟机，将 iOS 运行环境逐层拆解并补齐，让 Android 手机原生运行已脱壳的 ARM64 <code>.ipa</code> 应用。
 </p>
 
 <p align="center">
-  <a href="#开始使用">开始使用</a> ·
   <a href="#分层架构">分层架构</a> ·
   <a href="docs/architecture.md">架构设计</a> ·
   <a href="docs/building.md">编译指南</a> ·
@@ -20,40 +19,24 @@
 
 ---
 
-## 核心思路
+## 技术栈定位（核心零 Java）
 
-iOS 并不开源，因此 **Berry IPA Runtime** 不走笨重的虚拟机路线，而是采用**「混合洁净室逐层拆补」**策略：
-
-1. **ARM64 指令集同构直跑**：现代 Android 手机与 iPhone 同属 ARM64，机器码无需指令集翻译；
-2. **默认纯洁净室运行栈**：自研 ARM64 Mach-O/dyld 加载器 → Darwin BSD + Mach IPC 翻译层 → 汇编级 `objc_msgSend` Objective-C 2.0 运行时 → 模块化 `CoreFoundation` / `Foundation` / `CoreGraphics` / `QuartzCore` / `UIKit` / `Metal → Vulkan` / `CoreAudio → AAudio` 洁净室实现，开箱不依赖任何 Apple 固件；
-3. **可选 iOS 系统底座通道**：面向复杂商业 `.ipa`，预留导入用户自备解密 iOS IPSW / `dyld_shared_cache` 的可选入口。本仓库**不包含**任何 Apple 专有代码、二进制或固件。
+- **iOS Wine 核心引擎（`core/`，约 95% 代码）**：**纯 C++20 + ARM64 汇编 + CMake**，彻底不依赖 Java / JVM。与 iOS 底层 C / Objective-C / `libc++` ABI 零阻抗，可直接对接开源 C/C++ 基建（Apple 开源 `libdispatch`、Skia、FreeType+HarfBuzz、SPIRV-Cross/Vulkan）。
+- **极薄 Android 壳（`android/`，约 5% 代码）**：只保留 Android 平台强制要求的 Activity、`SurfaceView` 与 NDK JNI（`ASurfaceControl` / `AHardwareBuffer` / `AAudio`），通过 CMake `externalNativeBuild` 直接链接 `core/`。
+- **混合洁净室策略**：默认纯洁净室运行（零 Apple 固件开箱可跑），同时预留用户自备 `dyld_shared_cache` / IPSW 底座通道。仓库不含任何 Apple 专有代码、固件或 `.ipa`。
 
 ## 分层架构
 
-| 层级 | 目录 | 核心职责 |
+| 子系统 | 目录 | 核心职责 |
 |---|---|---|
-| 虚拟空间桌面 APK | `app/` | Material 3 Compose 桌面、多开克隆空间、`.ipa` 导入、全屏 `AppSessionActivity` |
-| 纯 Kotlin 领域层 | `shared/` | 安全 ZIP、二进制(`bplist00`)与 XML `Info.plist`、Apple `CgBI` PNG 转标准 RGBA、Mach-O 64/Fat 与 FairPlay `cryptid` 探测、iOS 沙箱容器管理、IPSW/`dyld_shared_cache` 导入器 |
-| ARM64 用户态运行时 | `runtime/` | `bir`（`libbir_exec.so`）：Mach-O 64 位加载器（动态 4K/16K 页）、dyld 符号绑定、Darwin/Mach 系统调用、ARM64 `objc_msgSend` + ObjC 2.0 + Foundation + UIKit/CG 洁净室框架 |
-| 宿主协议 | `protocol/` | 唯一 ABI 头文件 `disp.h`（显示、音频、焦点退回） |
-| Android NDK 桥接 | `native/` | `libbir_native.so`：12 层原子 `ASurfaceControl` + `AHardwareBuffer`、`AAudio` 共享环、非阻塞触摸与手势管道 |
-
-## 开始使用
-
-```bash
-# 1. 运行纯 Kotlin 领域层单测（bplist00、CgBI PNG、Mach-O、IPA、SpaceStore）
-./gradlew :shared:test
-
-# 2. 在 arm64 Docker 非特权沙箱中实跑真实 ARM64 Mach-O 二进制集成测试
-bash tests/run-m1-docker.sh
-
-# 3. 一键编译运行时 + Android NDK JNI + arm64 Debug APK
-bash build.sh
-# 产物：build/berry-ipa-runtime-debug.apk
-```
-
-详细构建与设计文档见 [docs/building.md](docs/building.md) 与 [docs/architecture.md](docs/architecture.md)。
+| IPA / 二进制解析 | `core/ipa/` | `bplist00` & XML `Info.plist`、Apple `CgBI` PNG、ARM64/ARM64e Mach-O 与 FairPlay `cryptid`、`dyld_shared_cache` 校验 |
+| Mach-O / dyld 加载器 | `core/loader/` | ARM64 Mach-O 64-bit / Fat 装载（动态 4K/16K 页）、GOT / Chained Fixups 绑定、dyld 符号总路由 |
+| Darwin / Mach 内核层 | `core/kernel/` | `libSystem` BSD 兼容（`sysctlbyname`）、Mach IPC（`mach_absolute_time`、`mach_port`）、GCD（`libdispatch`） |
+| Objective-C 2.0 | `core/objc/` | ARM64 汇编 `objc_msgSend`（`objc_msg_arm64.S`）+ 类/SEL/ARC 运行时 |
+| iOS 框架补全 | `core/frameworks/` | Wine 风格模块化：`Foundation`、`CoreGraphics`/`QuartzCore`、`UIKit`、`Metal → Vulkan` |
+| 独立命令行 | `core/cli/` | 原生 `bir` CLI，可在 Linux ARM64 / Docker / Android 独立测试 |
+| Android 极薄宿主壳 | `android/` | 最小 APK 壳 + `ASurfaceControl` / `AAudio` NDK JNI 桥 |
 
 ## 致谢
 
-架构设计受开源 Darwin/iOS 兼容研究项目 [Darling](https://github.com/darlinghq/darling)、[touchHLE](https://github.com/touchHLE/touchHLE)、[Cycada/Cider](https://www.cs.columbia.edu/~nieh/pubs/asplos2014_cider.pdf) 启发，并与姊妹项目 [berry-hap-runtime](https://github.com/miuiadmin/berry-hap-runtime) 共享虚拟空间工程范式。
+架构思路受 [Wine](https://www.winehq.org/)、[Darling](https://github.com/darlinghq/darling)、[touchHLE](https://github.com/touchHLE/touchHLE) 与 [Cycada/Cider](https://www.cs.columbia.edu/~nieh/pubs/asplos2014_cider.pdf) 启发。
