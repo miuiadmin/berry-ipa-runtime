@@ -106,6 +106,7 @@ void* objc_alloc_object(ObjcClass* cls) {
     if (cls->name == "UIView" || cls->name == "UIWindow" || cls->name == "UILabel" ||
         cls->name == "UIImageView" || cls->name == "UIControl" || cls->name == "UIButton" ||
         cls->name == "UIScrollView" || cls->name == "UITableView" ||
+        cls->name == "UITableViewCell" ||
         cls->name == "UITextField" || cls->name == "UISwitch" ||
         cls->name == "UIActivityIndicatorView") {
         auto* v = new BirViewObj(); v->hdr.isa = cls; v->hdr.kind = 3; return v;

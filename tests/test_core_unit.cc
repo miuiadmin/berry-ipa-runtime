@@ -1003,6 +1003,355 @@ int main() {
     CHECK(ctr38[0] > 40 && ctr38[1] > 40 && ctr38[2] > 40 && ctr38[3] == 255,
           "Metal M13 regression Gouraud triangle at center (8,8)");
 
-    printf("[bir_unit_tests] ALL 38 M13 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 39. NSMutableURLRequest (POST + X-Berry + HTTPBody) + RFC 9112 Chunked HTTP/1.1 + NSHTTPURLResponse -allHeaderFields
+    {
+        int cfd = socket(AF_INET, SOCK_STREAM, 0);
+        int copt = 1; setsockopt(cfd, SOL_SOCKET, SO_REUSEADDR, &copt, sizeof(copt));
+        sockaddr_in csa{}; csa.sin_family = AF_INET; csa.sin_addr.s_addr = htonl(INADDR_LOOPBACK); csa.sin_port = 0;
+        CHECK(bind(cfd, reinterpret_cast<sockaddr*>(&csa), sizeof(csa)) == 0 && listen(cfd, 2) == 0,
+              "bind chunked http test server");
+        socklen_t cslen = sizeof(csa);
+        getsockname(cfd, reinterpret_cast<sockaddr*>(&csa), &cslen);
+        uint16_t cport = ntohs(csa.sin_port);
+
+        struct ChunkServerArgs { int listen_fd; std::string received_req; };
+        ChunkServerArgs srv_args{cfd, ""};
+        pthread_t cth{};
+        pthread_create(&cth, nullptr, [](void* p) -> void* {
+            auto* a = static_cast<ChunkServerArgs*>(p);
+            int c = accept(a->listen_fd, nullptr, nullptr);
+            if (c >= 0) {
+                char rb[1024];
+                std::string acc;
+                for (int tries = 0; tries < 32; ++tries) {
+                    ssize_t n = recv(c, rb, sizeof(rb), 0);
+                    if (n <= 0) break;
+                    acc.append(rb, static_cast<size_t>(n));
+                    size_t he = acc.find("\r\n\r\n");
+                    if (he != std::string::npos) {
+                        size_t need_body = 19; // strlen("{\"hello\":\"chunked\"}")
+                        if (acc.size() >= he + 4 + need_body) break;
+                    }
+                }
+                a->received_req = acc;
+                const char* rep =
+                    "HTTP/1.1 201 Created\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "X-Server-Tag: BerryChunked\r\n"
+                    "Content-Type: text/plain\r\n"
+                    "Connection: close\r\n"
+                    "\r\n"
+                    "5;ext=1\r\n"
+                    "Hello\r\n"
+                    "9\r\n"
+                    " M14-TLS!\r\n"
+                    "0\r\n"
+                    "\r\n";
+                (void)send(c, rep, strlen(rep), 0);
+                close(c);
+            }
+            return nullptr;
+        }, &srv_args);
+
+        static std::atomic<int> g_m14_code{0};
+        static std::atomic<bool> g_m14_done{false};
+        static std::string g_m14_body;
+        static std::string g_m14_hdr_tag;
+        static std::string g_m14_hdr_te;
+        g_m14_code.store(0); g_m14_done.store(false);
+        g_m14_body.clear(); g_m14_hdr_tag.clear(); g_m14_hdr_te.clear();
+
+        struct M14HttpBlkDesc { uintptr_t r, sz; } m14_hdesc{0, 40};
+        struct M14HttpBlk { void* isa; int32_t f, r; void (*invoke)(void*, void*, void*, void*); M14HttpBlkDesc* d; };
+        M14HttpBlk m14Blk{
+            bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+            +[](void*, void* data, void* resp, void*) {
+                if (resp) {
+                    auto scImp = reinterpret_cast<int64_t (*)(void*, const char*)>(
+                        bir_objc_lookup_imp(resp, "statusCode"));
+                    if (scImp) g_m14_code.store(static_cast<int>(scImp(resp, "statusCode")));
+                    auto allHdrImp = reinterpret_cast<void* (*)(void*, const char*)>(
+                        bir_objc_lookup_imp(resp, "allHeaderFields"));
+                    if (allHdrImp) {
+                        void* hdrDict = allHdrImp(resp, "allHeaderFields");
+                        if (hdrDict) {
+                            auto getK = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+                                bir_objc_lookup_imp(hdrDict, "objectForKey:"));
+                            auto cfStr = reinterpret_cast<void* (*)(void*, const char*, uint32_t)>(
+                                bir_resolve_symbol("_CFStringCreateWithCString"));
+                            if (getK && cfStr) {
+                                void* vTag = getK(hdrDict, "objectForKey:", cfStr(nullptr, "x-server-tag", 0));
+                                void* vTe  = getK(hdrDict, "objectForKey:", cfStr(nullptr, "transfer-encoding", 0));
+                                if (vTag) g_m14_hdr_tag = bir::nsstring_to_cstr(vTag);
+                                if (vTe)  g_m14_hdr_te  = bir::nsstring_to_cstr(vTe);
+                            }
+                        }
+                    }
+                }
+                if (data) {
+                    auto bImp = reinterpret_cast<const void* (*)(void*, const char*)>(
+                        bir_objc_lookup_imp(data, "bytes"));
+                    auto lImp = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+                        bir_objc_lookup_imp(data, "length"));
+                    if (bImp && lImp) {
+                        g_m14_body.assign(static_cast<const char*>(bImp(data, "bytes")),
+                                          static_cast<size_t>(lImp(data, "length")));
+                    }
+                }
+                g_m14_done.store(true);
+            }, &m14_hdesc
+        };
+
+        void* mutReqCls = getCls("NSMutableURLRequest");
+        CHECK(mutReqCls != nullptr, "NSMutableURLRequest class registered");
+        char m14_url[128];
+        snprintf(m14_url, sizeof(m14_url), "http://127.0.0.1:%u/api/m14", cport);
+        void* postUrl = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, m14_url, 0));
+        auto reqWithUrlImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(mutReqCls, "requestWithURL:"));
+        void* mreq = reqWithUrlImp(mutReqCls, "requestWithURL:", postUrl);
+        auto setMethImp = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(mreq, "setHTTPMethod:"));
+        auto setHdrImp = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(mreq, "setValue:forHTTPHeaderField:"));
+        auto setBodyImp = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(mreq, "setHTTPBody:"));
+        const char* post_payload = "{\"hello\":\"chunked\"}";
+        setMethImp(mreq, "setHTTPMethod:", cfCreate(nullptr, "POST", 0));
+        setHdrImp(mreq, "setValue:forHTTPHeaderField:", cfCreate(nullptr, "WineM14", 0), cfCreate(nullptr, "X-Berry", 0));
+        setBodyImp(mreq, "setHTTPBody:", mkData(nsDataCls, "dataWithBytes:length:", post_payload, strlen(post_payload)));
+
+        auto dtReqImp = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(sess, "dataTaskWithRequest:completionHandler:"));
+        void* ctask = dtReqImp(sess, "dataTaskWithRequest:completionHandler:", mreq, &m14Blk);
+        resImp(ctask, "resume");
+        for (int i = 0; i < 200 && !g_m14_done.load(); ++i) usleep(5000);
+        pthread_join(cth, nullptr);
+        close(cfd);
+
+        CHECK(g_m14_done.load() && g_m14_code.load() == 201, "NSMutableURLRequest POST returned 201");
+        CHECK(srv_args.received_req.rfind("POST /api/m14 HTTP/1.1", 0) == 0, "HTTP/1.1 POST request line sent");
+        CHECK(srv_args.received_req.find("X-Berry: WineM14") != std::string::npos, "custom X-Berry header sent");
+        CHECK(srv_args.received_req.find(post_payload) != std::string::npos, "POST HTTPBody transmitted");
+        CHECK(g_m14_body == "Hello M14-TLS!", "RFC 9112 Transfer-Encoding: chunked decoded cleanly");
+        CHECK(g_m14_hdr_tag == "BerryChunked" && g_m14_hdr_te == "chunked",
+              "NSHTTPURLResponse -allHeaderFields parsed lowercase response headers");
+    }
+
+    // 40. Real UITableView + UITableViewDataSource + UITableViewDelegate + CoreGraphics + Row Selection
+    {
+        static int g_tbl_sel_hits = 0;
+        static int64_t g_tbl_sel_row = -1;
+        static int64_t g_tbl_sel_sec = -1;
+        g_tbl_sel_hits = 0; g_tbl_sel_row = -1; g_tbl_sel_sec = -1;
+
+        void* tblCtrlCls = allocPair(nsObjCls, "TableTestController", 0);
+        auto numRowsFn = +[](void*, const char*, void*, int64_t) -> int64_t { return 3; };
+        auto cellForRowFn = +[](void*, const char*, void* tv, void* ipObj) -> void* {
+            auto getClsFn = reinterpret_cast<void* (*)(const char*)>(bir_resolve_symbol("_objc_getClass"));
+            auto cfStrFn = reinterpret_cast<void* (*)(void*, const char*, uint32_t)>(
+                bir_resolve_symbol("_CFStringCreateWithCString"));
+            void* reuseId = cfStrFn(nullptr, "RowCell", 0);
+            auto deqImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+                bir_objc_lookup_imp(tv, "dequeueReusableCellWithIdentifier:"));
+            void* cell = deqImp ? deqImp(tv, "dequeueReusableCellWithIdentifier:", reuseId) : nullptr;
+            if (!cell) {
+                void* cellCls = getClsFn("UITableViewCell");
+                auto cAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(cellCls, "alloc"));
+                void* rawCell = cAlloc(cellCls, "alloc");
+                auto cInit = reinterpret_cast<void* (*)(void*, const char*, int64_t, void*)>(
+                    bir_objc_lookup_imp(rawCell, "initWithStyle:reuseIdentifier:"));
+                cell = cInit(rawCell, "initWithStyle:reuseIdentifier:", 0, reuseId);
+            }
+            auto rImp = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(ipObj, "row"));
+            int64_t r = rImp ? rImp(ipObj, "row") : 0;
+            char tbuf[32];
+            snprintf(tbuf, sizeof(tbuf), "ROW-%lld", static_cast<long long>(r));
+            auto tlImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(cell, "textLabel"));
+            void* tl = tlImp ? tlImp(cell, "textLabel") : nullptr;
+            if (tl) {
+                auto stImp = reinterpret_cast<void (*)(void*, const char*, void*)>(bir_objc_lookup_imp(tl, "setText:"));
+                if (stImp) stImp(tl, "setText:", cfStrFn(nullptr, tbuf, 0));
+            }
+            return cell;
+        };
+        auto didSelectFn = +[](void*, const char*, void*, void* ipObj) {
+            auto rImp = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(ipObj, "row"));
+            auto sImp = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(ipObj, "section"));
+            g_tbl_sel_row = rImp ? rImp(ipObj, "row") : -1;
+            g_tbl_sel_sec = sImp ? sImp(ipObj, "section") : -1;
+            g_tbl_sel_hits++;
+        };
+        addMeth(tblCtrlCls, "tableView:numberOfRowsInSection:", reinterpret_cast<void*>(numRowsFn), "q@:@q");
+        addMeth(tblCtrlCls, "tableView:cellForRowAtIndexPath:", reinterpret_cast<void*>(cellForRowFn), "@@:@@");
+        addMeth(tblCtrlCls, "tableView:didSelectRowAtIndexPath:", reinterpret_cast<void*>(didSelectFn), "v@:@@");
+        void* tblCtrl = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(tblCtrlCls));
+
+        void* tvCls = getCls("UITableView");
+        CHECK(tvCls && getCls("UITableViewCell"), "UITableView & UITableViewCell registered");
+        auto tvAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(tvCls, "alloc"));
+        auto* tv = static_cast<bir::BirViewObj*>(tvAlloc(tvCls, "alloc"));
+        auto tvInit = reinterpret_cast<void* (*)(void*, const char*, double, double, double, double, int64_t)>(
+            bir_objc_lookup_imp(tv, "initWithFrame:style:"));
+        tvInit(tv, "initWithFrame:style:", 0.0, 0.0, 320.0, 240.0, 0);
+        auto tvSetRh = reinterpret_cast<void (*)(void*, const char*, double)>(bir_objc_lookup_imp(tv, "setRowHeight:"));
+        auto tvSetDs = reinterpret_cast<void (*)(void*, const char*, void*)>(bir_objc_lookup_imp(tv, "setDataSource:"));
+        auto tvSetDel = reinterpret_cast<void (*)(void*, const char*, void*)>(bir_objc_lookup_imp(tv, "setDelegate:"));
+        auto tvReload = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(tv, "reloadData"));
+        tvSetRh(tv, "setRowHeight:", 60.0);
+        tvSetDs(tv, "setDataSource:", tblCtrl);
+        tvSetDel(tv, "setDelegate:", tblCtrl);
+
+        auto* tblWin = static_cast<bir::BirViewObj*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(getCls("UIWindow"))));
+        tblWin->frame = {0, 0, 320, 240};
+        tblWin->subviews.push_back(tv);
+        bir::uikit_set_key_window(tblWin);
+
+        tvReload(tv, "reloadData");
+        CHECK(tv->subviews.size() == 3, "UITableView reloadData laid out 3 child UITableViewCells");
+        CHECK(tv->subviews[0]->frame.y == 0.0 && tv->subviews[1]->frame.y == 60.0 && tv->subviews[2]->frame.y == 120.0 &&
+              tv->subviews[1]->frame.w == 320.0 && tv->subviews[1]->frame.h == 60.0,
+              "UITableView cell frames stacked vertically at rowHeight=60");
+        auto tlGetImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(tv->subviews[1], "textLabel"));
+        auto* row1Lbl = static_cast<bir::BirViewObj*>(tlGetImp(tv->subviews[1], "textLabel"));
+        CHECK(row1Lbl && row1Lbl->text == "ROW-1", "UITableViewCell row #1 textLabel == ROW-1");
+
+        std::vector<uint8_t> tblFb(320 * 240 * 4, 0);
+        bir::cg_paint_view_tree(tblFb.data(), 320 * 4, 320, 240, tblWin, 0, 0);
+        int row1_white = 0;
+        for (int y = 60; y < 120; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                const uint8_t* p = tblFb.data() + (static_cast<size_t>(y) * 320u + static_cast<size_t>(x)) * 4u;
+                if (p[0] == 255 && p[1] == 255 && p[2] == 255 && p[3] == 255) ++row1_white;
+            }
+        }
+        CHECK(row1_white > 20, "CoreGraphics rendered UITableViewCell textLabel pixels in row #1");
+
+        CHECK(bir::uikit_dispatch_touch(160, 90), "touch on row #1 hit UITableViewCell");
+        CHECK(g_tbl_sel_hits == 1 && g_tbl_sel_row == 1 && g_tbl_sel_sec == 0,
+              "UITableViewDelegate didSelectRowAtIndexPath received row==1 section==0");
+        auto selIpImp = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(tv, "indexPathForSelectedRow"));
+        void* selIp = selIpImp ? selIpImp(tv, "indexPathForSelectedRow") : nullptr;
+        CHECK(selIp && ipRow(selIp, "row") == 1 && ipSec(selIp, "section") == 0,
+              "UITableView indexPathForSelectedRow matches row==1");
+    }
+
+    // 41. CoreText (CTFontCreateWithName + NSAttributedString + CTLineCreateWithAttributedString + Bounds + CTLineDraw)
+    {
+        auto ctFontNew = reinterpret_cast<void* (*)(const void*, double, const void*)>(
+            bir_resolve_symbol("_CTFontCreateWithName"));
+        auto ctFontSize = reinterpret_cast<double (*)(const void*)>(
+            bir_resolve_symbol("_CTFontGetSize"));
+        auto ctLineNew = reinterpret_cast<void* (*)(const void*)>(
+            bir_resolve_symbol("_CTLineCreateWithAttributedString"));
+        auto ctLineBounds = reinterpret_cast<double (*)(const void*, double*, double*, double*)>(
+            bir_resolve_symbol("_CTLineGetTypographicBounds"));
+        auto ctLineDraw = reinterpret_cast<void (*)(const void*, void*)>(
+            bir_resolve_symbol("_CTLineDraw"));
+        auto* kFontAttrKeyPtr = static_cast<void**>(bir_resolve_symbol("_kCTFontAttributeName"));
+        CHECK(ctFontNew && ctFontSize && ctLineNew && ctLineBounds && ctLineDraw && kFontAttrKeyPtr && *kFontAttrKeyPtr,
+              "CoreText symbols resolved");
+
+        void* ctFont = ctFontNew(cfCreate(nullptr, "Helvetica", 0), 24.0, nullptr);
+        CHECK(ctFont && ctFontSize(ctFont) == 24.0, "CTFontCreateWithName + CTFontGetSize == 24.0");
+
+        void* mutDictCls = getCls("NSMutableDictionary");
+        auto dictMakeImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mutDictCls, "dictionary"));
+        void* attrDict = dictMakeImp(mutDictCls, "dictionary");
+        auto dictSetImp = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(attrDict, "setObject:forKey:"));
+        dictSetImp(attrDict, "setObject:forKey:", ctFont, *kFontAttrKeyPtr);
+
+        void* asCls = getCls("NSAttributedString");
+        CHECK(asCls != nullptr, "NSAttributedString registered");
+        auto asAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(asCls, "alloc"));
+        void* rawAs = asAlloc(asCls, "alloc");
+        auto asInit = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(rawAs, "initWithString:attributes:"));
+        void* attrStr = asInit(rawAs, "initWithString:attributes:", cfCreate(nullptr, "BerryCT", 0), attrDict);
+        auto asStrImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(attrStr, "string"));
+        auto asLenImp = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(attrStr, "length"));
+        CHECK(attrStr && strcmp(bir::nsstring_to_cstr(asStrImp(attrStr, "string")), "BerryCT") == 0 &&
+              asLenImp(attrStr, "length") == 7, "NSAttributedString -string & -length");
+
+        void* ctLine = ctLineNew(attrStr);
+        double asc = 0.0, desc = 0.0, lead = 0.0;
+        double lineW = ctLineBounds(ctLine, &asc, &desc, &lead);
+        CHECK(ctLine && lineW > 0.0 && asc > 0.0 && desc >= 0.0, "CTLineGetTypographicBounds > 0");
+
+        std::vector<uint8_t> ctFb(256 * 64 * 4, 0);
+        void* ctCtx = cgCreate(ctFb.data(), 256, 64, 8, 256 * 4, nullptr, 0);
+        ctLineDraw(ctLine, ctCtx);
+        cgRel(ctCtx);
+
+        int ct_lit_px = 0;
+        for (size_t i = 0; i < ctFb.size(); i += 4) {
+            if (ctFb[i + 3] > 0 && (ctFb[i] > 0 || ctFb[i + 1] > 0 || ctFb[i + 2] > 0)) ++ct_lit_px;
+        }
+        CHECK(ct_lit_px > 20, "CTLineDraw rasterized non-zero text pixels into CGBitmapContext");
+    }
+
+    // 42. Swift Concurrency/Metadata ABI + NSPropertyListSerialization parsing real bplist00 NSData
+    {
+        auto swSlowAlloc = reinterpret_cast<void* (*)(size_t, size_t)>(bir_resolve_symbol("_swift_slowAlloc"));
+        auto swSlowDealloc = reinterpret_cast<void (*)(void*, size_t, size_t)>(bir_resolve_symbol("_swift_slowDealloc"));
+        auto swTaskAlloc = reinterpret_cast<void* (*)(size_t)>(bir_resolve_symbol("_swift_task_alloc"));
+        auto swTaskDealloc = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_swift_task_dealloc"));
+        struct SwTaskPair { void* task; void* ctx; };
+        auto swTaskCreate = reinterpret_cast<SwTaskPair (*)(size_t, const void*, const void*, void*, void*)>(
+            bir_resolve_symbol("_swift_task_create"));
+        auto swCurTask = reinterpret_cast<void* (*)()>(bir_resolve_symbol("_swift_getCurrentAsyncTask"));
+        auto swIsUnique = reinterpret_cast<bool (*)(void*)>(
+            bir_resolve_symbol("_swift_isUniquelyReferenced_nonNull_native"));
+        CHECK(swSlowAlloc && swSlowDealloc && swTaskAlloc && swTaskDealloc &&
+              swTaskCreate && swCurTask && swIsUnique,
+              "Swift 5.5-6.0 Concurrency/Metadata ABI symbols resolved");
+
+        void* slowMem = swSlowAlloc(128, 31);
+        CHECK(slowMem != nullptr && (reinterpret_cast<uintptr_t>(slowMem) & 31u) == 0u,
+              "swift_slowAlloc 32-byte aligned");
+        static_cast<uint8_t*>(slowMem)[0] = 0x5Au;
+        CHECK(static_cast<uint8_t*>(slowMem)[0] == 0x5Au, "swift_slowAlloc writable");
+        swSlowDealloc(slowMem, 128, 31);
+
+        SwTaskPair tp = swTaskCreate(0, nullptr, nullptr, nullptr, nullptr);
+        CHECK(tp.task != nullptr && tp.ctx != nullptr && swCurTask() == tp.task,
+              "swift_task_create & swift_getCurrentAsyncTask");
+
+        void* taskMem = swTaskAlloc(256);
+        CHECK(taskMem != nullptr && (reinterpret_cast<uintptr_t>(taskMem) & 15u) == 0u,
+              "swift_task_alloc 16-byte aligned");
+        static_cast<uint8_t*>(taskMem)[255] = 0xA5u;
+        CHECK(static_cast<uint8_t*>(taskMem)[255] == 0xA5u, "swift_task_alloc writable");
+        swTaskDealloc(taskMem);
+
+        void* uniqObj = swAlloc(reinterpret_cast<const void*>(0x5678), 48, 15);
+        CHECK(uniqObj && swIsUnique(uniqObj), "swift_isUniquelyReferenced_nonNull_native true for rc==1");
+        swRet(uniqObj);
+        CHECK(!swIsUnique(uniqObj), "swift_isUniquelyReferenced_nonNull_native false for rc==2");
+        swRel(uniqObj);
+        CHECK(swIsUnique(uniqObj), "swift_isUniquelyReferenced_nonNull_native true after release");
+        swRel(uniqObj);
+
+        void* plCls = getCls("NSPropertyListSerialization");
+        CHECK(plCls != nullptr, "NSPropertyListSerialization class registered");
+        auto plParseImp = reinterpret_cast<void* (*)(void*, const char*, void*, uint64_t, uint64_t*, void**)>(
+            bir_objc_lookup_imp(plCls, "propertyListWithData:options:format:error:"));
+        CHECK(plParseImp != nullptr, "NSPropertyListSerialization +propertyListWithData:options:format:error: resolved");
+        void* bpData = mkData(nsDataCls, "dataWithBytes:length:", bp.data(), bp.size());
+        uint64_t plFmt = 0;
+        void* plErr = nullptr;
+        void* plDict = plParseImp(plCls, "propertyListWithData:options:format:error:", bpData, 0, &plFmt, &plErr);
+        CHECK(plDict != nullptr && plErr == nullptr && plFmt == 200u,
+              "NSPropertyListSerialization parsed bplist00 format==200");
+        auto plGetImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(plDict, "objectForKey:"));
+        void* plBid = plGetImp ? plGetImp(plDict, "objectForKey:", cfCreate(nullptr, "CFBundleIdentifier", 0)) : nullptr;
+        CHECK(plBid && strcmp(bir::nsstring_to_cstr(plBid), "com.berry.ioswine") == 0,
+              "NSPropertyListSerialization bplist00 NSDictionary CFBundleIdentifier match");
+    }
+
+    printf("[bir_unit_tests] ALL 42 M14 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

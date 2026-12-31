@@ -31,14 +31,17 @@ set(BIR_CORE_SOURCES
     core/objc/objc_sections.cc
     core/objc/blocks.cc
     core/swift/swift_runtime.cc
+    core/swift/swift_stdlib_ext.cc
     core/frameworks/corefoundation.cc
     core/frameworks/foundation.cc
     core/frameworks/foundation_ext.cc
     core/frameworks/foundation_kvc.cc
     core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
+    core/frameworks/coretext_ttf.cc
     core/frameworks/uikit.cc
     core/frameworks/uikit_controls.cc
+    core/frameworks/uikit_table.cc
     core/frameworks/quartzcore_anim.cc
     core/frameworks/metal_vk.cc
     core/frameworks/coreaudio.cc
