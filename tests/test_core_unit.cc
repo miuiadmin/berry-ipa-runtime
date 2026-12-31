@@ -432,13 +432,13 @@ int main() {
     void* cb = cmdBufImp(mq, "commandBuffer");
     auto encImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
         bir_objc_lookup_imp(cb, "renderCommandEncoderWithDescriptor:"));
-    void* enc = encImp(cb, "renderCommandEncoderWithDescriptor:", nullptr);
+    void* mtlEnc = encImp(cb, "renderCommandEncoderWithDescriptor:", nullptr);
     auto drawImp = reinterpret_cast<void (*)(void*, const char*, uint64_t, uint64_t, uint64_t)>(
-        bir_objc_lookup_imp(enc, "drawPrimitives:vertexStart:vertexCount:"));
-    auto endImp = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(enc, "endEncoding"));
+        bir_objc_lookup_imp(mtlEnc, "drawPrimitives:vertexStart:vertexCount:"));
+    auto endImp = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(mtlEnc, "endEncoding"));
     auto comImp = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(cb, "commit"));
-    drawImp(enc, "drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
-    endImp(enc, "endEncoding");
+    drawImp(mtlEnc, "drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+    endImp(mtlEnc, "endEncoding");
     comImp(cb, "commit");
 
     // 24. 真实环回 POSIX TCP HTTP/1.1 -> NSURLSession dataTaskWithURL:completionHandler: -> Apple Block 回调
@@ -466,7 +466,7 @@ int main() {
     static std::string g_http_body;
     struct HttpBlkDesc { uintptr_t r, sz; } hdesc{0, 40};
     struct HttpBlk { void* isa; int32_t f, r; void (*invoke)(void*, void*, void*, void*); HttpBlkDesc* d; };
-    HttpBlk hblk{bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+    HttpBlk httpBlk{bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
                  +[](void*, void* data, void* resp, void*) {
                      if (resp) {
                          auto scImp = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(resp, "statusCode"));
@@ -488,7 +488,7 @@ int main() {
     auto dtImp = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
         bir_objc_lookup_imp(sess, "dataTaskWithURL:completionHandler:"));
     void* reqUrl = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, url_buf, 0));
-    void* task = dtImp(sess, "dataTaskWithURL:completionHandler:", reqUrl, &hblk);
+    void* task = dtImp(sess, "dataTaskWithURL:completionHandler:", reqUrl, &httpBlk);
     auto resImp = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(task, "resume"));
     resImp(task, "resume");
     for (int i = 0; i < 200 && !g_http_done.load(); i++) usleep(5000);

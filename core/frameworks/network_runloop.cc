@@ -260,8 +260,8 @@ void* imp_Sess_dataTaskWithReq(void*, const char*, void* req, void* blk) {
     auto* t = new BirDataTaskObj();
     t->hdr.isa = g_task_cls;
     t->req = static_cast<BirRequestObj*>(req);
-    auto bcopy = reinterpret_cast<void* (*)(const void*)>(bir_resolve_symbol("_Block_copy"));
-    t->completion_block = (blk && bcopy) ? bcopy(blk) : blk;
+    auto blk_copy = reinterpret_cast<void* (*)(const void*)>(bir_resolve_symbol("_Block_copy"));
+    t->completion_block = (blk && blk_copy) ? blk_copy(blk) : blk;
     return t;
 }
 
