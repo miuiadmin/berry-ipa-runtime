@@ -17,9 +17,10 @@
    - 顶栏使用 `LargeTopAppBar` / `CenterAlignedTopAppBar` + `exitUntilCollapsedScrollBehavior`；
    - 空间切换与状态过滤使用 M3 `FilterChip` / `SingleChoiceSegmentedButtonRow`；
    - 主入口使用 `ExtendedFloatingActionButton`；
-   - 设置、空间管理、应用长按操作**统一使用圆角 `ModalBottomSheet`**（避免老式生硬弹窗堆砌）；
-   - 应用图标使用 iOS Squircle 风格圆角（`20.dp`–`24.dp`）+ Tonal 容器卡片（`24.dp`–`28.dp`），状态切换与启动遮罩统一使用 Spring 弹性过渡动画；
-   - 中英双语资源齐全（`values/strings.xml` + `values-zh-rCN/strings.xml`），文案简洁自然、无工程师调试黑话暴露给普通用户。
+   - **设置页必须为独立全屏页面（`SettingsActivity`），严禁使用悬浮 `ModalBottomSheet` 承接设置页**；应用长按管理与兼容审计可使用圆角 `ModalBottomSheet`；
+   - 应用图标统一使用 **Berry 3 浏览器同款纯白底深蓝线稿莓果 Adaptive Icon**（含 Android 13+ `<monochrome>` 主题层与多密度 mipmap PNG）；
+   - 应用图标卡片使用 iOS Squircle 风格圆角（`20.dp`–`24.dp`）+ Tonal 容器卡片（`24.dp`–`28.dp`），状态切换与启动遮罩统一使用 Spring 弹性过渡动画；
+   - **默认界面语言为简体中文**（`values/strings.xml` 为简体中文），并在全屏设置页提供 **简体中文 / 繁體中文 / English** 实时切换，文案简洁自然、无工程师调试黑话暴露给普通用户。
 
 ## 三、目录边界（Wine 模块化分层）
 - `core/ipa/`：安全 ZIP、`bplist00` + XML Plist、Apple `CgBI` PNG、ARM64/ARM64e Mach-O 与 FairPlay `cryptid` 检查、`dyld_shared_cache` 校验。
