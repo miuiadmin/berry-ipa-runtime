@@ -43,9 +43,9 @@
 +-----------------------------------------------------------------------------+
 ```
 
-## 3. v1.0.0 GA CI 验证基线（75/75 项 C++20 单元测试 + 6 项原生 ARM64 CI 门禁）
+## 3. v1.4.0 CI 验证基线（96/96 项 C++20 单元测试 + 6 项原生 ARM64 CI 门禁）
 
-- **75/75 项 C++20 单元测试（`bir_unit_tests`）**：在 `-Wall -Wextra -Werror` 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量编译通过，覆盖 IPA/CgBI/Plist、Mach-O/Chained Fixups/多动态库 `@rpath`/Wine 中继桩、Darwin 系统调用与 `libSystem` ABI、`libobjc`（Associated Objects/Swizzling/ARC Weak）、Swift 5/6（Concurrency + mangled `String`/集合桥接）、Foundation/CoreData/Archiver/Reachability、`libsqlite3`、CoreGraphics/CoreText/CoreImage、UIKit（Auto Layout/`UIStackView`/`UITableView`/`UICollectionView`/`UITabBarController`/手势）、Metal → Vulkan 1.3 SPIR-V / OpenGL ES、AVPlayer/CoreAudio、CoreMotion/Haptics、Commercial Kits、AES-128/HMAC-SHA256/`libz` 以及 `libc++abi`/`libiconv`/`libxml2`。
+- **96/96 项 C++20 单元测试（`bir_unit_tests`, v1.4.0）**：在 `-Wall -Wextra -Werror` 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量编译通过，覆盖 IPA/CgBI/Plist、Mach-O/Chained Fixups/多动态库 `@rpath`/Wine 中继桩、Darwin 系统调用与 `libSystem` ABI、`libobjc`（Associated Objects/Swizzling/ARC Weak）、Swift 5/6（Concurrency + mangled `String`/集合桥接 + **SwiftUI→UIKit 桥接、Swift 标准库 mangled 操作与 Metadata/Witness、Swift Foundation 覆盖层 + Combine 引擎、Dispatch/`os` 覆盖层**）、Foundation/CoreData/Archiver/Reachability、`libsqlite3`、CoreGraphics/CoreText/CoreImage、UIKit（Auto Layout/`UIStackView`/`UITableView`/`UICollectionView`/`UITabBarController`/手势）、Metal → Vulkan 1.3 SPIR-V / OpenGL ES、AVPlayer/CoreAudio、CoreMotion/Haptics、Commercial Kits、AES-128/HMAC-SHA256/`libz` 以及 `libc++abi`/`libiconv`/`libxml2`。
 - **全部 6 项原生 ARM64 Docker 非特权（`nobody`）CI 门禁（`tests/run-arm64-docker.sh`）**：
   1. **门禁 #1 — Console Mach-O**（`tests/gen_macho_test.py`）：加载真实 64-bit ARM64 Mach-O，经 `bir` 验证 `_objc_msgSend` + `NSString` + `NSLog` 控制台输出。
   2. **门禁 #2 — 2-Frame 交互式 `UIButton` 触摸 + `CgBI`**（`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`）：打包真实 `BerryUIKitDemo.ipa`，解码 Apple `CgBI` PNG、光栅化第 1 帧、注入合成触摸触发 `UIButton` 回调并校验第 2 帧宿主像素变化。
@@ -79,7 +79,8 @@
 | **M18** | OpenGL ES/`EAGLContext` 与 `libc++abi`/`libiconv`/`libxml2` | `core/frameworks/` (`opengles_eagl.cc`, `cf_ext_transforms.cc`), `core/kernel/darwin_cxx_xml_iconv.cc` | OpenGL ES 2.0/3.0 + `EAGLContext`、CF 扩展变换、`libc++abi`/`libiconv`/`libxml2` 系统库垫片 |
 | **M19** | 传感器/触感/手柄、Swift 桥接与系统配置 | `core/frameworks/` (`sensors_haptics.cc`, `system_config_pasteboard.cc`), `core/swift/swift_collections_bridge.cc` | `CoreMotion`/Haptics/`GameController` + Android `SensorBridge`、Swift 5/6 mangled `String`/集合 ↔ `NSString` 桥接、Reachability/`UIPasteboard`/`NSProcessInfo`/`NSOperationQueue` |
 | **M20** | Swift 5/6 门禁、CoreData ORM、容器控制器与归档 | `tests/gen_swift_macho.py`, `core/frameworks/` (`coredata.cc`, `uikit_containers.cc`, `foundation_archiver.cc`) | 真实 ARM64 Swift 5/6 Mach-O 门禁 #4、**CoreData SQLite ORM + `NSPredicate`**、`UITabBarController`/`UICollectionView`、`NSKeyedArchiver`/Base64/`NSURLComponents` |
-| **M21+** | 商业 Kit、Auto Layout、多动态库与 Metal Vulkan 1.3 SPIR-V（v1.0.0 GA） | `core/frameworks/` (`commercial_kits.cc`, `uikit_autolayout.cc`, `metal_vk.cc`), `tests/gen_dylib_e2e.py` | `LocalAuthentication`/`StoreKit`/`ATT`/`Photos`/`MapKit`、真实 **Auto Layout + `UIStackView`**、Multi-Dylib `@rpath` 门禁 #5、**Live Metal → Vulkan 1.3 SPIR-V Lavapipe GPU 门禁 #6** 与 **75/75 `-Werror` 单元测试** |
+| **M21+** | 商业 Kit、Auto Layout、多动态库与 Metal Vulkan 1.3 SPIR-V（v1.0.0 GA） | `core/frameworks/` (`commercial_kits.cc`, `uikit_autolayout.cc`, `metal_vk.cc`), `tests/gen_dylib_e2e.py` | `LocalAuthentication`/`StoreKit`/`ATT`/`Photos`/`MapKit`、真实 **Auto Layout + `UIStackView`**、Multi-Dylib `@rpath` 门禁 #5、**Live Metal → Vulkan 1.3 SPIR-V Lavapipe GPU 门禁 #6** |
+| **M26** | Swift 生态扩展（v1.4.0） | `core/swift/` (`swiftui_bridge.cc`, `swift_stdlib_mangled.cc`, `swift_foundation_combine.cc`, `swift_concurrency_dispatch.cc`) | **SwiftUI→UIKit 桥接**（`UIHostingController`/`_UIHostingView`、Text/Color/Image/Stack 与修饰符）、**Swift 标准库 mangled 操作**（String/Array/Dictionary/Set/数值描述，22 个具体实现 + N/Ma/WV/WP 结构记录）、**Swift Foundation 覆盖层 + Combine 发布/订阅引擎**（URL/Data/JSON/UUID/Date/JSONEncoder/Decoder）、**Concurrency/Dispatch/`os` 覆盖层** 与 96/96 `-Werror` 单元测试 |
 
 ## 5. 关键技术设计要点
 
@@ -97,7 +98,7 @@
 
 ### 5.4 语言运行时（`core/objc/`, `core/swift/`）
 - **零破坏 ARM64 消息派发与动态元编程**：`objc_msg_arm64.S` 完整保留 `x0..x7` 与 `d0..d7` 并尾跳 `br x16`；`objc_runtime_ext.cc` 补齐 Associated Objects、Method Swizzling 与 ARC Weak Table。
-- **Blocks 与 Swift 5/6 全桥接**：`blocks.cc` 实现完整 Apple Block 布局；`swift_runtime.cc`、`swift_stdlib_ext.cc` 与 `swift_collections_bridge.cc` 提供 ARC、Concurrency ABI 及 mangled Swift `String`/集合 ↔ `NSString`/Foundation 互操作。
+- **Blocks 与 Swift 5/6 全桥接**：`blocks.cc` 实现完整 Apple Block 布局；`swift_runtime.cc`、`swift_stdlib_ext.cc`、`swift_collections_bridge.cc` 与 v1.4.0 新增的 `swiftui_bridge.cc` / `swift_stdlib_mangled.cc` / `swift_foundation_combine.cc` / `swift_concurrency_dispatch.cc` 提供 ARC、Concurrency/Dispatch/`os` 覆盖层、SwiftUI→UIKit 桥接、mangled Swift `String`/集合与 Metadata/Witness 记录、Combine 发布订阅引擎及 Swift Foundation ↔ `NSString`/Foundation 互操作。
 
 ### 5.5 渲染、数据、商业框架与 Android 极薄壳（`core/frameworks/`, `android/`）
 - **Foundation、CoreData 与商业框架**：支持 `%@`、KVC/KVO、正则、Plist、`NSKeyedArchiver`、HTTPS/TLS + Chunked `NSURLSession`、`CoreData` SQLite ORM + `NSPredicate`、Reachability/`UIPasteboard`，以及 `LocalAuthentication`/`StoreKit`/`ATT`/`Photos`/`MapKit`。

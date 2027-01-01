@@ -44,6 +44,8 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_commercial_objc_classes();
     bir::register_websocket_and_cfnet_classes();
     bir::register_imageio_uiimage_ext();
+    bir::register_swiftui_bridge_classes();
+    bir::register_swift_foundation_combine_classes();
 }
 
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
@@ -63,6 +65,10 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_swift_ext_symbol(s)) return p;
     if (void* p = bir_resolve_swift_stdlib_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_swift_full_symbol(darwin_sym)) return p;
+    if (void* p = bir_resolve_swift_stdlib_mangled(s)) return p;
+    if (void* p = bir_resolve_swiftui_symbol(s)) return p;
+    if (void* p = bir_resolve_swift_foundation_combine_symbol(s)) return p;
+    if (void* p = bir_resolve_swift_concurrency_dispatch_symbol(s)) return p;
     if (void* p = bir_resolve_mach_symbol(s)) return p;
     if (void* p = bir_resolve_kqueue_net_symbol(s)) return p;
     if (void* p = bir_resolve_dispatch_symbol(s)) return p;

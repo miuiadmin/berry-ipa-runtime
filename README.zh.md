@@ -32,7 +32,7 @@
 
 ## CI 与全部 6 项原生 ARM64 门禁验证
 
-- **75/75 项 C++20 单元测试（`bir_unit_tests`）**在 **`-Wall -Wextra -Werror`** 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量通过。
+- **96/96 项 C++20 单元测试（`bir_unit_tests`, v1.4.0）**在 **`-Wall -Wextra -Werror`** 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量通过。
 - **全部 6 项原生 ARM64 CI 门禁**在原生 ARM64 Docker 非特权 `nobody` 下端到端执行（`tests/run-arm64-docker.sh`）：
   1. **Console Mach-O（`tests/gen_macho_test.py`）**：加载真实 64-bit ARM64 Mach-O，经 `bir` 验证 ARM64 `_objc_msgSend`、`NSString` 与 `NSLog` 输出。
   2. **2-Frame 交互式 `UIButton` 触摸 + `CgBI`（`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`）**：打包真实 `BerryUIKitDemo.ipa`，解码 Apple `CgBI` PNG、光栅化第 1 帧、注入合成触摸触发 `UIButton` 回调并校验第 2 帧宿主像素。
@@ -45,11 +45,11 @@
 
 | 里程碑 | 子系统 | 目录 | v1.0.0 GA 洁净室能力覆盖 |
 |---|---|---|---|
-| **M0, M17** | 核心构建与类 Wine `bir` CLI | `core/cli/`, `CMakeLists.txt` | `libbir_core.a` 静态核心、`-Wall -Wextra -Werror`（x86_64 / ARM64 Linux / Android NDK 28.2 aarch64）、16 KB 页对齐、`bir info` / `install` / `run <path.ipa\|path.macho>`、75/75 单元测试 + 6 项 ARM64 CI 门禁 |
+| **M0, M17** | 核心构建与类 Wine `bir` CLI | `core/cli/`, `CMakeLists.txt` | `libbir_core.a` 静态核心、`-Wall -Wextra -Werror`（x86_64 / ARM64 Linux / Android NDK 28.2 aarch64）、16 KB 页对齐、`bir info` / `install` / `run <path.ipa\|path.macho>`、96/96 单元测试 + 6 项 ARM64 CI 门禁 |
 | **M1–M2** | IPA 解析与空间容器 | `core/ipa/` | 安全 `ZipReader`（防路径穿越/越界）、RFC 1951 裸 `Inflate`、`bplist00` + XML `Info.plist`、Apple `CgBI`（`BGRA → RGBA` + 去预乘）PNG 解码、Mach-O / FairPlay `cryptid` 校验、`SpaceStore` 多空间沙箱 |
 | **M3–M4, M15–M16, M21** | Modern Xcode Mach-O / 多动态库 / `libdyld` | `core/loader/` | 64-bit Mach-O / Fat Universal 加载器、`LC_DYLD_CHAINED_FIXUPS`（arm64 + arm64e PAC 剥离）、`LC_DYLD_INFO_ONLY`、递归 `@rpath` 多动态库加载、`__mod_init_func`、`libdyld` + Wine 中继桩（`BIR_STUB_MISSING`）、可选 `dyld_shared_cache` 索引器 |
 | **M5, M13, M15** | Darwin XNU 内核、`libSystem` 与 GCD | `core/kernel/` | ARM64 `svc #0x80` 系统调用分发 + Carry-flag 信号陷阱、沙箱路径重映射、`O_*`/`MAP_*`/`errno` ABI 翻译、Darwin `libSystem` ABI（`___error`、`___*_chk`、`os_unfair_lock`）、Mach IPC、支持 Apple Blocks 的 GCD |
-| **M6–M7, M14, M17–M20** | 语言运行时与底层系统库 | `core/objc/`, `core/swift/`, `core/kernel/` | ARM64 汇编 `_objc_msgSend` / `_objc_msgSendSuper2`、`__objc_*` small relative `method_t` 与 `__cfstring`、`libobjc` Associated Objects / Swizzling / ARC Weak Table、Apple Blocks ABI、Swift 5/6 + Concurrency + mangled `String`/集合桥接、`libc++abi` / `libiconv` / `libxml2` |
+| **M6–M7, M14, M17–M20, M26** | 语言运行时与底层系统库 | `core/objc/`, `core/swift/`, `core/kernel/` | ARM64 汇编 `_objc_msgSend` / `_objc_msgSendSuper2`、`__objc_*` small relative `method_t` 与 `__cfstring`、`libobjc` Associated Objects / Swizzling / ARC Weak Table、Apple Blocks ABI、Swift 5/6 + Concurrency + mangled `String`/集合桥接、**v1.4.0 SwiftUI→UIKit 桥接（`UIHostingController`/`_UIHostingView`）、Swift 标准库 mangled 操作与 Metadata/Witness 记录、Swift Foundation 覆盖层 + Combine 引擎、Concurrency/Dispatch/`os` 覆盖层**、`libc++abi` / `libiconv` / `libxml2` |
 | **M8, M13–M14, M16, M19–M20** | Foundation、CoreData 与存储 | `core/frameworks/` | Toll-free CoreFoundation；Foundation `%@`、KVC/KVO、`NSRegularExpression`、`NSPropertyListSerialization`、`NSKeyedArchiver`/Base64/`NSURLComponents`、`NSOperationQueue`、`NSProcessInfo`、Reachability/`UIPasteboard`、HTTPS/TLS + Chunked `NSURLSession`、**CoreData SQLite ORM + `NSPredicate`**、混合 `libsqlite3` |
 | **M9, M14–M17, M20–M21** | CoreGraphics、排版与 UIKit | `core/frameworks/` | `CGContext` + Paths / Gradients / `CGAffineTransform`、`CoreText`/FreeType、`CoreImage`、60Hz CoreAnimation；`UIWindow`/`UINavigationController`/`UITabBarController`/`UITableView`/`UICollectionView`/`UIScrollView`/手势、**Auto Layout + `UIStackView`**、`WKWebView` 与核心 UIKit 控件 |
 | **M10, M13, M15, M17–M18, M21** | Metal → Vulkan 1.3、OpenGL ES 与音视频 | `core/frameworks/` | **实时 Metal → Vulkan 1.3 SPIR-V**（`libvulkan.so` 探测、`VkDevice`/`VkShaderModule`/`VkPipeline`/离屏 `VkRenderPass`/Staging 回读 + 软渲染回落）、OpenGL ES 2.0/3.0 / `EAGLContext`、`AVPlayer` / CoreMedia、`CoreAudio` → `AAudio` |

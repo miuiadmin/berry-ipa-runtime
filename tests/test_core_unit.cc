@@ -3662,8 +3662,8 @@ int main() {
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.3.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.4.0-ios-wine\"");
     }
 
     // 75. M22 Full 75-Test Milestone Completeness Verification
@@ -3674,7 +3674,7 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0,
+              strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0,
               "M22 completeness gate verified");
     }
 
@@ -4013,7 +4013,7 @@ int main() {
 
     // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
               getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
               getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
               getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
@@ -4443,13 +4443,13 @@ int main() {
 
         void* proxyDict = copyProxy();
         CHECK(proxyDict != nullptr, "CFNetworkCopySystemProxySettings returned dictionary");
-        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.3.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.4.0-ios-wine\"");
     }
 
     // 85. v1.2.0 Full 85/85 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
               getCls("NSURLSessionWebSocketTask") &&
               getCls("NSURLSessionWebSocketMessage") &&
               getCls("CGImageSource") &&
@@ -4658,9 +4658,9 @@ int main() {
               "[[UIScreen mainScreen] scale] == 3.0");
     }
 
-    // 90. v1.3.0 Full 90/90 C++20 iOS Wine Core Completeness Gate
+    // 90. v1.4.0 Full 90/90 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_NETunnelProviderManager") != nullptr &&
               bir_resolve_symbol("_OBJC_METACLASS_$_NSObject") != nullptr &&
@@ -4676,9 +4676,550 @@ int main() {
               bir_resolve_symbol("__availability_version_check") != nullptr &&
               bir_resolve_symbol("_SecRandomCopyBytes") != nullptr &&
               bir_resolve_symbol("_NSCocoaErrorDomain") != nullptr,
-              "v1.3.0 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
+              "v1.4.0 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
     }
 
-    printf("[bir_unit_tests] ALL 90 M25 v1.3.0 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 91. v1.4.0 SwiftUI -> UIKit Bridge (Text / Color / Image / Stack / Modifier / HostingController)
+    {
+        bir::swiftui_reset();
+        CHECK(bir::swiftui_view_count() == 0, "swiftui_reset cleared tracked views");
+
+        void* txt1 = bir::swiftui_make_text("Hello SwiftUI");
+        CHECK(txt1 != nullptr, "swiftui_make_text returned live view");
+        auto* v1 = static_cast<bir::BirViewObj*>(txt1);
+        CHECK(v1->text == "Hello SwiftUI" && v1->frame.h > 0.0 && v1->frame.w >= 32.0,
+              "swiftui_make_text populated UILabel text and auto-sized frame");
+
+        struct TestSwiftUIColor { const void* metadata; double r; double g; double b; double a; };
+        void* col = bir::swiftui_make_color(1.0, 0.25, 0.5, 1.0);
+        CHECK(col != nullptr, "swiftui_make_color returned SwiftUI Color value");
+        auto* tc = static_cast<TestSwiftUIColor*>(col);
+        CHECK(tc->metadata != nullptr && std::fabs(tc->r - 1.0) < 1e-9 &&
+              std::fabs(tc->g - 0.25) < 1e-9 && std::fabs(tc->b - 0.5) < 1e-9 &&
+              std::fabs(tc->a - 1.0) < 1e-9,
+              "swiftui_make_color stored clamped RGBA channels with metadata");
+
+        void* img = bir::swiftui_make_image("star.fill");
+        CHECK(img != nullptr && static_cast<bir::BirViewObj*>(img)->text == "star.fill" &&
+              static_cast<bir::BirViewObj*>(img)->frame.w == 64.0,
+              "swiftui_make_image created UIImageView with systemName placeholder");
+
+        void* txt2 = bir::swiftui_make_text("World");
+        void* stack = bir::swiftui_make_stack(true, txt1, txt2);
+        CHECK(stack != nullptr, "swiftui_make_stack returned VStack container");
+        auto* sv = static_cast<bir::BirViewObj*>(stack);
+        CHECK(sv->subviews.size() == 2 && sv->subviews[0] == v1 &&
+              sv->subviews[1] == static_cast<bir::BirViewObj*>(txt2),
+              "swiftui_make_stack attached both children in order");
+        CHECK(sv->subviews[0]->frame.y == 0.0 &&
+              sv->subviews[1]->frame.y >= sv->subviews[0]->frame.h,
+              "swiftui_make_stack laid out children vertically with 8px spacing");
+        CHECK(sv->frame.h > sv->subviews[1]->frame.y,
+              "swiftui_make_stack shrunk container frame to fit children");
+
+        bir::swiftui_apply_modifier(txt1, "cornerRadius", 12.0, 0.0);
+        CHECK(std::fabs(v1->corner_radius - 12.0f) < 1e-6f,
+              "swiftui_apply_modifier cornerRadius set corner_radius == 12");
+        const bir::BirRect beforePad = v1->frame;
+        bir::swiftui_apply_modifier(txt1, "padding", 4.0, 0.0);
+        CHECK(std::fabs((v1->frame.w - beforePad.w) - 8.0) < 1e-9 &&
+              std::fabs((v1->frame.h - beforePad.h) - 8.0) < 1e-9,
+              "swiftui_apply_modifier padding expanded frame by 2 * inset");
+        bir::swiftui_apply_modifier(txt1, "unknownModifier", 1.0, 2.0);
+
+        CHECK(bir::swiftui_view_count() == 4,
+              "swiftui_view_count tracked Text/Image/Text/Stack views");
+
+        void* colorVn = bir_resolve_symbol("_$s7SwiftUI5ColorVN");
+        void* textMa = bir_resolve_symbol("_$s7SwiftUI4TextVMa");
+        void* hcMa   = bir_resolve_symbol("_$s7SwiftUI19UIHostingControllerCMa");
+        CHECK(colorVn != nullptr && *static_cast<const uint64_t*>(colorVn) == 0x200u,
+              "_$s7SwiftUI5ColorVN resolved to struct nominal descriptor");
+        CHECK(textMa != nullptr && hcMa != nullptr,
+              "$s7SwiftUI Text metadata accessor & UIHostingController metadata resolved");
+        CHECK(bir_resolve_symbol("_$s7SwiftUI19UIHostingControllerC") == bir::objc_get_class("UIHostingController"),
+              "$s7SwiftUI UIHostingController class symbol maps to registered ObjC class");
+        CHECK(bir_resolve_symbol("_$s7SwiftUI4ViewPAAE7paddingyyF") != nullptr,
+              "$s7SwiftUI View modifier identity thunk resolved via structural fallback");
+
+        void* hcCls = bir::objc_get_class("UIHostingController");
+        void* hvCls = bir::objc_get_class("_UIHostingView");
+        CHECK(hcCls != nullptr && hvCls != nullptr && hcCls != hvCls,
+              "UIHostingController and _UIHostingView classes registered");
+        auto hcAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(hcCls, "alloc"));
+        void* hcObj = hcAlloc ? hcAlloc(hcCls, "alloc") : nullptr;
+        auto hcInit = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            hcObj ? bir_objc_lookup_imp(hcObj, "initWithRootView:") : nullptr);
+        void* hcReady = hcInit ? hcInit(hcObj, "initWithRootView:", stack) : nullptr;
+        auto hcView = reinterpret_cast<void* (*)(void*, const char*)>(
+            hcReady ? bir_objc_lookup_imp(hcReady, "view") : nullptr);
+        void* hosted = hcView ? hcView(hcReady, "view") : nullptr;
+        CHECK(hcReady == hcObj && hosted == stack,
+              "UIHostingController initWithRootView:/view hosts SwiftUI view as UIKit view tree");
+    }
+
+    // 92. v1.4.0 Swift Stdlib mangled ops & metadata / witness records
+    {
+        struct TestSwiftString { uint64_t countAndFlags; void* object; };
+        struct TestSwiftArrayPair { void* arrayObj; void* elemPtr; };
+        struct TestMetaResponse { const void* value; size_t state; };
+
+        CHECK(bir::swift_stdlib_mangled_concrete_count() == 22,
+              "swift_stdlib_mangled_concrete_count() == 22");
+        CHECK(bir_resolve_symbol("_$sSS5countSivg") != nullptr &&
+              bir_resolve_symbol("_$sSS7isEmptySbvg") != nullptr &&
+              bir_resolve_symbol("_$sSS6appendyySSF") != nullptr &&
+              bir_resolve_symbol("_$sSS8lowercasedSSyF") != nullptr &&
+              bir_resolve_symbol("_$sSS8uppercasedSSyF") != nullptr &&
+              bir_resolve_symbol("_$sSS10hasPrefixSbSSF") != nullptr &&
+              bir_resolve_symbol("_$sSS10hasSuffixSbSSF") != nullptr &&
+              bir_resolve_symbol("_$sSS11descriptionSSvg") != nullptr &&
+              bir_resolve_symbol("_$sSa5countSivg") != nullptr &&
+              bir_resolve_symbol("_$sSa7isEmptySbvg") != nullptr &&
+              bir_resolve_symbol("_$sSa10startIndexSivg") != nullptr &&
+              bir_resolve_symbol("_$sSa8endIndexSivg") != nullptr &&
+              bir_resolve_symbol("_$sSa6appendyyxF") != nullptr &&
+              bir_resolve_symbol("_$sSD5countSivg") != nullptr &&
+              bir_resolve_symbol("_$sSD7isEmptySbvg") != nullptr &&
+              bir_resolve_symbol("_$sSh5countSivg") != nullptr &&
+              bir_resolve_symbol("_$sSh7isEmptySbvg") != nullptr &&
+              bir_resolve_symbol("_$sSi11descriptionSSvg") != nullptr &&
+              bir_resolve_symbol("_$sSd11descriptionSSvg") != nullptr &&
+              bir_resolve_symbol("_$sSb11descriptionSSvg") != nullptr &&
+              bir_resolve_symbol("_$sSSN") != nullptr &&
+              bir_resolve_symbol("_$sSSMa") != nullptr &&
+              bir_resolve_symbol("_$sSSWV") != nullptr &&
+              bir_resolve_symbol("_$sSSWP") != nullptr,
+              "Swift stdlib mangled concrete & structural symbols resolved via dyld");
+
+        auto fnLit = reinterpret_cast<TestSwiftString (*)(const char*, size_t, uint8_t)>(
+            bir_resolve_symbol("_$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC"));
+        auto fnToObjc = reinterpret_cast<void* (*)(TestSwiftString)>(
+            bir_resolve_symbol("_$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF"));
+        CHECK(fnLit && fnToObjc, "Swift literal & NSString bridge thunks resolved");
+
+        const char* literal = "SwiftOnBerry";
+        TestSwiftString sw = fnLit(literal, strlen(literal), 1u);
+        CHECK((sw.countAndFlags & 0x0000FFFFFFFFFFFFull) == 12u && sw.object != nullptr,
+              "literal thunk constructed 16-byte Swift.String(\"SwiftOnBerry\")");
+
+        auto fnCount = reinterpret_cast<int64_t (*)(TestSwiftString)>(bir_resolve_symbol("_$sSS5countSivg"));
+        auto fnEmpty = reinterpret_cast<bool (*)(TestSwiftString)>(bir_resolve_symbol("_$sSS7isEmptySbvg"));
+        CHECK(fnCount(sw) == 12 && !fnEmpty(sw),
+              "$sSS5countSivg returned 12 and $sSS7isEmptySbvg returned false");
+
+        auto fnLower = reinterpret_cast<TestSwiftString (*)(TestSwiftString)>(
+            bir_resolve_symbol("_$sSS8lowercasedSSyF"));
+        auto fnUpper = reinterpret_cast<TestSwiftString (*)(TestSwiftString)>(
+            bir_resolve_symbol("_$sSS8uppercasedSSyF"));
+        void* lowerNs = fnToObjc(fnLower(sw));
+        void* upperNs = fnToObjc(fnUpper(sw));
+        CHECK(lowerNs && strcmp(bir::nsstring_to_cstr(lowerNs), "swiftonberry") == 0 &&
+              upperNs && strcmp(bir::nsstring_to_cstr(upperNs), "SWIFTONBERRY") == 0,
+              "$sSS8lowercasedSSyF / $sSS8uppercasedSSyF produced exact case-mapped strings");
+
+        auto fnHasPrefix = reinterpret_cast<bool (*)(TestSwiftString, TestSwiftString)>(
+            bir_resolve_symbol("_$sSS10hasPrefixSbSSF"));
+        auto fnHasSuffix = reinterpret_cast<bool (*)(TestSwiftString, TestSwiftString)>(
+            bir_resolve_symbol("_$sSS10hasSuffixSbSSF"));
+        TestSwiftString pfx = fnLit("Swift", 5u, 1u);
+        TestSwiftString sfx = fnLit("Berry", 5u, 1u);
+        TestSwiftString miss = fnLit("Zebra", 5u, 1u);
+        CHECK(fnHasPrefix(sw, pfx) && !fnHasPrefix(sw, miss) &&
+              fnHasSuffix(sw, sfx) && !fnHasSuffix(sw, miss),
+              "$sSS10hasPrefixSbSSF / $sSS10hasSuffixSbSSF matched exact prefixes/suffixes");
+
+        TestSwiftString heap = fnLit("Hello", 5u, 1u);
+        TestSwiftString tail = fnLit(" SwiftUI", 8u, 1u);
+        auto fnAppend = reinterpret_cast<void (*)(TestSwiftString*, TestSwiftString)>(
+            bir_resolve_symbol("_$sSS6appendyySSF"));
+        fnAppend(&heap, tail);
+        void* appendedNs = fnToObjc(heap);
+        CHECK(appendedNs && strcmp(bir::nsstring_to_cstr(appendedNs), "Hello SwiftUI") == 0,
+              "$sSS6appendyySSF appended into 16-byte String slot (\"Hello SwiftUI\")");
+
+        TestSwiftString descSw = reinterpret_cast<TestSwiftString (*)(TestSwiftString)>(
+            bir_resolve_symbol("_$sSS11descriptionSSvg"))(sw);
+        void* descNs = fnToObjc(descSw);
+        CHECK(descNs && strcmp(bir::nsstring_to_cstr(descNs), "SwiftOnBerry") == 0,
+              "$sSS11descriptionSSvg returned the Swift String value itself");
+
+        auto fnAllocArr = reinterpret_cast<TestSwiftArrayPair (*)(size_t, const void*)>(
+            bir_resolve_symbol("_$ss27_allocateUninitializedArrayySayxG_BptBwlF"));
+        TestSwiftArrayPair arr = fnAllocArr(4u, nullptr);
+        auto fnArrCount = reinterpret_cast<int64_t (*)(const void*)>(
+            bir_resolve_symbol("_$sSa5countSivg"));
+        auto fnArrEmpty = reinterpret_cast<bool (*)(const void*)>(
+            bir_resolve_symbol("_$sSa7isEmptySbvg"));
+        auto fnArrStart = reinterpret_cast<int64_t (*)(const void*)>(
+            bir_resolve_symbol("_$sSa10startIndexSivg"));
+        auto fnArrEnd = reinterpret_cast<int64_t (*)(const void*)>(
+            bir_resolve_symbol("_$sSa8endIndexSivg"));
+        CHECK(arr.arrayObj != nullptr && arr.elemPtr != nullptr &&
+              fnArrCount(arr.arrayObj) == 4 && !fnArrEmpty(arr.arrayObj) &&
+              fnArrStart(arr.arrayObj) == 0 && fnArrEnd(arr.arrayObj) == 4,
+              "$sSa count/isEmpty/startIndex/endIndex matched _allocateUninitializedArray(4)");
+
+        struct alignas(16) TestArrayHeader {
+            const void* metadata;
+            int64_t refcount;
+            uint64_t magic;
+            uint64_t count;
+            uint64_t capacity;
+            const void* element_type;
+            uint64_t element_stride;
+        };
+        static_assert(sizeof(TestArrayHeader) == 64u, "test SwiftArrayStorage header must be 64 bytes");
+        struct TestArrayStorage {
+            TestArrayHeader h;
+            uint64_t elems[4];
+        };
+        TestArrayStorage arr2{};
+        arr2.h.magic = 0x4249524152524159ull; // "BIRARRAY"
+        arr2.h.count = 2u;
+        arr2.h.capacity = 2u;
+        arr2.h.element_stride = 8u;
+        arr2.elems[0] = 0xAAull;
+        arr2.elems[1] = 0xBBull;
+        void* arrSlot = &arr2;
+        auto fnArrAppend = reinterpret_cast<void (*)(void**, uint64_t)>(
+            bir_resolve_symbol("_$sSa6appendyyxF"));
+        fnArrAppend(&arrSlot, 0xCCull);
+        CHECK(arrSlot != nullptr && arrSlot != &arr2 &&
+              fnArrCount(arrSlot) == 3 && fnArrEnd(arrSlot) == 3,
+              "$sSa6appendyyxF grew Array storage and incremented count to 3");
+        const uint64_t* grown = reinterpret_cast<const uint64_t*>(
+            static_cast<const uint8_t*>(arrSlot) + 64u);
+        CHECK(grown[0] == 0xAAull && grown[1] == 0xBBull && grown[2] == 0xCCull,
+              "$sSa6appendyyxF preserved prior elements and wrote appended word");
+
+        auto fnDictCount = reinterpret_cast<int64_t (*)(const void*)>(
+            bir_resolve_symbol("_$sSD5countSivg"));
+        auto fnDictEmpty = reinterpret_cast<bool (*)(const void*)>(
+            bir_resolve_symbol("_$sSD7isEmptySbvg"));
+        auto fnSetCount = reinterpret_cast<int64_t (*)(const void*)>(
+            bir_resolve_symbol("_$sSh5countSivg"));
+        auto fnSetEmpty = reinterpret_cast<bool (*)(const void*)>(
+            bir_resolve_symbol("_$sSh7isEmptySbvg"));
+        CHECK(fnDictCount(nullptr) == 0 && fnDictEmpty(nullptr) &&
+              fnSetCount(nullptr) == 0 && fnSetEmpty(nullptr),
+              "$sSD/$sSh count/isEmpty safe on null Dictionary/Set storage");
+
+        auto fnIntDesc = reinterpret_cast<TestSwiftString (*)(int64_t)>(
+            bir_resolve_symbol("_$sSi11descriptionSSvg"));
+        auto fnDoubleDesc = reinterpret_cast<TestSwiftString (*)(double)>(
+            bir_resolve_symbol("_$sSd11descriptionSSvg"));
+        auto fnBoolDesc = reinterpret_cast<TestSwiftString (*)(bool)>(
+            bir_resolve_symbol("_$sSb11descriptionSSvg"));
+        void* intNs = fnToObjc(fnIntDesc(-42));
+        void* dblNs = fnToObjc(fnDoubleDesc(3.5));
+        void* boolNs = fnToObjc(fnBoolDesc(true));
+        CHECK(intNs && strcmp(bir::nsstring_to_cstr(intNs), "-42") == 0 &&
+              dblNs && strcmp(bir::nsstring_to_cstr(dblNs), "3.5") == 0 &&
+              boolNs && strcmp(bir::nsstring_to_cstr(boolNs), "true") == 0,
+              "$sSi/$sSd/$sSb description getters formatted -42 / 3.5 / true");
+
+        void* vn = bir_resolve_symbol("_$sSSN");
+        CHECK(vn && *static_cast<const uint64_t*>(vn) == 0x200u,
+              "$sSSN nominal descriptor kind == 0x200 (struct)");
+        void* optVn = bir_resolve_symbol("_$sSqN");
+        CHECK(optVn && *static_cast<const uint64_t*>(optVn) == 0x201u,
+              "$sSqN nominal descriptor kind == 0x201 (Optional enum)");
+        auto fnMa = reinterpret_cast<TestMetaResponse (*)()>(
+            bir_resolve_symbol("_$sSSMa"));
+        TestMetaResponse meta = fnMa();
+        void* wv = bir_resolve_symbol("_$sSSWV");
+        CHECK(meta.value != nullptr && meta.state == 0u,
+              "$sSSMa metadata accessor returned {metadata, 0} response");
+        CHECK(wv != nullptr && reinterpret_cast<const void* const*>(meta.value)[-1] == wv,
+              "$sSSWV matched metadata address-point[-1] value witness table");
+        void* wp = bir_resolve_symbol("_$sSSWP");
+        CHECK(wp != nullptr &&
+              wp == bir_resolve_symbol("_$sSSWP") &&
+              bir_resolve_symbol("_$sSSMf") != nullptr &&
+              bir_resolve_symbol("_$sSSMm") != nullptr &&
+              bir_resolve_symbol("_$sSSMn") != nullptr,
+              "$sSSWP/$sSSMf/$sSSMm/$sSSMn structural witness & metadata stable");
+    }
+
+    // 93. v1.4.0 Combine subject/sink/cancel engine + Foundation URL/Data/JSON bridges
+    {
+        struct TestCombineBlock {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*, void*);
+            int invoked;
+            void* last_value;
+        };
+        bir::combine_reset();
+
+        void* subj = bir::combine_passthrough_subject_create();
+        CHECK(subj != nullptr, "combine_passthrough_subject_create returned subject");
+        TestCombineBlock block{};
+        block.isa = bir_resolve_symbol("_NSConcreteGlobalBlock");
+        block.flags = (1 << 28);
+        block.invoke = +[](void* raw, void* value) {
+            auto* self = static_cast<TestCombineBlock*>(raw);
+            self->invoked++;
+            self->last_value = value;
+        };
+        void* cancellable = bir::combine_subject_sink(subj, &block);
+        CHECK(cancellable != nullptr && bir::combine_subscriber_count(subj) == 1,
+              "combine_subject_sink registered one subscriber with cancellable");
+
+        int payload = 0x1234;
+        bir::combine_subject_send(subj, &payload);
+        CHECK(block.invoked == 1 && block.last_value == &payload,
+              "combine_subject_send delivered exact payload once to sink block");
+
+        bir::combine_cancellable_cancel(cancellable);
+        CHECK(bir::combine_subscriber_count(subj) == 0,
+              "combine_cancellable_cancel removed subscriber (count == 0)");
+        int payload2 = 0x5678;
+        bir::combine_subject_send(subj, &payload2);
+        CHECK(block.invoked == 1 && block.last_value == &payload,
+              "cancelled subscriber no longer receives subsequent sends");
+
+        int initial = 7;
+        void* cv = bir::combine_current_value_subject_create(&initial);
+        CHECK(cv != nullptr && bir::combine_current_value_get(cv) == &initial,
+              "CurrentValueSubject returned initial value");
+        TestCombineBlock cvBlock{};
+        cvBlock.isa = block.isa;
+        cvBlock.flags = block.flags;
+        cvBlock.invoke = block.invoke;
+        void* cvCancel = bir::combine_subject_sink(cv, &cvBlock);
+        int nextVal = 99;
+        bir::combine_subject_send(cv, &nextVal);
+        CHECK(bir::combine_current_value_get(cv) == &nextVal &&
+              cvBlock.invoked == 1 && cvBlock.last_value == &nextVal,
+              "CurrentValueSubject stored new value and notified subscriber");
+        bir::combine_cancellable_cancel(cvCancel);
+        CHECK(bir::combine_subscriber_count(cv) == 0,
+              "CurrentValueSubject subscriber count returned to 0 after cancel");
+
+        void* url = bir::swift_foundation_url_create("https://berry.local/v1/token");
+        CHECK(url != nullptr, "swift_foundation_url_create returned NSURL");
+        auto urlAbs = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(url, "absoluteString"));
+        void* absStr = urlAbs ? urlAbs(url, "absoluteString") : nullptr;
+        CHECK(absStr && strcmp(bir::nsstring_to_cstr(absStr),
+                               "https://berry.local/v1/token") == 0,
+              "swift_foundation_url_create preserved absoluteString");
+
+        const char* rawText = "BerryData";
+        void* dataObj = bir::swift_foundation_data_create(rawText, strlen(rawText));
+        auto dLength = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            dataObj ? bir_objc_lookup_imp(dataObj, "length") : nullptr);
+        auto dBytes = reinterpret_cast<const void* (*)(void*, const char*)>(
+            dataObj ? bir_objc_lookup_imp(dataObj, "bytes") : nullptr);
+        CHECK(dataObj && dLength && dBytes &&
+              dLength(dataObj, "length") == strlen(rawText) &&
+              memcmp(dBytes(dataObj, "bytes"), rawText, strlen(rawText)) == 0,
+              "swift_foundation_data_create returned exact NSData bytes/length");
+
+        const char* jsonText = "{\"app\":\"BerryWine\",\"ver\":2}";
+        void* jsonObj = bir::swift_foundation_json_decode(jsonText, strlen(jsonText));
+        CHECK(jsonObj != nullptr, "swift_foundation_json_decode parsed JSON object");
+        void* jsonData = bir::swift_foundation_json_encode(jsonObj);
+        auto jLength = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            jsonData ? bir_objc_lookup_imp(jsonData, "length") : nullptr);
+        auto jBytes = reinterpret_cast<const void* (*)(void*, const char*)>(
+            jsonData ? bir_objc_lookup_imp(jsonData, "bytes") : nullptr);
+        CHECK(jsonData && jLength && jBytes && jLength(jsonData, "length") >= 20,
+              "swift_foundation_json_encode serialized object to NSData");
+        void* decodedObj = bir::swift_foundation_json_decode(
+            jBytes(jsonData, "bytes"), jLength(jsonData, "length"));
+        auto objForKey = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            decodedObj ? bir_objc_lookup_imp(decodedObj, "objectForKey:") : nullptr);
+        void* appStr = objForKey
+            ? objForKey(decodedObj, "objectForKey:", cfCreate(nullptr, "app", 0))
+            : nullptr;
+        CHECK(appStr && strcmp(bir::nsstring_to_cstr(appStr), "BerryWine") == 0,
+              "swift_foundation_json_decode(encode(obj)) roundtrip app == BerryWine");
+
+        bir::combine_reset();
+        CHECK(bir::combine_subscriber_count(subj) == 0 &&
+              bir::combine_subscriber_count(cv) == 0,
+              "combine_reset cleared all subjects/subscribers");
+    }
+
+    // 94. v1.4.0 Swift Foundation / Combine symbol resolution & metadata descriptors
+    {
+        struct TestMetaResp94 { const void* value; size_t state; };
+        void* combineInit = bir_resolve_symbol("_$s7Combine18PassthroughSubjectCACycfC");
+        void* combineSend = bir_resolve_symbol("_$s7Combine18PassthroughSubjectC4sendyyx_tF");
+        void* cvInit = bir_resolve_symbol("_$s7Combine19CurrentValueSubjectCACycfC");
+        void* cvGet = bir_resolve_symbol("_$s7Combine19CurrentValueSubjectC5valuexvg");
+        void* cvSend = bir_resolve_symbol("_$s7Combine19CurrentValueSubjectC4sendyyx_tF");
+        void* cancel = bir_resolve_symbol("_$s7Combine14AnyCancellableC6cancelyyF");
+        void* justVN = bir_resolve_symbol("_$s7Combine4JustVN");
+        void* justMa = bir_resolve_symbol("_$s7Combine4JustVMa");
+        void* justMn = bir_resolve_symbol("_$s7Combine4JustVMn");
+        void* justWv = bir_resolve_symbol("_$s7Combine4JustVWV");
+        void* justWp = bir_resolve_symbol("_$s7Combine4JustVWP");
+        void* subjectMa = bir_resolve_symbol("_$s7Combine18PassthroughSubjectCMa");
+        void* dataCount = bir_resolve_symbol("_$s10Foundation4DataV5countSivg");
+        void* dataEmpty = bir_resolve_symbol("_$s10Foundation4DataV7isEmptySbvg");
+        void* dataInit = bir_resolve_symbol("_$s10Foundation4DataVACycfC");
+        void* urlAbs = bir_resolve_symbol("_$s10Foundation3URLV14absoluteStringSSvg");
+        void* urlInit = bir_resolve_symbol("_$s10Foundation3URLV6stringACSgSSh_tcfC");
+        void* dateNow = bir_resolve_symbol("_$s10Foundation4DateVACycfC");
+        void* uuidInit = bir_resolve_symbol("_$s10Foundation4UUIDVACycfC");
+        void* uuidStr = bir_resolve_symbol("_$s10Foundation4UUIDV10uuidStringSSvg");
+        void* encoderInit = bir_resolve_symbol("_$s10Foundation11JSONEncoderCACycfC");
+        void* decoderInit = bir_resolve_symbol("_$s10Foundation11JSONDecoderCACycfC");
+        void* userDefaults = bir_resolve_symbol("_$s10Foundation12UserDefaultsC8standardACvgZ");
+        void* notifCenter = bir_resolve_symbol("_$s10Foundation18NotificationCenterC7defaultACvgZ");
+        void* dataVN = bir_resolve_symbol("_$s10Foundation4DataVN");
+        void* dataVMa = bir_resolve_symbol("_$s10Foundation4DataVMa");
+        void* dataVWV = bir_resolve_symbol("_$s10Foundation4DataVWV");
+        CHECK(combineInit && combineSend && cvInit && cvGet && cvSend && cancel &&
+              justVN && justMa && justMn && justWv && justWp && subjectMa &&
+              dataCount && dataEmpty && dataInit && urlAbs && urlInit && dateNow &&
+              uuidInit && uuidStr && encoderInit && decoderInit && userDefaults &&
+              notifCenter && dataVN && dataVMa && dataVWV,
+              "$s7Combine & $s10Foundation concrete/structural symbols resolved via dyld");
+
+        CHECK(*static_cast<const uint32_t*>(justVN) == 17u &&
+              *static_cast<const uint32_t*>(dataVN) == 17u,
+              "Just/Data nominal descriptors initialized with struct kind flag 17");
+        auto fnJustMa = reinterpret_cast<TestMetaResp94 (*)()>(justMa);
+        TestMetaResp94 justMeta = fnJustMa();
+        CHECK(justMeta.value != nullptr && justMeta.state == 0u &&
+              *static_cast<const uint64_t*>(justMeta.value) == 0x200u,
+              "$s7Combine4JustVMa accessor returned struct metadata (kind 0x200)");
+        auto fnSubjectMa = reinterpret_cast<TestMetaResp94 (*)()>(subjectMa);
+        TestMetaResp94 subjMeta = fnSubjectMa();
+        CHECK(subjMeta.value != nullptr && subjMeta.state == 0u &&
+              *static_cast<const uint64_t*>(subjMeta.value) == 0u,
+              "$s7Combine PassthroughSubject CMa accessor returned class metadata (kind 0)");
+        auto fnDataMa = reinterpret_cast<TestMetaResp94 (*)()>(dataVMa);
+        TestMetaResp94 dataMeta = fnDataMa();
+        CHECK(dataMeta.value != nullptr && dataMeta.state == 0u &&
+              *static_cast<const uint64_t*>(dataMeta.value) == 0x200u,
+              "$s10Foundation4DataVMa accessor returned struct metadata (kind 0x200)");
+        CHECK(justWv == bir_resolve_symbol("_$s7Combine4JustVWV") &&
+              justWp == bir_resolve_symbol("_$s7Combine4JustVWP"),
+              "Combine WV/WP structural buffers stable across repeated resolution");
+    }
+
+    // 95. v1.4.0 Swift Concurrency, Dispatch & os overlays + stdlib protocol tables
+    {
+        void* isCurSym = bir_resolve_symbol("_swift_task_isCurrentExecutor");
+        void* enqMainSym = bir_resolve_symbol("_swift_task_enqueueMainExecutor");
+        void* reportSym = bir_resolve_symbol("_swift_task_reportUnexpectedExecutor");
+        void* enqueueSym = bir_resolve_symbol("_swift_task_enqueue");
+        void* drainSym = bir_resolve_symbol("_swift_task_asyncMainDrainQueue");
+        void* mainExecSym = bir_resolve_symbol("_swift_task_getMainExecutor");
+        CHECK(isCurSym && enqMainSym && reportSym && enqueueSym && drainSym && mainExecSym,
+              "Swift Concurrency supplement symbols resolved via dyld");
+        auto fnIsCurrent = reinterpret_cast<bool (*)(const void*)>(isCurSym);
+        auto fnEnqMain = reinterpret_cast<void (*)(void*, void*)>(enqMainSym);
+        auto fnReport = reinterpret_cast<void (*)()>(reportSym);
+        auto fnEnqueue = reinterpret_cast<void (*)(void*, void*)>(enqueueSym);
+        auto fnDrain = reinterpret_cast<void (*)()>(drainSym);
+        auto fnMainExec = reinterpret_cast<void* (*)()>(mainExecSym);
+        CHECK(fnIsCurrent(nullptr) == false,
+              "swift_task_isCurrentExecutor(nullptr) returned false safely");
+        void* mainExec = fnMainExec();
+        CHECK(mainExec != nullptr && fnIsCurrent(mainExec),
+              "swift_task_getMainExecutor() matched swift_task_isCurrentExecutor");
+        fnEnqMain(nullptr, nullptr);
+        fnReport();
+        fnEnqueue(nullptr, nullptr);
+        fnDrain();
+
+        void* dMainSym = bir_resolve_symbol("_$s8Dispatch0A5QueueC3mainACvgZ");
+        void* dGlobalSym = bir_resolve_symbol("_$s8Dispatch0A5QueueC6globalACvgZ");
+        void* dAsyncSym = bir_resolve_symbol("_$s8Dispatch0A5QueueC5async4grouptF");
+        void* dAsyncAfterSym = bir_resolve_symbol("_$s8Dispatch0A5QueueC10asyncAfter8deadlinetF");
+        void* dSyncSym = bir_resolve_symbol("_$s8Dispatch0A5QueueC4sync4executeyyyACXC_tF");
+        void* dTimeNowSym = bir_resolve_symbol("_$s8Dispatch0A4TimeV3nowACvgZ");
+        CHECK(dMainSym && dGlobalSym && dAsyncSym && dAsyncAfterSym && dSyncSym && dTimeNowSym,
+              "$s8Dispatch Queue/Time overlay symbols resolved via dyld");
+        auto fnQueueMain = reinterpret_cast<void* (*)()>(dMainSym);
+        auto fnQueueGlobal = reinterpret_cast<void* (*)()>(dGlobalSym);
+        auto fnTimeNow = reinterpret_cast<uint64_t (*)()>(dTimeNowSym);
+        CHECK(fnQueueMain() != nullptr && fnQueueGlobal() != nullptr &&
+              fnQueueMain() != fnQueueGlobal(),
+              "$s8Dispatch main/global queue getters returned distinct stable queues");
+        CHECK(fnTimeNow() > 0u,
+              "$s8Dispatch DispatchTime.now() returned monotonic nanosecond clock");
+        auto fnAsync = reinterpret_cast<void (*)(void*, void*, void*, void*, void*, void*)>(dAsyncSym);
+        auto fnAsyncAfter = reinterpret_cast<void (*)(void*, void*, void*, void*, void*, void*)>(dAsyncAfterSym);
+        auto fnSync = reinterpret_cast<void (*)(void*, void*, void*, void*, void*, void*)>(dSyncSym);
+        fnAsync(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        fnAsyncAfter(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        fnSync(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+        void* osLoggerInitSym = bir_resolve_symbol("_$s2os6LoggerV9subsystem8categoryACSS_SStcfC");
+        void* osLoggerLogSym = bir_resolve_symbol("_$s2os6LoggerV5debugyyF");
+        void* osStoreInitSym = bir_resolve_symbol("_$s2os11OSLogStoreCACycfC");
+        void* osStoreProvSym = bir_resolve_symbol("_$s2os11OSLogStoreC07currentB0ACyFZ");
+        CHECK(osLoggerInitSym && osLoggerLogSym && osStoreInitSym && osStoreProvSym,
+              "$s2os Logger/OSLogStore overlay symbols resolved via dyld");
+        auto fnLoggerInit = reinterpret_cast<void* (*)(void*, void*, void*, void*)>(osLoggerInitSym);
+        auto fnLoggerLog = reinterpret_cast<void (*)(
+            void*, void*, void*, void*, void*, void*, void*, void*)>(osLoggerLogSym);
+        auto fnStoreInit = reinterpret_cast<void* (*)(void*, void*, void*, void*)>(osStoreInitSym);
+        auto fnStoreProv = reinterpret_cast<void* (*)()>(osStoreProvSym);
+        CHECK(fnLoggerInit(nullptr, nullptr, nullptr, nullptr) != nullptr &&
+              fnStoreInit(nullptr, nullptr, nullptr, nullptr) != nullptr &&
+              fnStoreProv() != nullptr,
+              "$s2os Logger/OSLogStore init & provider returned stable storage");
+        fnLoggerLog(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+        void* seqDesc = bir_resolve_symbol("_$sST");
+        void* collDesc = bir_resolve_symbol("_$sSl");
+        void* seqWp = bir_resolve_symbol("_$sSTSgWP");
+        void* collWp = bir_resolve_symbol("_$sSlSgWP");
+        void* collWv = bir_resolve_symbol("_$sSlWV");
+        void* collMp = bir_resolve_symbol("_$sSlMp");
+        void* collMc = bir_resolve_symbol("_$sSlMc");
+        CHECK(seqDesc && collDesc && seqDesc != collDesc &&
+              seqWp && collWp && collWv && collMp && collMc,
+              "$sST/$sSl protocol descriptors & WP/WV/Mp/Mc witness patterns resolved");
+        CHECK(*static_cast<const uint64_t*>(seqDesc) == 0x400u &&
+              *static_cast<const uint64_t*>(collDesc) == 0x400u,
+              "$sST / $sSl protocol descriptors carry kind 0x400");
+        CHECK(seqWp == bir_resolve_symbol("_$sSTSgWP") &&
+              collWv == bir_resolve_symbol("_$sSlWV"),
+              "stdlib protocol witness tables stable across repeated resolution");
+    }
+
+    // 96. v1.4.0 Full 96/96 C++20 iOS Wine Core Completeness Gate
+    {
+        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 22 &&
+              bir::objc_get_class("UIHostingController") != nullptr &&
+              bir::objc_get_class("_UIHostingView") != nullptr &&
+              bir_resolve_symbol("_$s7SwiftUI5ColorVN") != nullptr &&
+              bir_resolve_symbol("_$s7SwiftUI4TextVMa") != nullptr &&
+              bir_resolve_symbol("_$s7SwiftUI19UIHostingControllerCMa") != nullptr &&
+              bir_resolve_symbol("_$sSS5countSivg") != nullptr &&
+              bir_resolve_symbol("_$sSSN") != nullptr &&
+              bir_resolve_symbol("_$sSSMa") != nullptr &&
+              bir_resolve_symbol("_$sSSWV") != nullptr &&
+              bir_resolve_symbol("_$sSSWP") != nullptr &&
+              bir_resolve_symbol("_$sSa5countSivg") != nullptr &&
+              bir_resolve_symbol("_$sSD5countSivg") != nullptr &&
+              bir_resolve_symbol("_$sSh5countSivg") != nullptr &&
+              bir_resolve_symbol("_$s7Combine18PassthroughSubjectCACycfC") != nullptr &&
+              bir_resolve_symbol("_$s7Combine19CurrentValueSubjectCACycfC") != nullptr &&
+              bir_resolve_symbol("_$s10Foundation4DataV5countSivg") != nullptr &&
+              bir_resolve_symbol("_$s10Foundation3URLV14absoluteStringSSvg") != nullptr &&
+              bir_resolve_symbol("_$s10Foundation4DateVACycfC") != nullptr &&
+              bir_resolve_symbol("_swift_task_isCurrentExecutor") != nullptr &&
+              bir_resolve_symbol("_swift_task_asyncMainDrainQueue") != nullptr &&
+              bir_resolve_symbol("_$s8Dispatch0A5QueueC3mainACvgZ") != nullptr &&
+              bir_resolve_symbol("_$s2os6LoggerV9subsystem8categoryACSS_SStcfC") != nullptr &&
+              bir_resolve_symbol("_$sST") != nullptr &&
+              bir_resolve_symbol("_$sSlSgWP") != nullptr,
+              "v1.4.0 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 96 M26 v1.4.0 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

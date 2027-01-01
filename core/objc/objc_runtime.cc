@@ -77,6 +77,8 @@ void objc_init_runtime() {
     objc_add_instance_method(nsObj, "init", reinterpret_cast<void*>(imp_init));
 }
 
+void* objc_get_class(const char* name) { return darwin_objc_getClass(name); }
+
 ObjcClass* objc_register_builtin_class(const char* name, ObjcClass* super, size_t extra) {
     auto it = g_classes.find(name);
     if (it != g_classes.end()) return it->second;

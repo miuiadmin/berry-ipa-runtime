@@ -44,6 +44,10 @@ set(BIR_CORE_SOURCES
     core/swift/swift_stdlib_ext.cc
     core/swift/swift_collections_bridge.cc
     core/swift/swift_runtime_full.cc
+    core/swift/swiftui_bridge.cc
+    core/swift/swift_stdlib_mangled.cc
+    core/swift/swift_foundation_combine.cc
+    core/swift/swift_concurrency_dispatch.cc
     core/frameworks/corefoundation.cc
     core/frameworks/cf_ext_transforms.cc
     core/frameworks/foundation.cc

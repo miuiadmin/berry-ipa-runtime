@@ -41,6 +41,7 @@ struct BirViewObj   {
 };
 
 void objc_init_runtime();
+void* objc_get_class(const char* name);
 ObjcClass* objc_register_builtin_class(const char* name, ObjcClass* super, size_t extra = 0);
 void objc_add_instance_method(ObjcClass* cls, const char* sel, void* imp);
 void objc_add_class_method(ObjcClass* cls, const char* sel, void* imp);
@@ -78,6 +79,34 @@ void register_commercial_kit_classes();
 void register_commercial_objc_classes();
 void register_websocket_and_cfnet_classes();
 void register_imageio_uiimage_ext();
+void register_swiftui_bridge_classes();
+void register_swift_foundation_combine_classes();
+
+// SwiftUI -> UIKit 桥接
+void* swiftui_make_text(const char* utf8);
+void* swiftui_make_color(double r, double g, double b, double a);
+void* swiftui_make_image(const char* system_name);
+void* swiftui_make_stack(bool vertical, void* child_a, void* child_b);
+void swiftui_apply_modifier(void* view, const char* modifier, double v1, double v2);
+int swiftui_view_count();
+void swiftui_reset();
+
+// Swift Stdlib mangled 具体操作计数
+size_t swift_stdlib_mangled_concrete_count();
+
+// Combine 发布/订阅引擎与 Swift Foundation 覆盖层
+void* combine_passthrough_subject_create();
+void* combine_current_value_subject_create(void* initial_value);
+void combine_subject_send(void* subject, void* value);
+void* combine_subject_sink(void* subject, void* receive_block);
+void combine_cancellable_cancel(void* cancellable);
+int combine_subscriber_count(void* subject);
+void* combine_current_value_get(void* subject);
+void combine_reset();
+void* swift_foundation_url_create(const char* utf8);
+void* swift_foundation_data_create(const void* bytes, size_t len);
+void* swift_foundation_json_decode(const void* bytes, size_t len);
+void* swift_foundation_json_encode(void* objc_object);
 void motion_update_accel(double ax, double ay, double az);
 void motion_update_gyro(double gx, double gy, double gz);
 size_t runloop_pump_once();
@@ -142,7 +171,30 @@ void* bir_resolve_swift_symbol(const char* sym);
 void* bir_resolve_swift_ext_symbol(const char* sym);
 void* bir_resolve_swift_stdlib_symbol(const char* sym);
 void* bir_resolve_swift_full_symbol(const char* sym);
+void* bir_resolve_swiftui_symbol(const char* sym);
+void* bir_resolve_swift_stdlib_mangled(const char* sym);
+void* bir_resolve_swift_foundation_combine_symbol(const char* sym);
+void* bir_resolve_swift_concurrency_dispatch_symbol(const char* sym);
 void* bir_resolve_compilerrt_and_consts_symbol(const char* sym);
 void* bir_resolve_loaded_dylib_symbol(const char* sym);
 void* bir_resolve_tlv_symbol(const char* sym);
 }
+
+// Swift Concurrency / Dispatch / os overlay 辅助入口（全局命名空间）
+bool rt_swift_task_isCurrentExecutor(const void* executor);
+void rt_swift_task_enqueueMainExecutor(void*, void*);
+void rt_swift_task_reportUnexpectedExecutor();
+void rt_swift_task_enqueue(void*, void*);
+void rt_swift_task_asyncMainDrainQueue();
+void* rt_swift_task_getMainExecutor();
+void* rt_dispatch_queue_main_getter();
+void* rt_dispatch_queue_global_getter();
+void rt_dispatch_queue_async_op(void*, void*, void*, void*, void*, void*);
+void rt_dispatch_queue_async_after_op(void*, void*, void*, void*, void*, void*);
+void rt_dispatch_queue_sync_op(void*, void*, void*, void*, void*, void*);
+uint64_t rt_dispatch_time_now();
+double rt_dispatch_time_interval();
+void* rt_os_logger_init(void*, void*, void*, void*);
+void rt_os_logger_log(void*, void*, void*, void*, void*, void*, void*, void*);
+void* rt_os_log_store_init(void*, void*, void*, void*);
+void* rt_os_log_store_provider();
