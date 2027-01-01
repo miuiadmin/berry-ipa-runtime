@@ -32,7 +32,7 @@
 ### 3.2 全屏设置页（`SettingsActivity`）
 - **独立全屏页面**（`enableEdgeToEdge()` + `LargeTopAppBar` + 返回导航 + 分组 `24.dp` Tonal 卡片），严禁以悬浮弹窗或 `ModalBottomSheet` 呈现；
 - **默认简体中文 + 多语言切换**：首分组提供 M3 `SingleChoiceSegmentedButtonRow`（**简体中文** / **繁體中文** / **English**），一键切换即时生效并同步刷新主页面；
-- 同步承载 iOS Wine 运行时状态、Wine 缺失符号诊断桩开关（`BIR_STUB_MISSING`）、可选 iOS 系统底座导入与 Berry 3 同款品牌关于卡片。
+- 同步承载 iOS Wine 运行时状态、Wine 缺失符号诊断桩开关（`BIR_STUB_MISSING`）、软件更新与 Berry 3 同款品牌关于卡片；不提供任何 iOS 固件 / IPSW / `dyld_shared_cache` 导入入口。
 
 ### 3.3 全屏应用会话（`AppSessionActivity`）
 - 真正沉浸式 `enableEdgeToEdge()` 全屏 `SurfaceView`；

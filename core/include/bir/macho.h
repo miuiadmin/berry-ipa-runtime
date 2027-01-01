@@ -65,6 +65,8 @@ struct MachOInspection {
 };
 
 MachOInspection inspect_macho(const uint8_t* data, size_t size);
+// 解析位于缓冲区起始处的单个 64-bit ARM64/ARM64e Mach-O（不含 Fat 头；用于流式截取片头）
+MachOInspection inspect_macho_thin(const uint8_t* data, size_t size);
 int run_macho_file(const char* path, int app_argc, char** app_argv);
 
 bool apply_chained_fixups(

@@ -3,11 +3,9 @@ package com.berry.iparuntime
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,7 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
@@ -74,23 +71,12 @@ import com.berry.iparuntime.ui.BerryMaterialTheme
 /**
  * 全屏 Material Design 3 Expressive 设置页（非悬浮抽屉）：
  * - 默认简体中文，支持实时切换 简体中文 / 繁體中文 / English；
- * - 展示 C++20 iOS Wine 运行时状态、Wine 缺失符号诊断桩开关、可选 iOS 系统底座导入与 Berry 3 同款品牌标识。
+ * - 展示 C++20 iOS Wine 运行时状态、Wine 缺失符号诊断桩开关、软件更新与 Berry 3 同款品牌标识。
+ * - 不导入任何 iOS 固件 / IPSW / dyld_shared_cache（与 Wine 不导入 Windows 固件同理）。
  */
 class SettingsActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SPACE_ID = "space_id"
-    }
-
-    private var activeSpaceId: String = "default"
-
-    private val pickBase = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            Toast.makeText(
-                this,
-                getString(R.string.import_base_queued, activeSpaceId),
-                Toast.LENGTH_SHORT,
-            ).show()
-        }
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -100,9 +86,8 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        activeSpaceId = intent.getStringExtra(EXTRA_SPACE_ID) ?: "default"
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.1"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.2"
         val gpuName = if (BirNative.loaded) {
             runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Clean-room")
         } else {
@@ -139,7 +124,6 @@ class SettingsActivity : ComponentActivity() {
                     onOpenUpdate = {
                         startActivity(Intent(this, UpdateActivity::class.java))
                     },
-                    onImportBase = { pickBase.launch(arrayOf("*/*")) },
                     onNavigateBack = { finish() },
                 )
             }
@@ -160,7 +144,6 @@ private fun FullScreenSettings(
     onToggleStubMissing: (Boolean) -> Unit,
     onToggleAutoCheck: (Boolean) -> Unit,
     onOpenUpdate: () -> Unit,
-    onImportBase: () -> Unit,
     onNavigateBack: () -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -285,7 +268,7 @@ private fun FullScreenSettings(
                 }
             }
 
-            // 分组 3：兼容性与系统底座
+            // 分组 3：兼容性（Wine 缺失符号诊断桩）
             item {
                 SectionHeader(stringResource(R.string.section_compat))
                 Spacer(Modifier.height(8.dp))
@@ -297,7 +280,7 @@ private fun FullScreenSettings(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 16.dp),
+                            .padding(bottom = 4.dp),
                     ) {
                         ListItem(
                             leadingContent = {
@@ -327,17 +310,6 @@ private fun FullScreenSettings(
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         )
-                        FilledTonalButton(
-                            onClick = onImportBase,
-                            shape = RoundedCornerShape(18.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.import_base))
-                        }
                     }
                 }
             }

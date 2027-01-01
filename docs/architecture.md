@@ -6,7 +6,7 @@
 
 - **核心引擎（`core/`）100% 纯原生 C++20 + ARM64 汇编**：零 Java/JVM 依赖、`-fno-exceptions -fno-rtti`，在 `-Wall -Wextra -Werror` 下跨 x86_64、ARM64 Linux 与 Android NDK 28.2 `aarch64` 全量构建通过；直接对齐 iOS C / Objective-C / Swift / `libc++` ABI，全面兼容 Android 4 KB / 16 KB 内存页（`-Wl,-z,max-page-size=16384`），并提供类 Wine 的独立原生 CLI（`bir info|install|run <path.ipa|path.macho>`）。
 - **Android 极薄壳（`android/`）仅负责壳层交互、诊断与原生表面透传**：采用 **Material Design 3 Expressive + Monet 动态取色** 与 **`RuntimeDiagnosticsSheet`** 运行时诊断面板（详见 [docs/ui-design.md](ui-design.md)），经 CMake `externalNativeBuild` 直接静态链接 `libbir_core.a`，透传 `ASurfaceControl` / `AHardwareBuffer` / `AAudio` / Android `SensorBridge`，Kotlin 层零 `.ipa`/Plist/Mach-O 解析逻辑。
-- **零 Apple 固件洁净室 + 可选 `dyld_shared_cache` 混合架构**：默认内置全栈洁净室垫片（零 Apple 固件或专有资产即可开箱运行），支持 `BIR_STUB_MISSING` Wine 风格缺失符号中继桩诊断，并预留可选用户自备 `dyld_shared_cache` 索引挂载接口以增强商业应用兼容度。
+- **零 Apple 固件洁净室**：默认内置全栈洁净室垫片（零 Apple 固件、IPSW 或专有资产即可开箱运行），支持 `BIR_STUB_MISSING` Wine 风格缺失符号中继桩诊断；不依赖、不导入任何 iOS 固件（与 Wine 不导入 Windows 固件同理）。
 
 ## 2. 六层运行栈总览
 
@@ -43,9 +43,9 @@
 +-----------------------------------------------------------------------------+
 ```
 
-## 3. v0.1.1-beta.1 CI 验证基线（99/99 项 C++20 单元测试 + 7 项原生 ARM64 CI 门禁）
+## 3. v0.1.1-beta.2 CI 验证基线（101/101 项 C++20 单元测试 + 7 项原生 ARM64 CI 门禁）
 
-- **99/99 项 C++20 单元测试（`bir_unit_tests`, v0.1.1-beta.1）**：在 `-Wall -Wextra -Werror` 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量编译通过，覆盖 IPA/CgBI/Plist、Mach-O/Chained Fixups/多动态库 `@rpath`/Wine 中继桩、Darwin 系统调用与 `libSystem` ABI、`libobjc`（Associated Objects/Swizzling/ARC Weak）、Swift 5/6（Concurrency + mangled `String`/集合桥接 + **SwiftUI→UIKit 桥接、Swift 标准库 mangled 操作与 Metadata/Witness、Swift Foundation 覆盖层 + Combine 引擎、Dispatch/`os` 覆盖层**）、Foundation/CoreData/Archiver/Reachability、`libsqlite3`、CoreGraphics/CoreText/CoreImage、UIKit（Auto Layout/`UIStackView`/`UITableView`/`UICollectionView`/`UITabBarController`/手势）、Metal → Vulkan 1.3 SPIR-V / OpenGL ES、AVPlayer/CoreAudio、CoreMotion/Haptics、Commercial Kits、AES-128/HMAC-SHA256/`libz` 以及 `libc++abi`/`libiconv`/`libxml2`。
+- **101/101 项 C++20 单元测试（`bir_unit_tests`, v0.1.1-beta.2）**：在 `-Wall -Wextra -Werror` 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量编译通过，覆盖 IPA/CgBI/Plist、Mach-O/Chained Fixups/多动态库 `@rpath`/Wine 中继桩、Darwin 系统调用与 `libSystem` ABI、`libobjc`（Associated Objects/Swizzling/ARC Weak）、Swift 5/6（Concurrency + mangled `String`/集合桥接 + **SwiftUI→UIKit 桥接、Swift 标准库 mangled 操作与 Metadata/Witness、Swift Foundation 覆盖层 + Combine 引擎、Dispatch/`os` 覆盖层**）、Foundation/CoreData/Archiver/Reachability、`libsqlite3`、CoreGraphics/CoreText/CoreImage、UIKit（Auto Layout/`UIStackView`/`UITableView`/`UICollectionView`/`UITabBarController`/手势）、Metal → Vulkan 1.3 SPIR-V / OpenGL ES、AVPlayer/CoreAudio、CoreMotion/Haptics、Commercial Kits、AES-128/HMAC-SHA256/`libz` 以及 `libc++abi`/`libiconv`/`libxml2`。
 - **全部 6 项原生 ARM64 Docker 非特权（`nobody`）CI 门禁（`tests/run-arm64-docker.sh`）**：
   1. **门禁 #1 — Console Mach-O**（`tests/gen_macho_test.py`）：加载真实 64-bit ARM64 Mach-O，经 `bir` 验证 `_objc_msgSend` + `NSString` + `NSLog` 控制台输出。
   2. **门禁 #2 — 2-Frame 交互式 `UIButton` 触摸 + `CgBI`**（`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`）：打包真实 `BerryUIKitDemo.ipa`，解码 Apple `CgBI` PNG、光栅化第 1 帧、注入合成触摸触发 `UIButton` 回调并校验第 2 帧宿主像素变化。

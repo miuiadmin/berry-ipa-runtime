@@ -643,7 +643,7 @@ bool extract_zip_entry(const std::vector<uint8_t>& zip_bytes,
     }
     if (entry.method == 8u) {
         constexpr size_t kDefaultMaxOut = 128u << 20;
-        constexpr size_t kHardMaxOut = 512u << 20;
+        constexpr size_t kHardMaxOut = 1u << 30;
         size_t max_out = kDefaultMaxOut;
         if (entry.uncomp_size > max_out) {
             max_out = (entry.uncomp_size <= kHardMaxOut)

@@ -24,11 +24,9 @@
     <string name="audio_value">CoreAudio → Android AAudio</string>
     <string name="db_label">資料儲存</string>
     <string name="db_value">libsqlite3 混合引擎 + Keychain 持久化</string>
-    <string name="section_compat">相容性與系統底座</string>
+    <string name="section_compat">相容性</string>
     <string name="stub_mode_title">Wine 缺失符號診斷樁模式</string>
     <string name="stub_mode_desc">攔截未實作的 Apple 私有符號並回傳安全空值，便於排查商業 .ipa 相依</string>
-    <string name="import_base">匯入可選 iOS 系統底座（IPSW / dyld_shared_cache）</string>
-    <string name="import_base_queued">已登記可選 iOS 底座至空間 %1$s</string>
     <string name="section_about">關於</string>
     <string name="about_desc">面向 ARM64 Android 的純原生 C++20 + ARM64 組合語言 iOS Wine 相容層（免 Root、零虛擬機）</string>
     <string name="launch_app">啟動應用</string>

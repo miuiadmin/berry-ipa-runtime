@@ -6,6 +6,7 @@
 #include "bir/zip.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <algorithm>
 
 namespace bir {
 namespace {
@@ -82,17 +84,205 @@ bool write_file_all(const std::string& path, const uint8_t* data, size_t len) {
     return true;
 }
 
-bool extract_entry(const std::vector<uint8_t>& zip, const ZipEntryInfo& e, std::vector<uint8_t>& out) {
-    if (e.data_offset + e.comp_size > zip.size()) return false;
+bool write_all_fd(int fd, const uint8_t* data, size_t len) {
+    size_t put = 0;
+    while (put < len) {
+        ssize_t n = write(fd, data + put, len - put);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        put += (size_t)n;
+    }
+    return true;
+}
+
+struct MemSinkState { std::vector<uint8_t>* out; };
+bool mem_sink(const uint8_t* data, size_t len, void* user) {
+    auto* st = static_cast<MemSinkState*>(user);
+    st->out->insert(st->out->end(), data, data + len);
+    return true;
+}
+
+struct FdSinkState { int fd; bool failed; };
+bool fd_sink(const uint8_t* data, size_t len, void* user) {
+    auto* st = static_cast<FdSinkState*>(user);
+    if (!write_all_fd(st->fd, data, len)) {
+        st->failed = true;
+        return false;
+    }
+    return true;
+}
+
+struct RangeCapture {
+    std::vector<uint8_t>* out;
+    size_t start;
+    size_t end;
+    size_t pos;
+};
+bool range_sink(const uint8_t* data, size_t len, void* user) {
+    auto* st = static_cast<RangeCapture*>(user);
+    const size_t s = st->pos;
+    const size_t e = s + len;
+    if (e > st->start && s < st->end) {
+        const size_t a = s > st->start ? s : st->start;
+        const size_t b = e < st->end ? e : st->end;
+        st->out->insert(st->out->end(), data + (a - s), data + (b - s));
+    }
+    st->pos = e;
+    return true;
+}
+
+bool stream_entry_raw(const std::vector<uint8_t>& zip, const ZipEntryInfo& e,
+                      InflateSink sink, void* user, size_t max_out, bool* truncated_out) {
+    if (truncated_out) *truncated_out = false;
+    if (e.data_offset > zip.size() || e.comp_size > zip.size() - e.data_offset) return false;
     const uint8_t* src = zip.data() + e.data_offset;
+    const size_t comp = (size_t)e.comp_size;
     if (e.method == 0) {
-        out.assign(src, src + e.comp_size);
+        size_t feed = comp;
+        if (feed > max_out) {
+            feed = max_out;
+            if (truncated_out) *truncated_out = true;
+        }
+        if (feed > 0 && sink && !sink(src, feed, user)) return false;
         return true;
     }
     if (e.method == 8) {
-        return inflate_raw_deflate(src, (size_t)e.comp_size, out);
+        InflateStreamResult r = inflate_raw_deflate_stream(src, comp, sink, user, max_out);
+        if (!r.ok || r.sink_failed) return false;
+        if (truncated_out) *truncated_out = r.truncated;
+        return true;
     }
     return false;
+}
+
+bool extract_entry(const std::vector<uint8_t>& zip, const ZipEntryInfo& e, std::vector<uint8_t>& out,
+                   size_t max_bytes = 256u << 20) {
+    out.clear();
+    const uint64_t declared = e.uncomp_size;
+    if (declared > max_bytes) return false;
+    const size_t cap = declared > 0 ? (size_t)declared : max_bytes;
+    MemSinkState st{&out};
+    bool truncated = false;
+    if (!stream_entry_raw(zip, e, &mem_sink, &st, cap, &truncated)) return false;
+    return !truncated;
+}
+
+bool extract_entry_to_file(const std::vector<uint8_t>& zip, const ZipEntryInfo& e, const std::string& dst_path) {
+    const size_t slash = dst_path.find_last_of('/');
+    if (slash != std::string::npos) mkdir_p(dst_path.substr(0, slash));
+    const int fd = open(dst_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return false;
+    const uint64_t declared = e.uncomp_size;
+    const size_t cap = (declared > 0 && declared <= (1ull << 33)) ? (size_t)declared : (size_t)(1ull << 33);
+    FdSinkState st{fd, false};
+    bool truncated = false;
+    bool ok = stream_entry_raw(zip, e, &fd_sink, &st, cap, &truncated);
+    if (close(fd) != 0) ok = false;
+    return ok && !truncated && !st.failed;
+}
+
+uint32_t read_be32(const uint8_t* p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+// 流式检查主可执行文件（支持超大条目与 Fat Universal：只解压到所需片头，避免整文件驻留内存）
+bool inspect_executable_entry(const std::vector<uint8_t>& zip, const ZipEntryInfo& e,
+                              const std::string& exe_name, MachOInspection& mi) {
+    mi = MachOInspection{};
+    const uint64_t declared = e.uncomp_size;
+    const size_t kHead = 64 * 1024;
+    std::vector<uint8_t> head;
+    {
+        bool truncated = false;
+        MemSinkState st{&head};
+        const size_t cap = (declared > 0 && declared < kHead) ? (size_t)declared : kHead;
+        if (!stream_entry_raw(zip, e, &mem_sink, &st, cap, &truncated)) {
+            mi.error = "failed to inflate executable: " + exe_name;
+            return false;
+        }
+    }
+    if (head.size() < 4) { mi.error = "macho too small"; return false; }
+    const uint32_t be_magic = read_be32(head.data());
+    if (be_magic == 0xcafebabeu || be_magic == 0xcafebabfu) {
+        if (be_magic != 0xcafebabeu) { mi.error = "fat64 header unsupported"; return false; }
+        if (head.size() < 8) { mi.error = "corrupt fat header"; return false; }
+        const uint32_t nfat = read_be32(head.data() + 4);
+        if (nfat == 0 || nfat > 16 || 8 + (size_t)nfat * 20 > head.size()) {
+            mi.error = "corrupt fat header";
+            return false;
+        }
+        bool found = false;
+        uint64_t slice_off = 0, slice_size = 0;
+        for (uint32_t i = 0; i < nfat; i++) {
+            const uint8_t* fp = head.data() + 8 + (size_t)i * 20;
+            if (read_be32(fp) == kCpuTypeArm64) {
+                slice_off = read_be32(fp + 8);
+                slice_size = read_be32(fp + 12);
+                found = true;
+                break;
+            }
+        }
+        if (!found) { mi.error = "no arm64 slice in fat binary"; return false; }
+        if (slice_size < sizeof(MachHeader64)) { mi.error = "macho too small"; return false; }
+        if (declared > 0 && (slice_off > declared || slice_size > declared - slice_off)) {
+            mi.error = "corrupt fat header";
+            return false;
+        }
+        const size_t want = slice_size < (2u << 20) ? (size_t)slice_size : (size_t)(2u << 20);
+        size_t cap64 = (slice_off > (uint64_t)SIZE_MAX - want) ? SIZE_MAX : (size_t)(slice_off + want);
+        if (declared > 0 && cap64 > (size_t)declared) cap64 = (size_t)declared;
+        std::vector<uint8_t> slice;
+        RangeCapture rc{&slice, (size_t)slice_off, cap64, 0};
+        bool truncated = false;
+        if (!stream_entry_raw(zip, e, &range_sink, &rc, cap64, &truncated)) {
+            mi.error = "failed to inflate executable: " + exe_name;
+            return false;
+        }
+        if (slice.size() < sizeof(MachHeader64)) {
+            mi.error = "failed to inflate executable: " + exe_name;
+            return false;
+        }
+        MachOInspection s = inspect_macho_thin(slice.data(), slice.size());
+        if (!s.ok) { mi = s; return false; }
+        s.slice_offset = slice_off;
+        s.slice_size = slice_size;
+        mi = s;
+        return true;
+    }
+    if (head.size() < sizeof(MachHeader64)) { mi.error = "macho too small"; return false; }
+    MachHeader64 hdr{};
+    memcpy(&hdr, head.data(), sizeof(hdr));
+    if (hdr.magic != kMachMagic64 || hdr.cputype != kCpuTypeArm64) {
+        mi.error = "not a 64-bit ARM64 Mach-O";
+        return false;
+    }
+    const uint64_t need = sizeof(MachHeader64) + (uint64_t)hdr.sizeofcmds;
+    if (need > (4ull << 20)) { mi.error = "load commands too large"; return false; }
+    std::vector<uint8_t> full;
+    if (need <= head.size()) {
+        full.swap(head);
+    } else {
+        const size_t cap = (declared > 0 && declared < need) ? (size_t)declared : (size_t)need;
+        MemSinkState st{&full};
+        bool truncated = false;
+        if (!stream_entry_raw(zip, e, &mem_sink, &st, cap, &truncated)) {
+            mi.error = "failed to inflate executable: " + exe_name;
+            return false;
+        }
+        if (full.size() < need) {
+            mi.error = "failed to inflate executable: " + exe_name;
+            return false;
+        }
+    }
+    MachOInspection s = inspect_macho_thin(full.data(), full.size());
+    if (!s.ok) { mi = s; return false; }
+    s.slice_offset = 0;
+    s.slice_size = declared > 0 ? declared : (uint64_t)full.size();
+    mi = s;
+    return true;
 }
 
 std::string gen_uuid() {
@@ -210,12 +400,10 @@ bool install_ipa_into_space_ex(
     for (const auto& e : entries) if (e.name == app_prefix + exe) { exe_entry = &e; break; }
     if (!exe_entry)
         return fail(3, 75, "EXECUTABLE_MISSING", "executable missing: " + exe);
-    std::vector<uint8_t> exe_bytes;
-    if (!extract_entry(zip, *exe_entry, exe_bytes))
-        return fail(3, 75, "MACHO_INVALID", "failed to inflate executable: " + exe);
-    MachOInspection mi = inspect_macho(exe_bytes.data(), exe_bytes.size());
-    if (!mi.ok)
-        return fail(3, 75, "MACHO_INVALID", mi.error.empty() ? std::string("invalid Mach-O executable") : mi.error);
+    MachOInspection mi;
+    if (!inspect_executable_entry(zip, *exe_entry, exe, mi))
+        return fail(3, 75, "MACHO_INVALID",
+                    mi.error.empty() ? std::string("invalid Mach-O executable") : mi.error);
     const char* arch_str = mi.is_arm64e ? "arm64e" : "arm64";
     if (mi.is_encrypted)
         return fail(3, 75, "FAIRPLAY_ENCRYPTED",
@@ -236,12 +424,9 @@ bool install_ipa_into_space_ex(
         if (e.name.rfind("Payload/", 0) != 0 || e.name.empty() || e.name.back() == '/') continue;
         std::string rel = e.name.substr(8);
         if (rel.empty()) continue;
-        std::vector<uint8_t> content;
-        if (!extract_entry(zip, e, content))
-            return fail(4, 92, "EXTRACT_FAILED", "failed to extract entry: " + e.name);
         std::string dst = bdl_root + "/" + rel;
-        if (!write_file_all(dst, content.data(), content.size()))
-            return fail(4, 92, "EXTRACT_FAILED", "failed to write file: " + rel);
+        if (!extract_entry_to_file(zip, e, dst))
+            return fail(4, 92, "EXTRACT_FAILED", "failed to extract entry: " + e.name);
         if (rel == app_dir + "/" + exe) chmod(dst.c_str(), 0755);
         extracted++;
     }

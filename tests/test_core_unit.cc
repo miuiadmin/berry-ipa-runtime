@@ -3662,8 +3662,8 @@ int main() {
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.1\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.2\"");
     }
 
     // 75. M22 Full 75-Test Milestone Completeness Verification
@@ -3674,7 +3674,7 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0,
+              strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
               "M22 completeness gate verified");
     }
 
@@ -4013,7 +4013,7 @@ int main() {
 
     // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
               getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
               getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
               getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
@@ -4443,13 +4443,13 @@ int main() {
 
         void* proxyDict = copyProxy();
         CHECK(proxyDict != nullptr, "CFNetworkCopySystemProxySettings returned dictionary");
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.1\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.2\"");
     }
 
     // 85. v1.2.0 Full 85/85 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
               getCls("NSURLSessionWebSocketTask") &&
               getCls("NSURLSessionWebSocketMessage") &&
               getCls("CGImageSource") &&
@@ -4658,9 +4658,9 @@ int main() {
               "[[UIScreen mainScreen] scale] == 3.0");
     }
 
-    // 90. v0.1.1-beta.1 Full 90/90 C++20 iOS Wine Core Completeness Gate
+    // 90. v0.1.1-beta.2 Full 90/90 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_NETunnelProviderManager") != nullptr &&
               bir_resolve_symbol("_OBJC_METACLASS_$_NSObject") != nullptr &&
@@ -4676,7 +4676,7 @@ int main() {
               bir_resolve_symbol("__availability_version_check") != nullptr &&
               bir_resolve_symbol("_SecRandomCopyBytes") != nullptr &&
               bir_resolve_symbol("_NSCocoaErrorDomain") != nullptr,
-              "v0.1.1-beta.1 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.2 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
     }
 
     // 91. v1.4.0 SwiftUI -> UIKit Bridge (Text / Color / Image / Stack / Modifier / HostingController)
@@ -5189,9 +5189,9 @@ int main() {
               "stdlib protocol witness tables stable across repeated resolution");
     }
 
-    // 96. v0.1.1-beta.1 Full 96/96 C++20 iOS Wine Core Completeness Gate
+    // 96. v0.1.1-beta.2 Full 96/96 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
               bir::swift_stdlib_mangled_concrete_count() == 22 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir::objc_get_class("_UIHostingView") != nullptr &&
@@ -5217,7 +5217,7 @@ int main() {
               bir_resolve_symbol("_$s2os6LoggerV9subsystem8categoryACSS_SStcfC") != nullptr &&
               bir_resolve_symbol("_$sST") != nullptr &&
               bir_resolve_symbol("_$sSlSgWP") != nullptr,
-              "v0.1.1-beta.1 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.2 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
     }
 
     // 97. M27 Staged IPA Installer Progress (install_ipa_into_space_ex + IpaInstallProgressCallback)
@@ -5316,7 +5316,7 @@ int main() {
         (void)system(rm98.c_str());
     }
 
-    // 99. M27 Garbage IPA Rejected With ZIP_INVALID + v0.1.1-beta.1 Final 99/99 Completeness Gate
+    // 99. M27 Garbage IPA Rejected With ZIP_INVALID + v0.1.1-beta.2 Final 99/99 Completeness Gate
     {
         std::string base99 = "/tmp/bir_ipa_garbage_" + std::to_string(getpid());
         std::string ipa99 = base99 + ".ipa";
@@ -5341,16 +5341,125 @@ int main() {
         std::string rm99 = "rm -rf " + base99;
         (void)system(rm99.c_str());
 
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.1") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.1\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.2\"");
         CHECK(bir::swift_stdlib_mangled_concrete_count() == 22 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir_resolve_symbol("_$s7SwiftUI5ColorVN") != nullptr &&
               bir_resolve_symbol("_$sSSWV") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
-              "v0.1.1-beta.1 final completeness gate verified (99/99 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.2 final completeness gate verified (99/99 C++20 iOS Wine core unit tests)");
     }
 
-    printf("[bir_unit_tests] ALL 99 M27 v0.1.1-beta.1 C++20 iOS WINE CORE TESTS PASSED!\n");
+
+    // 100. M27.2 ZIP64 Central Directory Extra Field IPA Install (0xffffffff sizes in CD)
+    {
+        auto make_zip64_stored_zip = [](const std::vector<std::pair<std::string, std::vector<uint8_t>>>& files) {
+            std::vector<uint8_t> out, cd;
+            auto w16 = [](std::vector<uint8_t>& v, uint16_t x) { v.push_back(x & 0xff); v.push_back(x >> 8); };
+            auto w32 = [](std::vector<uint8_t>& v, uint32_t x) { for (int i = 0; i < 4; i++) v.push_back((x >> (i * 8)) & 0xff); };
+            auto w64 = [](std::vector<uint8_t>& v, uint64_t x) { for (int i = 0; i < 8; i++) v.push_back((x >> (i * 8)) & 0xff); };
+            for (const auto& f : files) {
+                uint32_t loff = (uint32_t)out.size();
+                w32(out, 0x04034b50u); w16(out, 45); w16(out, 0); w16(out, 0); w16(out, 0); w16(out, 0);
+                w32(out, 0); w32(out, 0xffffffffu); w32(out, 0xffffffffu);
+                w16(out, (uint16_t)f.first.size()); w16(out, 20);
+                out.insert(out.end(), f.first.begin(), f.first.end());
+                w16(out, 0x0001u); w16(out, 16); w64(out, 0); w64(out, 0);
+                out.insert(out.end(), f.second.begin(), f.second.end());
+
+                w32(cd, 0x02014b50u); w16(cd, 45); w16(cd, 45); w16(cd, 0); w16(cd, 0); w16(cd, 0); w16(cd, 0);
+                w32(cd, 0); w32(cd, 0xffffffffu); w32(cd, 0xffffffffu);
+                w16(cd, (uint16_t)f.first.size()); w16(cd, 20); w16(cd, 0); w16(cd, 0); w16(cd, 0); w32(cd, 0);
+                w32(cd, loff);
+                cd.insert(cd.end(), f.first.begin(), f.first.end());
+                w16(cd, 0x0001u); w16(cd, 16);
+                w64(cd, (uint64_t)f.second.size());
+                w64(cd, (uint64_t)f.second.size());
+            }
+            uint32_t cdoff = (uint32_t)out.size();
+            out.insert(out.end(), cd.begin(), cd.end());
+            w32(out, 0x06054b50u); w16(out, 0); w16(out, 0);
+            w16(out, (uint16_t)files.size()); w16(out, (uint16_t)files.size());
+            w32(out, (uint32_t)cd.size()); w32(out, cdoff); w16(out, 0);
+            return out;
+        };
+        const char* zip64_plist =
+            "<plist><dict><key>CFBundleIdentifier</key><string>com.berry.zip64</string>"
+            "<key>CFBundleDisplayName</key><string>Zip64IPA</string>"
+            "<key>CFBundleExecutable</key><string>Zip64IPA</string>"
+            "<key>CFBundleShortVersionString</key><string>1.2</string></dict></plist>";
+        auto zip64_ipa = make_zip64_stored_zip({
+            {"Payload/Zip64IPA.app/Info.plist",
+             std::vector<uint8_t>(zip64_plist, zip64_plist + strlen(zip64_plist))},
+            {"Payload/Zip64IPA.app/Zip64IPA", make_synthetic_macho(false, false)},
+        });
+        std::string base100 = "/tmp/bir_ipa_zip64_" + std::to_string(getpid());
+        std::string ipa100 = base100 + ".ipa";
+        int fd100 = open(ipa100.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        CHECK(fd100 >= 0 && write(fd100, zip64_ipa.data(), zip64_ipa.size()) == (ssize_t)zip64_ipa.size(),
+              "write zip64 ipa");
+        close(fd100);
+        bir::InstalledIpaMeta meta100{};
+        std::string err100, code100;
+        CHECK(bir::install_ipa_into_space_ex(base100, "default", ipa100, meta100, err100, code100),
+              "ZIP64 extra-field IPA installs cleanly");
+        CHECK(code100.empty() && meta100.bundle_id == "com.berry.zip64" && meta100.label == "Zip64IPA",
+              "ZIP64 IPA installed meta bundle_id/label match");
+        unlink(ipa100.c_str());
+        std::string rm100 = "rm -rf " + base100;
+        (void)system(rm100.c_str());
+    }
+
+    // 101. M27.2 Streaming Inflate + Fat Mach-O arm64 Slice + v0.1.1-beta.2 Final 101/101 Completeness Gate
+    {
+        const uint8_t fixed_hello[] = {0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}; // deflate("Hello")
+        struct StreamCap { std::string data; };
+        StreamCap sc;
+        auto sink = +[](const uint8_t* d, size_t n, void* u) -> bool {
+            static_cast<StreamCap*>(u)->data.append(reinterpret_cast<const char*>(d), n);
+            return true;
+        };
+        auto sr_full = bir::inflate_raw_deflate_stream(fixed_hello, sizeof(fixed_hello), sink, &sc, 1024);
+        CHECK(sr_full.ok && !sr_full.truncated && !sr_full.sink_failed && sr_full.written == 5 && sc.data == "Hello",
+              "inflate_raw_deflate_stream produces full Hello output");
+        StreamCap sc2;
+        auto sr_trunc = bir::inflate_raw_deflate_stream(fixed_hello, sizeof(fixed_hello), sink, &sc2, 2);
+        CHECK(sr_trunc.ok && sr_trunc.truncated && sr_trunc.written == 2 && sc2.data == "He",
+              "inflate_raw_deflate_stream truncates at max_out=2");
+        std::vector<uint8_t> vinf;
+        CHECK(!bir::inflate_raw_deflate(fixed_hello, sizeof(fixed_hello), vinf, 2),
+              "inflate_raw_deflate still rejects output exceeding max_out");
+
+        const size_t arm_off = 16384;
+        auto arm64 = make_synthetic_macho(false, false);
+        std::vector<uint8_t> fat(arm_off + arm64.size(), 0);
+        auto wbe32 = [](uint8_t* p, uint32_t x) {
+            p[0] = (uint8_t)(x >> 24); p[1] = (uint8_t)(x >> 16); p[2] = (uint8_t)(x >> 8); p[3] = (uint8_t)x;
+        };
+        wbe32(fat.data(), 0xcafebabeu);
+        wbe32(fat.data() + 4, 2);
+        wbe32(fat.data() + 8 + 0, 12u); wbe32(fat.data() + 8 + 4, 9u);
+        wbe32(fat.data() + 8 + 8, 4096u); wbe32(fat.data() + 8 + 12, 64u); wbe32(fat.data() + 8 + 16, 14u);
+        wbe32(fat.data() + 8 + 20, 0x0100000cu); wbe32(fat.data() + 8 + 24, 0u);
+        wbe32(fat.data() + 8 + 28, (uint32_t)arm_off); wbe32(fat.data() + 8 + 32, (uint32_t)arm64.size());
+        wbe32(fat.data() + 8 + 36, 14u);
+        memcpy(fat.data() + arm_off, arm64.data(), arm64.size());
+        auto fmi = bir::inspect_macho(fat.data(), fat.size());
+        CHECK(fmi.ok && !fmi.is_encrypted && !fmi.is_arm64e && fmi.slice_offset == arm_off && fmi.min_ios == "17.2",
+              "inspect_macho selects arm64 slice in fat binary at nonzero offset");
+        auto tmi = bir::inspect_macho_thin(arm64.data(), arm64.size());
+        CHECK(tmi.ok && tmi.slice_offset == 0 && tmi.min_ios == "17.2",
+              "inspect_macho_thin parses thin arm64 macho");
+
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 22 &&
+              bir::objc_get_class("UIHostingController") != nullptr &&
+              bir_resolve_symbol("_$sSSWV") != nullptr &&
+              bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
+              "v0.1.1-beta.2 final completeness gate verified (101/101 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 101 M27 v0.1.1-beta.2 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

@@ -56,5 +56,5 @@ docker run --rm --platform linux/arm64 \
       echo "$AUD_OUT" | grep -q "100.0%"
     done
 
-    echo "=== ALL 7 REAL ARM64 MACH-O & LIVE VULKAN 1.3 CI GATES + 99/99 C++20 TESTS PASSED ==="
+    echo "=== ALL 7 REAL ARM64 MACH-O & LIVE VULKAN 1.3 CI GATES + 101/101 C++20 TESTS PASSED ==="
   '

@@ -110,7 +110,14 @@ bool extract_zip_entry(const std::vector<uint8_t>& zip_bytes,
         return true;
     }
     if (entry.method == 8) {
-        return bir::inflate_raw_deflate(src, static_cast<size_t>(entry.comp_size), out);
+        constexpr size_t kDefaultMaxOut = 128u << 20;
+        constexpr size_t kHardMaxOut = 1u << 30;
+        size_t max_out = kDefaultMaxOut;
+        if (entry.uncomp_size > max_out) {
+            if (entry.uncomp_size > kHardMaxOut) return false;
+            max_out = static_cast<size_t>(entry.uncomp_size);
+        }
+        return bir::inflate_raw_deflate(src, static_cast<size_t>(entry.comp_size), out, max_out);
     }
     return false;
 }

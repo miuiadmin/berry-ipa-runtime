@@ -162,7 +162,7 @@ object UpdateChecker {
 
     // ---------------------------------------------------------------- internal
 
-    /** 去掉前导 v，保留 SemVer 预发布后缀（如 0.1.1-beta.1）。 */
+    /** 去掉前导 v，保留 SemVer 预发布后缀（如 0.1.1-beta.2）。 */
     private fun normalizeVersion(raw: String): String {
         var s = raw.trim()
         if (s.startsWith("v", ignoreCase = true)) s = s.substring(1)

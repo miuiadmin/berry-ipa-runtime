@@ -10,6 +10,19 @@ namespace bir {
 // 纯 C++20 RFC 1951 裸 Deflate 解压（用于 ZIP/IPA DEFLATED 条目与 Apple CgBI IDAT）
 bool inflate_raw_deflate(const uint8_t* src, size_t src_len, std::vector<uint8_t>& out, size_t max_out = 128u << 20);
 
+// 流式 RFC 1951 裸 Deflate 解压：按块回调 sink（返回 false 表示写端失败中止）；max_out 限制总输出字节数，
+// 达到上限即提前停止并置 truncated=true（此时 ok 仍为 true）。
+using InflateSink = bool (*)(const uint8_t* data, size_t len, void* user);
+struct InflateStreamResult {
+    bool ok = false;
+    bool truncated = false;
+    bool sink_failed = false;
+    size_t written = 0;
+};
+InflateStreamResult inflate_raw_deflate_stream(const uint8_t* src, size_t src_len,
+                                               InflateSink sink, void* user,
+                                               size_t max_out = static_cast<size_t>(-1));
+
 struct InstalledIpaMeta {
     std::string bundle_id;
     std::string label;

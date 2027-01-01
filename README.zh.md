@@ -27,12 +27,12 @@
 ## 技术栈定位（零 Java 核心 + Material 3 Expressive 极薄壳）
 
 - **100% 纯原生 C++20 + ARM64 汇编核心（`core/`，约 95% 代码）**：编译为静态引擎 `libbir_core.a`（`-fno-exceptions -fno-rtti`，全面适配 Android 4 KB / 16 KB 内存页），**`core/` 零 Java/JVM 依赖**。内置类 Wine 原生 CLI（`bir info|install|run <app.ipa|bin.macho>`）、`BIR_STUB_MISSING` 中继桩、Darwin ARM64 `svc #0x80` Carry-flag 陷阱、Objective-C 2.0 / Swift 5/6 运行时、实时 Metal → Vulkan 1.3 SPIR-V GPU 渲染管线及全栈 iOS 框架垫片。
-- **Material Design 3 Expressive + Monet 动态取色极薄 Android ARM64 壳（`android/`，约 5% 代码）**：基于 Jetpack Compose 打造，支持 **Monet 动态取色**、全面屏 Edge-to-Edge、多空间 `FilterChip`、4 列圆角应用网格与 **`RuntimeDiagnosticsSheet`**（核心版本、Vulkan GPU 探测、`BIR_STUB_MISSING` 开关及可选 `dyld_shared_cache` 底座导入），经 CMake `externalNativeBuild` 直接静态链接 `libbir_core.a` 并透传 `ASurfaceControl` / `AHardwareBuffer` / `AAudio` / Android `SensorBridge`，Kotlin 层零 iOS 解析逻辑（详规见 [docs/ui-design.md](docs/ui-design.md)）。
-- **零 Apple 固件洁净室 + 可选 `dyld_shared_cache` 混合架构**：仓库不含任何 Apple 固件、专有代码或 `.ipa`，默认洁净室开箱即跑，并预留可选用户自备 `dyld_shared_cache` 索引挂载接口以增强复杂商业应用兼容度。
+- **Material Design 3 Expressive + Monet 动态取色极薄 Android ARM64 壳（`android/`，约 5% 代码）**：基于 Jetpack Compose 打造，支持 **Monet 动态取色**、全面屏 Edge-to-Edge、多空间 `FilterChip`、4 列圆角应用网格与 **`RuntimeDiagnosticsSheet`**（核心版本、Vulkan GPU 探测、`BIR_STUB_MISSING` 开关），经 CMake `externalNativeBuild` 直接静态链接 `libbir_core.a` 并透传 `ASurfaceControl` / `AHardwareBuffer` / `AAudio` / Android `SensorBridge`，Kotlin 层零 iOS 解析逻辑（详规见 [docs/ui-design.md](docs/ui-design.md)）。
+- **零 Apple 固件洁净室**：仓库不含任何 Apple 固件、专有代码或 `.ipa`，不导入任何 iOS 固件 / IPSW（就像 Wine 不需要导入 Windows 固件），脱壳 `.ipa` 开箱即装即跑。
 
 ## CI 与全部 6 项原生 ARM64 门禁验证
 
-- **99/99 项 C++20 单元测试（`bir_unit_tests`, v0.1.1-beta.1）**在 **`-Wall -Wextra -Werror`** 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量通过。
+- **101/101 项 C++20 单元测试（`bir_unit_tests`, v0.1.1-beta.2）**在 **`-Wall -Wextra -Werror`** 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量通过。
 - **全部 6 项原生 ARM64 CI 门禁**在原生 ARM64 Docker 非特权 `nobody` 下端到端执行（`tests/run-arm64-docker.sh`）：
   1. **Console Mach-O（`tests/gen_macho_test.py`）**：加载真实 64-bit ARM64 Mach-O，经 `bir` 验证 ARM64 `_objc_msgSend`、`NSString` 与 `NSLog` 输出。
   2. **2-Frame 交互式 `UIButton` 触摸 + `CgBI`（`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`）**：打包真实 `BerryUIKitDemo.ipa`，解码 Apple `CgBI` PNG、光栅化第 1 帧、注入合成触摸触发 `UIButton` 回调并校验第 2 帧宿主像素。

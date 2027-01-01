@@ -27,12 +27,12 @@
 ## Tech Stack (Zero-Java Core + Material 3 Expressive Shell)
 
 - **100% Pure Native C++20 + ARM64 Assembly Core (`core/`, ~95%)**: Built as `libbir_core.a` (`-fno-exceptions -fno-rtti`, 4 KB / 16 KB page-aligned) with **zero Java/JVM dependencies in `core/`**. Includes the standalone Wine-like `bir` CLI (`bir info|install|run <app.ipa|bin.macho>`), `BIR_STUB_MISSING` Wine relay stubs, Darwin ARM64 `svc #0x80` Carry-flag trapping, Objective-C 2.0 / Swift 5/6 runtimes, Live Metal → Vulkan 1.3 SPIR-V GPU pipeline, and modular iOS framework & system-library shims.
-- **Material Design 3 Expressive + Monet Dynamic Color Android Shell (`android/`, ~5%)**: Thin Jetpack Compose ARM64 shell featuring **Monet Dynamic Color**, edge-to-edge layout, multi-space `FilterChip` switcher, 4-column squircle app grid, **`RuntimeDiagnosticsSheet`** (live core/Vulkan GPU telemetry, `BIR_STUB_MISSING` relay toggle, optional `dyld_shared_cache` import), and direct NDK linking to `libbir_core.a` (`ASurfaceControl` / `AHardwareBuffer` / `AAudio` / Android `SensorBridge`). See [docs/ui-design.md](docs/ui-design.md).
-- **Zero-Apple-Firmware Clean-Room + Optional `dyld_shared_cache` Hybrid**: Runs decrypted `.ipa` apps out of the box with zero Apple firmware or proprietary assets in this repository, plus an optional user-supplied `dyld_shared_cache` indexer hook for complex commercial binaries.
+- **Material Design 3 Expressive + Monet Dynamic Color Android Shell (`android/`, ~5%)**: Thin Jetpack Compose ARM64 shell featuring **Monet Dynamic Color**, edge-to-edge layout, multi-space `FilterChip` switcher, 4-column squircle app grid, **`RuntimeDiagnosticsSheet`** (live core/Vulkan GPU telemetry, `BIR_STUB_MISSING` relay toggle), and direct NDK linking to `libbir_core.a` (`ASurfaceControl` / `AHardwareBuffer` / `AAudio` / Android `SensorBridge`). See [docs/ui-design.md](docs/ui-design.md).
+- **Zero-Apple-Firmware Clean-Room**: Runs decrypted `.ipa` apps out of the box with zero Apple firmware, IPSW or proprietary assets in this repository — no iOS firmware import is required or offered (just as Wine never imports Windows firmware).
 
 ## Verified CI & All 6 Native ARM64 CI Gates
 
-- **99/99 C++20 Unit Tests (`bir_unit_tests`, v0.1.1-beta.1)** passing cleanly under **`-Wall -Wextra -Werror`** across **x86_64 Linux**, **ARM64 Linux**, and **Android NDK 28.2 `aarch64`**.
+- **101/101 C++20 Unit Tests (`bir_unit_tests`, v0.1.1-beta.2)** passing cleanly under **`-Wall -Wextra -Werror`** across **x86_64 Linux**, **ARM64 Linux**, and **Android NDK 28.2 `aarch64`**.
 - **All 6 Native ARM64 CI Gates** executed end-to-end under unprivileged `nobody` in native ARM64 Docker (`tests/run-arm64-docker.sh`):
   1. **Console Mach-O (`tests/gen_macho_test.py`)**: Boots a real 64-bit ARM64 Mach-O binary via `bir`, exercising ARM64 `_objc_msgSend`, `NSString`, and `NSLog`.
   2. **2-Frame Interactive `UIButton` Touch + `CgBI` (`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`)**: Packages `BerryUIKitDemo.ipa`, decodes Apple `CgBI` PNG assets, renders Frame 1, injects a synthetic `UIButton` touch callback, and verifies Frame 2 host pixels.
