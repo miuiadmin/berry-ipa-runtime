@@ -110,4 +110,20 @@ bool load_bundled_dylib_recursive(
 void run_macho_initializers(
     const std::vector<const Section64*>& all_sections, uint64_t text_vm, int64_t slide);
 
+void init_macho_tlv_sections(
+    const std::vector<const Section64*>& all_sections, int64_t slide);
+
+uint64_t strip_arm64e_pac(uint64_t ptr);
+
 } // namespace bir
+
+extern "C" {
+struct DarwinTlvDescriptor {
+    void* (*thunk)(struct DarwinTlvDescriptor*);
+    uintptr_t key;
+    uintptr_t offset;
+};
+void* bir_tlv_get_addr(struct DarwinTlvDescriptor* desc);
+void  bir_tlv_atexit(void (*dtor)(void*), void* obj);
+void* bir_resolve_tlv_symbol(const char* sym);
+}

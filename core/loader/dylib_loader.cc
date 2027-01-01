@@ -183,6 +183,7 @@ bool load_bundled_dylib_recursive(
         apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide);
     }
     register_macho_objc_sections(all_sects, slide);
+    init_macho_tlv_sections(all_sects, slide);
 
     for (const auto* seg : segs) {
         uintptr_t st_a = static_cast<uintptr_t>(static_cast<int64_t>(seg->vmaddr) + slide);

@@ -23,6 +23,7 @@ set(BIR_CORE_SOURCES
     core/loader/dyld_cache.cc
     core/loader/dyld_resolver.cc
     core/loader/macho_stubs_arm64.cc
+    core/loader/macho_tlv_arm64.cc
     core/kernel/darwin_bsd.cc
     core/kernel/darwin_syscalls.cc
     core/kernel/darwin_signal_trap.cc
@@ -43,6 +44,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/foundation_ext.cc
     core/frameworks/foundation_kvc.cc
     core/frameworks/foundation_archiver.cc
+    core/frameworks/foundation_formatters.cc
     core/frameworks/coredata.cc
     core/frameworks/network_runloop.cc
     core/frameworks/coregraphics.cc
@@ -103,6 +105,12 @@ if(BIR_BUILD_TESTS)
     add_executable(bir_unit_tests tests/test_core_unit.cc)
     target_link_libraries(bir_unit_tests PRIVATE bir_core pthread dl)
     add_test(NAME bir_unit_tests COMMAND bir_unit_tests)
+
+    if(NOT ANDROID)
+        add_executable(bir_metal_vulkan_live tests/test_metal_vulkan_live.cc)
+        target_link_libraries(bir_metal_vulkan_live PRIVATE bir_core pthread dl)
+        add_test(NAME bir_metal_vulkan_live COMMAND bir_metal_vulkan_live)
+    endif()
 
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE AND NOT ANDROID)
         add_executable(bir_uikit_e2e tests/test_uikit_host_loopback.cc)

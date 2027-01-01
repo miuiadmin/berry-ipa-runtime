@@ -164,7 +164,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         reloadApps(activeSpaceIdState)
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.0-ios-wine"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "1.0.0-ios-wine"
         val gpuName = if (BirNative.loaded) {
             runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Software")
         } else {

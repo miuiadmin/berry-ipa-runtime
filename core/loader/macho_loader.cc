@@ -167,6 +167,9 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
     // 3c. 自动注册 Mach-O 内的 Objective-C 2.0 元数据节（__objc_selrefs / __objc_classlist / __objc_catlist / __cfstring）
     register_macho_objc_sections(all_sects, slide);
 
+    // 3d. 初始化 Mach-O Darwin TLV 节（S_THREAD_LOCAL_VARIABLES / __thread_data / __thread_bss）
+    init_macho_tlv_sections(all_sects, slide);
+
     for (const auto* seg : segs) {
         uintptr_t st_addr = static_cast<uintptr_t>(static_cast<int64_t>(seg->vmaddr) + slide);
         uintptr_t aligned = st_addr & ~(page_sz - 1);

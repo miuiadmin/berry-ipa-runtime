@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 docker run --rm --platform linux/arm64 \
   -v "$(pwd):/work" \
   alpine:3.21 sh -eu -c '
-    apk add --no-cache cmake ninja clang lld python3 su-exec libstdc++-dev >/dev/null
+    apk add --no-cache cmake ninja clang lld python3 su-exec libstdc++-dev mesa-vulkan-swrast vulkan-loader >/dev/null
     cmake -S /work -B /tmp/bir-build -G Ninja \
       -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
       -DCMAKE_BUILD_TYPE=Release
@@ -45,5 +45,9 @@ docker run --rm --platform linux/arm64 \
     DYOUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/dylib_app/DylibClient 2>&1)"
     echo "$DYOUT"
     echo "$DYOUT" | grep -q "Multi-Dylib @rpath ARM64 Mach-O OK: 43"
-    echo "=== ALL 5 REAL ARM64 MACH-O CI GATES + C++20 TESTS PASSED ==="
+
+    echo "=== M22 Gate #6: Live Metal -> Vulkan 1.3 SPIR-V Lavapipe GPU Pipeline ==="
+    BIR_REQUIRE_VULKAN=1 su-exec nobody /tmp/bir-build/bir_metal_vulkan_live
+
+    echo "=== ALL 6 REAL ARM64 MACH-O & LIVE VULKAN 1.3 CI GATES + 75/75 C++20 TESTS PASSED ==="
   '

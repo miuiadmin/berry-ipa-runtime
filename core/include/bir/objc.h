@@ -50,6 +50,7 @@ void register_foundation_classes();
 void register_foundation_ext_classes();
 void register_foundation_kvc_classes();
 void register_foundation_archiver_classes();
+void register_foundation_formatters_classes();
 void register_coredata_classes();
 void register_regex_class();
 void register_plist_serialization_class();
@@ -129,4 +130,5 @@ void* bir_resolve_swift_symbol(const char* sym);
 void* bir_resolve_swift_ext_symbol(const char* sym);
 void* bir_resolve_swift_stdlib_symbol(const char* sym);
 void* bir_resolve_loaded_dylib_symbol(const char* sym);
+void* bir_resolve_tlv_symbol(const char* sym);
 }

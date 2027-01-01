@@ -353,7 +353,7 @@ struct VkInstCreateInfo {
     const char* const* ppEnabledExtensionNames;
 };
 
-struct VkPhysDevProps {
+struct alignas(8) VkPhysDevProps {
     uint32_t apiVersion;
     uint32_t driverVersion;
     uint32_t vendorID;

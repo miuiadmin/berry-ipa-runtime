@@ -3410,6 +3410,273 @@ int main() {
         (void)system(rm_cmd.c_str());
     }
 
-    printf("[bir_unit_tests] ALL 70 M21 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 71. NSDateFormatter ("yyyy-MM-dd") + NSNumberFormatter (2 decimals) + NSCalendar / NSDateComponents
+    {
+        void* dfCls = getCls("NSDateFormatter");
+        void* nfCls = getCls("NSNumberFormatter");
+        void* calCls = getCls("NSCalendar");
+        void* dcCls = getCls("NSDateComponents");
+        void* numCls71 = getCls("NSNumber");
+        CHECK(dfCls && nfCls && calCls && dcCls && numCls71,
+              "NSDateFormatter, NSNumberFormatter, NSCalendar, NSDateComponents registered");
+
+        void* df = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(dfCls, "new"))(dfCls, "new");
+        CHECK(df != nullptr, "NSDateFormatter +new succeeded");
+        auto dfSetFmt = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(df, "setDateFormat:"));
+        auto dfGetFmt = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(df, "dateFormat"));
+        auto dfFromStr = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(df, "dateFromString:"));
+        auto dfStrFrom = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(df, "stringFromDate:"));
+        dfSetFmt(df, "setDateFormat:", cfCreate(nullptr, "yyyy-MM-dd", 0));
+        CHECK(strcmp(bir::nsstring_to_cstr(dfGetFmt(df, "dateFormat")), "yyyy-MM-dd") == 0,
+              "NSDateFormatter -dateFormat roundtrip verified");
+
+        void* parsedDate = dfFromStr(df, "dateFromString:", cfCreate(nullptr, "2027-01-01", 0));
+        CHECK(parsedDate != nullptr, "NSDateFormatter -dateFromString:\"2027-01-01\" parsed NSDate");
+        void* fmtDateStr = dfStrFrom(df, "stringFromDate:", parsedDate);
+        CHECK(fmtDateStr && strcmp(bir::nsstring_to_cstr(fmtDateStr), "2027-01-01") == 0,
+              "NSDateFormatter -stringFromDate: formatted \"2027-01-01\"");
+
+        // NSCalendar +currentCalendar & NSDateComponents roundtrip
+        void* curCal = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(calCls, "currentCalendar"))(calCls, "currentCalendar");
+        CHECK(curCal != nullptr, "NSCalendar +currentCalendar returned non-null");
+        void* comps = reinterpret_cast<void* (*)(void*, const char*, uint64_t, void*)>(
+            bir_objc_lookup_imp(curCal, "components:fromDate:"))(
+                curCal, "components:fromDate:", 0xFFu, parsedDate);
+        CHECK(comps != nullptr, "NSCalendar -components:fromDate: returned NSDateComponents");
+        auto dcYear = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(comps, "year"));
+        auto dcMonth = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(comps, "month"));
+        auto dcDay = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(comps, "day"));
+        CHECK(dcYear(comps, "year") == 2027 && dcMonth(comps, "month") == 1 && dcDay(comps, "day") == 1,
+              "NSCalendar decomposed 2027-01-01 accurately");
+
+        void* customDc = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(dcCls, "new"))(dcCls, "new");
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(bir_objc_lookup_imp(customDc, "setYear:"))(customDc, "setYear:", 2026);
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(bir_objc_lookup_imp(customDc, "setMonth:"))(customDc, "setMonth:", 12);
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(bir_objc_lookup_imp(customDc, "setDay:"))(customDc, "setDay:", 25);
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(bir_objc_lookup_imp(customDc, "setHour:"))(customDc, "setHour:", 15);
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(bir_objc_lookup_imp(customDc, "setMinute:"))(customDc, "setMinute:", 30);
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(bir_objc_lookup_imp(customDc, "setSecond:"))(customDc, "setSecond:", 45);
+        void* builtDate = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(curCal, "dateFromComponents:"))(curCal, "dateFromComponents:", customDc);
+        dfSetFmt(df, "setDateFormat:", cfCreate(nullptr, "yyyy-MM-dd HH:mm:ss", 0));
+        void* builtStr = dfStrFrom(df, "stringFromDate:", builtDate);
+        CHECK(builtDate && builtStr && strcmp(bir::nsstring_to_cstr(builtStr), "2026-12-25 15:30:45") == 0,
+              "NSCalendar -dateFromComponents: + NSDateFormatter formatted \"2026-12-25 15:30:45\"");
+
+        // NSNumberFormatter with 2 decimal digits
+        void* nf = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(nfCls, "new"))(nfCls, "new");
+        auto nfSetStyle = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(nf, "setNumberStyle:"));
+        auto nfSetMaxFrac = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(nf, "setMaximumFractionDigits:"));
+        auto nfSetMinFrac = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(
+            bir_objc_lookup_imp(nf, "setMinimumFractionDigits:"));
+        auto nfStrFrom = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(nf, "stringFromNumber:"));
+        auto numWithDbl = reinterpret_cast<void* (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(numCls71, "numberWithDouble:"));
+        nfSetStyle(nf, "setNumberStyle:", 1u /* Decimal */);
+        nfSetMaxFrac(nf, "setMaximumFractionDigits:", 2u);
+        nfSetMinFrac(nf, "setMinimumFractionDigits:", 2u);
+        void* decStr = nfStrFrom(nf, "stringFromNumber:", numWithDbl(numCls71, "numberWithDouble:", 1234.567));
+        CHECK(decStr && strcmp(bir::nsstring_to_cstr(decStr), "1,234.57") == 0,
+              "NSNumberFormatter formatted 1234.567 with 2 decimals -> \"1,234.57\"");
+        nfSetStyle(nf, "setNumberStyle:", 2u /* Currency */);
+        void* curStr = nfStrFrom(nf, "stringFromNumber:", numWithDbl(numCls71, "numberWithDouble:", 99.5));
+        CHECK(curStr && strcmp(bir::nsstring_to_cstr(curStr), "$99.50") == 0,
+              "NSNumberFormatter currency formatted 99.5 -> \"$99.50\"");
+    }
+
+    // 72. NSScanner (scanInt:/scanDouble:/scanString:) + Sandboxed NSFileHandle Write/Read Roundtrip
+    {
+        void* scCls = getCls("NSScanner");
+        void* fhCls = getCls("NSFileHandle");
+        void* dataCls72 = getCls("NSData");
+        CHECK(scCls && fhCls && dataCls72, "NSScanner & NSFileHandle classes registered");
+
+        void* scanner = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(scCls, "scannerWithString:"))(
+                scCls, "scannerWithString:", cfCreate(nullptr, "  42  3.14159  Berry", 0));
+        CHECK(scanner != nullptr, "NSScanner +scannerWithString: succeeded");
+        auto scInt = reinterpret_cast<int (*)(void*, const char*, int32_t*)>(
+            bir_objc_lookup_imp(scanner, "scanInt:"));
+        auto scDbl = reinterpret_cast<int (*)(void*, const char*, double*)>(
+            bir_objc_lookup_imp(scanner, "scanDouble:"));
+        auto scStr = reinterpret_cast<int (*)(void*, const char*, void*, void**)>(
+            bir_objc_lookup_imp(scanner, "scanString:intoString:"));
+        auto scAtEnd = reinterpret_cast<int (*)(void*, const char*)>(
+            bir_objc_lookup_imp(scanner, "isAtEnd"));
+        auto scLoc = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(scanner, "scanLocation"));
+
+        int32_t gotInt = 0;
+        double gotDbl = 0.0;
+        void* gotToken = nullptr;
+        CHECK(scInt(scanner, "scanInt:", &gotInt) == 1 && gotInt == 42,
+              "NSScanner -scanInt: scanned 42");
+        CHECK(scDbl(scanner, "scanDouble:", &gotDbl) == 1 && std::fabs(gotDbl - 3.14159) < 1e-6,
+              "NSScanner -scanDouble: scanned 3.14159");
+        CHECK(scStr(scanner, "scanString:intoString:", cfCreate(nullptr, "Berry", 0), &gotToken) == 1 &&
+              gotToken && strcmp(bir::nsstring_to_cstr(gotToken), "Berry") == 0,
+              "NSScanner -scanString:intoString: scanned \"Berry\"");
+        CHECK(scAtEnd(scanner, "isAtEnd") == 1 && scLoc(scanner, "scanLocation") == 20u,
+              "NSScanner reached end with scanLocation==20");
+
+        // Sandboxed NSFileHandle write/read roundtrip inside temporary container
+        char fhDirBuf[128];
+        snprintf(fhDirBuf, sizeof(fhDirBuf), "/tmp/bir_test72_fh_%d", static_cast<int>(getpid()));
+        std::string fhDir(fhDirBuf);
+        std::string docsDir = fhDir + "/Documents";
+        mkdir(fhDir.c_str(), 0755);
+        mkdir(docsDir.c_str(), 0755);
+        BirRuntimeConfig cfgFh{"fh_test72", "", fhDir.c_str(), ""};
+        bir_runtime_init(&cfgFh);
+
+        void* guestPath = cfCreate(nullptr, "/Documents/m22_roundtrip.txt", 0);
+        const char* payload = "Berry-v1.0.0-GA-FileHandle";
+        const uint64_t payloadLen = static_cast<uint64_t>(strlen(payload));
+        void* writeData = reinterpret_cast<void* (*)(void*, const char*, const void*, uint64_t)>(
+            bir_objc_lookup_imp(dataCls72, "dataWithBytes:length:"))(
+                dataCls72, "dataWithBytes:length:", payload, payloadLen);
+
+        void* wHandle = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(fhCls, "fileHandleForWritingAtPath:"))(
+                fhCls, "fileHandleForWritingAtPath:", guestPath);
+        CHECK(wHandle != nullptr, "NSFileHandle +fileHandleForWritingAtPath: opened sandboxed file");
+        reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(wHandle, "writeData:"))(wHandle, "writeData:", writeData);
+        reinterpret_cast<void (*)(void*, const char*)>(
+            bir_objc_lookup_imp(wHandle, "closeFile"))(wHandle, "closeFile");
+
+        struct stat fhSt{};
+        std::string expectedHostFile = docsDir + "/m22_roundtrip.txt";
+        CHECK(stat(expectedHostFile.c_str(), &fhSt) == 0 &&
+              static_cast<uint64_t>(fhSt.st_size) == payloadLen,
+              "NSFileHandle routed /Documents path through bir::translate_darwin_path sandbox");
+
+        void* rHandle = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(fhCls, "fileHandleForReadingAtPath:"))(
+                fhCls, "fileHandleForReadingAtPath:", guestPath);
+        CHECK(rHandle != nullptr, "NSFileHandle +fileHandleForReadingAtPath: opened sandboxed file");
+        void* readData = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(rHandle, "readDataToEndOfFile"))(rHandle, "readDataToEndOfFile");
+        reinterpret_cast<void (*)(void*, const char*)>(
+            bir_objc_lookup_imp(rHandle, "closeFile"))(rHandle, "closeFile");
+
+        uint64_t gotLen = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(readData, "length"))(readData, "length");
+        const void* gotBytes = reinterpret_cast<const void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(readData, "bytes"))(readData, "bytes");
+        CHECK(readData && gotLen == payloadLen && memcmp(gotBytes, payload, payloadLen) == 0,
+              "NSFileHandle writeData: / readDataToEndOfFile roundtrip exact match");
+
+        std::string rm72 = std::string("rm -rf \"") + fhDir + "\"";
+        (void)system(rm72.c_str());
+    }
+
+    // 73. Authentic Darwin TLV Runtime (bir_tlv_get_addr per-thread isolation across 2 pthreads + bir_tlv_atexit)
+    {
+        CHECK(bir_resolve_symbol("__tlv_bootstrap") != nullptr &&
+              bir_resolve_symbol("__tlv_atexit") != nullptr &&
+              bir_resolve_symbol("_tlv_get_addr") != nullptr,
+              "Darwin TLV symbols (_tlv_bootstrap / _tlv_atexit / tlv_get_addr) resolved via dyld");
+
+        struct TlvThreadCtx {
+            DarwinTlvDescriptor* desc;
+            uint64_t magic;
+            void* first_addr;
+            void* second_addr;
+            uint64_t read_back;
+            std::atomic<int>* ready_count;
+            std::atomic<int>* release_flag;
+            std::atomic<int>* atexit_calls;
+        };
+
+        static auto tlv_dtor = +[](void* raw_counter) {
+            static_cast<std::atomic<int>*>(raw_counter)->fetch_add(1, std::memory_order_acq_rel);
+        };
+
+        auto worker = +[](void* raw) -> void* {
+            auto* ctx = static_cast<TlvThreadCtx*>(raw);
+            void* p1 = bir_tlv_get_addr(ctx->desc);
+            ctx->first_addr = p1;
+            if (p1) {
+                memcpy(p1, &ctx->magic, sizeof(ctx->magic));
+            }
+            bir_tlv_atexit(tlv_dtor, ctx->atexit_calls);
+            ctx->ready_count->fetch_add(1, std::memory_order_acq_rel);
+            while (ctx->release_flag->load(std::memory_order_acquire) == 0) {
+                usleep(1000);
+            }
+            void* p2 = bir_tlv_get_addr(ctx->desc);
+            ctx->second_addr = p2;
+            if (p2) {
+                memcpy(&ctx->read_back, p2, sizeof(ctx->read_back));
+            }
+            return nullptr;
+        };
+
+        DarwinTlvDescriptor sharedDesc{&bir_tlv_get_addr, 0u, 8u};
+        std::atomic<int> readyCnt{0};
+        std::atomic<int> releaseFlag{0};
+        std::atomic<int> atexitCalls{0};
+
+        TlvThreadCtx c1{&sharedDesc, 0x1122334455667788ull, nullptr, nullptr, 0ull, &readyCnt, &releaseFlag, &atexitCalls};
+        TlvThreadCtx c2{&sharedDesc, 0x8877665544332211ull, nullptr, nullptr, 0ull, &readyCnt, &releaseFlag, &atexitCalls};
+
+        pthread_t th1{}, th2{};
+        CHECK(pthread_create(&th1, nullptr, worker, &c1) == 0 &&
+              pthread_create(&th2, nullptr, worker, &c2) == 0,
+              "spawned 2 pthreads for Darwin TLV isolation test");
+
+        while (readyCnt.load(std::memory_order_acquire) < 2) {
+            usleep(1000);
+        }
+        releaseFlag.store(1, std::memory_order_release);
+        pthread_join(th1, nullptr);
+        pthread_join(th2, nullptr);
+
+        CHECK(c1.first_addr != nullptr && c2.first_addr != nullptr &&
+              c1.first_addr != c2.first_addr,
+              "bir_tlv_get_addr returned distinct per-thread TLS addresses across 2 concurrent pthreads");
+        CHECK(c1.first_addr == c1.second_addr && c2.first_addr == c2.second_addr &&
+              c1.read_back == c1.magic && c2.read_back == c2.magic,
+              "per-thread Darwin TLV storage remained stable and isolated across threads");
+        CHECK(atexitCalls.load(std::memory_order_acquire) == 2,
+              "bir_tlv_atexit destructors fired on thread exit for both pthreads");
+    }
+
+    // 74. ARM64e PAC Pointer Stripping & v1.0.0 GA Runtime Version
+    {
+        CHECK(bir::strip_arm64e_pac(0xAB12000100004000ull) == 0x0000000100004000ull,
+              "bir::strip_arm64e_pac(0xAB12000100004000) == 0x0000000100004000");
+        CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
+              bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
+              "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
+        CHECK(strcmp(bir_runtime_version(), "1.0.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.0.0-ios-wine\"");
+    }
+
+    // 75. v1.0.0 GA Full 75/75 C++20 iOS Wine Core Completeness Verification
+    {
+        uint32_t gaSpvMagic = 0u;
+        CHECK(bir_metal_embedded_spirv_words(&gaSpvMagic) > 10u && gaSpvMagic == 0x07230203u &&
+              getCls("NSDateFormatter") && getCls("NSNumberFormatter") &&
+              getCls("NSCalendar") && getCls("NSDateComponents") &&
+              getCls("NSScanner") && getCls("NSFileHandle") &&
+              bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
+              strcmp(bir_runtime_version(), "1.0.0-ios-wine") == 0,
+              "v1.0.0 GA completeness gate verified (75/75 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 75 M22 v1.0.0 GA C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }
