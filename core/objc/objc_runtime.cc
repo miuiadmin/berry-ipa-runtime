@@ -112,7 +112,8 @@ void* objc_alloc_object(ObjcClass* cls) {
         cls->name == "UISegmentedControl" || cls->name == "UISlider" ||
         cls->name == "UIProgressView" ||
         cls->name == "UITextField" || cls->name == "UISwitch" ||
-        cls->name == "UIActivityIndicatorView" || cls->name == "WKWebView") {
+        cls->name == "UIActivityIndicatorView" || cls->name == "WKWebView" ||
+        cls->name == "UIStackView" || cls->name == "MKMapView") {
         auto* v = new BirViewObj(); v->hdr.isa = cls; v->hdr.kind = 3; return v;
     }
     auto* o = static_cast<ObjcObject*>(calloc(1, sizeof(ObjcObject) + cls->extra_bytes));

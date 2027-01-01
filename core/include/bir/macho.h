@@ -19,6 +19,7 @@ constexpr uint32_t kLcSegment64        = 0x19u;
 constexpr uint32_t kLcEncryptionInfo64 = 0x2Cu;
 constexpr uint32_t kLcBuildVersion     = 0x32u;
 constexpr uint32_t kLcLoadWeakDylib    = 0x80000018u;
+constexpr uint32_t kLcRpath            = 0x8000001Cu;
 constexpr uint32_t kLcDyldInfoOnly     = 0x80000022u;
 constexpr uint32_t kLcMain             = 0x80000028u;
 constexpr uint32_t kLcDyldChainedFixup = 0x80000034u;

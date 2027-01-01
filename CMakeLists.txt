@@ -52,6 +52,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/uikit_controls.cc
     core/frameworks/uikit_table.cc
     core/frameworks/uikit_containers.cc
+    core/frameworks/uikit_autolayout.cc
     core/frameworks/uikit_gestures.cc
     core/frameworks/quartzcore_anim.cc
     core/frameworks/metal_vk.cc
@@ -64,6 +65,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/sqlite3_shim.cc
     core/frameworks/sensors_haptics.cc
     core/frameworks/system_config_pasteboard.cc
+    core/frameworks/commercial_kits.cc
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)

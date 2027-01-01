@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <string>
 #include <vector>
 
 namespace bir {
@@ -51,6 +52,8 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
     std::vector<const SegmentCommand64*> segs;
     std::vector<const Section64*> ptr_sects;
     std::vector<const Section64*> all_sects;
+    std::vector<std::string> rpaths;
+    std::vector<std::string> dylib_deps;
 
     size_t pos = sizeof(MachHeader64);
     for (uint32_t i = 0; i < hdr.ncmds && pos + sizeof(LoadCommand) <= ssz; i++) {
@@ -58,6 +61,21 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         if (lc->cmdsize < 8 || pos + lc->cmdsize > ssz) break;
         if (lc->cmd == kLcSymtab) memcpy(&symtab, lc, sizeof(symtab));
         else if (lc->cmd == kLcDysymtab) memcpy(&dysymtab, lc, sizeof(dysymtab));
+        else if (lc->cmd == kLcRpath && lc->cmdsize >= 12) {
+            uint32_t so = 0;
+            memcpy(&so, bin + pos + 8, 4);
+            if (so < lc->cmdsize) {
+                const char* s = reinterpret_cast<const char*>(bin + pos + so);
+                rpaths.emplace_back(s, strnlen(s, lc->cmdsize - so));
+            }
+        } else if ((lc->cmd == kLcLoadDylib || lc->cmd == kLcLoadWeakDylib) && lc->cmdsize >= 24) {
+            uint32_t so = 0;
+            memcpy(&so, bin + pos + 8, 4);
+            if (so < lc->cmdsize) {
+                const char* s = reinterpret_cast<const char*>(bin + pos + so);
+                dylib_deps.emplace_back(s, strnlen(s, lc->cmdsize - so));
+            }
+        }
         else if (lc->cmd == kLcDyldChainedFixup && lc->cmdsize >= 16) {
             memcpy(&chained_off, bin + pos + 8, 4);
             memcpy(&chained_sz, bin + pos + 12, 4);
@@ -85,6 +103,22 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
     }
 
     if (info.entry_offset == 0 || min_vm >= max_vm) { fprintf(stderr, "[bir] missing LC_MAIN\n"); return 16; }
+
+    // 2b. 在主二进制 GOT / Chained Fixups 绑定前，递归装载随包内嵌的非系统 @rpath/@executable_path dylib
+    {
+        std::string exe_path_str(path);
+        size_t slash = exe_path_str.find_last_of('/');
+        std::string exe_dir = (slash == std::string::npos) ? "." : exe_path_str.substr(0, slash);
+        for (const auto& dep : dylib_deps) {
+            if (dep.compare(0, 8, "/System/") == 0 || dep.compare(0, 9, "/usr/lib/") == 0) continue;
+            for (const auto& cand : expand_rpath_candidates(dep, exe_dir, exe_dir, rpaths)) {
+                if (access(cand.c_str(), R_OK) == 0) {
+                    load_bundled_dylib_recursive(cand, exe_dir, rpaths);
+                    break;
+                }
+            }
+        }
+    }
 
     size_t page_sz = (size_t)sysconf(_SC_PAGESIZE);
     size_t map_len = ((size_t)(max_vm - min_vm) + page_sz - 1) & ~(page_sz - 1);

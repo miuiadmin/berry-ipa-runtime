@@ -39,5 +39,11 @@ docker run --rm --platform linux/arm64 \
     SWOUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/test_swift_arm64.macho 2>&1)"
     echo "$SWOUT"
     echo "$SWOUT" | grep -q "Hello from real ARM64 Swift Mach-O!"
-    echo "=== ALL ARM64 iOS WINE C++20 + REAL MACH-O UIKIT GUI TESTS PASSED ==="
+
+    echo "=== M21: Real ARM64 Multi-Dylib @rpath + LC_DYLD_CHAINED_FIXUPS CI Gate #5 ==="
+    python3 /work/tests/gen_dylib_e2e.py /tmp/bir-build/dylib_app
+    DYOUT="$(BIR_ONESHOT=1 su-exec nobody /tmp/bir-build/bir /tmp/bir-build/dylib_app/DylibClient 2>&1)"
+    echo "$DYOUT"
+    echo "$DYOUT" | grep -q "Multi-Dylib @rpath ARM64 Mach-O OK: 43"
+    echo "=== ALL 5 REAL ARM64 MACH-O CI GATES + C++20 TESTS PASSED ==="
   '

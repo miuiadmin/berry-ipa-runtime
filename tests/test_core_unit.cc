@@ -3065,6 +3065,351 @@ int main() {
               "bir::inspect_macho() verified Swift 5/6 ARM64 PIE (LC_DYLD_CHAINED_FIXUPS + 3 dylibs)");
     }
 
-    printf("[bir_unit_tests] ALL 66 M20 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 67. Commercial iOS Frameworks Pack: LocalAuthentication / StoreKit / AdSupport+ATT / SafariServices / Photos / MapKit
+    {
+        void* laCls = getCls("LAContext");
+        void* pqCls = getCls("SKPaymentQueue");
+        void* asCls = getCls("ASIdentifierManager");
+        void* attCls = getCls("ATTrackingManager");
+        void* sfCls = getCls("SFSafariViewController");
+        void* phCls = getCls("PHPhotoLibrary");
+        void* mkCls = getCls("MKMapView");
+        CHECK(laCls && pqCls && asCls && attCls && sfCls && phCls && mkCls,
+              "all M21 commercial iOS framework classes registered");
+
+        // 67a. LAContext: canEvaluatePolicy, biometryType==2 (FaceID), evaluatePolicy Apple Block reply(success==1, err==nil)
+        void* laCtx = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(laCls));
+        auto laCanEval = reinterpret_cast<int (*)(void*, const char*, int64_t, void**)>(
+            bir_objc_lookup_imp(laCtx, "canEvaluatePolicy:error:"));
+        auto laBioType = reinterpret_cast<int64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(laCtx, "biometryType"));
+        auto laEval = reinterpret_cast<void (*)(void*, const char*, int64_t, void*, void*)>(
+            bir_objc_lookup_imp(laCtx, "evaluatePolicy:localizedReason:reply:"));
+        void* laErr = reinterpret_cast<void*>(0x1);
+        CHECK(laCanEval(laCtx, "canEvaluatePolicy:error:", 1, &laErr) == 1 && laErr == nullptr &&
+              laBioType(laCtx, "biometryType") == 2,
+              "LAContext reports FaceID biometryType==2 and canEvaluatePolicy==1");
+
+        struct TestBoolErrBlock {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*, int, void*);
+            int got_success;
+            void* got_err;
+        };
+        TestBoolErrBlock laBlk{
+            nullptr, 0, 0,
+            +[](void* b, int ok, void* err) {
+                auto* tb = static_cast<TestBoolErrBlock*>(b);
+                tb->got_success = ok;
+                tb->got_err = err;
+            },
+            0, reinterpret_cast<void*>(0x1)
+        };
+        laEval(laCtx, "evaluatePolicy:localizedReason:reply:", 1, cfCreate(nullptr, "Unlock", 0), &laBlk);
+        CHECK(laBlk.got_success == 1 && laBlk.got_err == nullptr,
+              "LAContext evaluatePolicy Apple Block invoked with success==1 & nil error");
+
+        // 67b. StoreKit SKPaymentQueue
+        auto pqCanPay = reinterpret_cast<int (*)(void*, const char*)>(
+            bir_objc_lookup_imp(pqCls, "canMakePayments"));
+        auto pqDef = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(pqCls, "defaultQueue"));
+        void* pq = pqDef(pqCls, "defaultQueue");
+        auto pqTxns = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(pq, "transactions"));
+        void* txArr = pqTxns(pq, "transactions");
+        auto txCnt = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(txArr, "count"));
+        CHECK(pqCanPay(pqCls, "canMakePayments") == 1 && pq != nullptr &&
+              txArr != nullptr && txCnt(txArr, "count") == 0u,
+              "SKPaymentQueue +canMakePayments==1, +defaultQueue non-null, -transactions empty");
+
+        // 67c. AdSupport ASIdentifierManager & AppTrackingTransparency ATTrackingManager
+        auto asShared = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(asCls, "sharedManager"));
+        void* asMgr = asShared(asCls, "sharedManager");
+        auto asTracked = reinterpret_cast<int (*)(void*, const char*)>(
+            bir_objc_lookup_imp(asMgr, "isAdvertisingTrackingEnabled"));
+        auto asUuidFn = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(asMgr, "advertisingIdentifier"));
+        void* idfa = asUuidFn(asMgr, "advertisingIdentifier");
+        auto uuidStrFn = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(idfa, "UUIDString"));
+        CHECK(asMgr && asTracked(asMgr, "isAdvertisingTrackingEnabled") == 0 &&
+              idfa && uuidStrFn &&
+              strcmp(bir::nsstring_to_cstr(uuidStrFn(idfa, "UUIDString")),
+                     "00000000-0000-0000-0000-000000000000") == 0,
+              "ASIdentifierManager returns zeroed IDFA UUID and trackingEnabled==0");
+
+        auto attStatusFn = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(attCls, "trackingAuthorizationStatus"));
+        auto attReqFn = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(attCls, "requestTrackingAuthorizationWithCompletionHandler:"));
+        struct TestU64Block {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*, uint64_t);
+            uint64_t got_status;
+        };
+        TestU64Block attBlk{
+            nullptr, 0, 0,
+            +[](void* b, uint64_t st) { static_cast<TestU64Block*>(b)->got_status = st; },
+            0u
+        };
+        attReqFn(attCls, "requestTrackingAuthorizationWithCompletionHandler:", &attBlk);
+        CHECK(attStatusFn(attCls, "trackingAuthorizationStatus") == 3u && attBlk.got_status == 3u,
+              "ATTrackingManager status==3 and Apple Block callback received status==3");
+
+        // 67d. Photos PHPhotoLibrary
+        auto phStatusFn = reinterpret_cast<int64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(phCls, "authorizationStatus"));
+        auto phReqFn = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(phCls, "requestAuthorization:"));
+        struct TestI64Block {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*, int64_t);
+            int64_t got_status;
+        };
+        TestI64Block phBlk{
+            nullptr, 0, 0,
+            +[](void* b, int64_t st) { static_cast<TestI64Block*>(b)->got_status = st; },
+            0
+        };
+        phReqFn(phCls, "requestAuthorization:", &phBlk);
+        CHECK(phStatusFn(phCls, "authorizationStatus") == 3 && phBlk.got_status == 3,
+              "PHPhotoLibrary authorizationStatus==3 and Apple Block callback received status==3");
+
+        // 67e. SafariServices SFSafariViewController & MapKit MKMapView
+        void* sfUrl = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, "https://berry.dev/docs", 0));
+        auto sfAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(sfCls, "alloc"));
+        void* sfVc = sfAlloc(sfCls, "alloc");
+        sfVc = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(sfVc, "initWithURL:"))(sfVc, "initWithURL:", sfUrl);
+        void* sfGotUrl = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(sfVc, "URL"))(sfVc, "URL");
+        CHECK(sfVc != nullptr && sfGotUrl == sfUrl, "SFSafariViewController initWithURL: / URL verified");
+
+        auto mkAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(mkCls, "alloc"));
+        auto* mapView = static_cast<bir::BirViewObj*>(mkAlloc(mkCls, "alloc"));
+        CHECK(mapView != nullptr && mapView->hdr.kind == 3u, "MKMapView allocates BirViewObj kind==3");
+        reinterpret_cast<void (*)(void*, const char*, int)>(
+            bir_objc_lookup_imp(mapView, "setShowsUserLocation:"))(mapView, "setShowsUserLocation:", 1);
+        int showsLoc = reinterpret_cast<int (*)(void*, const char*)>(
+            bir_objc_lookup_imp(mapView, "showsUserLocation"))(mapView, "showsUserLocation");
+        void* pinObj = bir::objc_alloc_object(static_cast<bir::ObjcClass*>(nsObjCls));
+        reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(mapView, "addAnnotation:"))(mapView, "addAnnotation:", pinObj);
+        void* anns = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(mapView, "annotations"))(mapView, "annotations");
+        uint64_t annCount = reinterpret_cast<uint64_t (*)(void*, const char*)>(
+            bir_objc_lookup_imp(anns, "count"))(anns, "count");
+        CHECK(showsLoc == 1 && annCount == 1u,
+              "MKMapView showsUserLocation==1 and annotations tracks added annotation");
+    }
+
+    // 68. Real Auto Layout Constraint Solver + UIStackView Vertical Flex Layout + UIStoryboard
+    {
+        void* viewCls = getCls("UIView");
+        void* lcCls = getCls("NSLayoutConstraint");
+        void* stackCls = getCls("UIStackView");
+        void* sbCls = getCls("UIStoryboard");
+        void* arrCls = getCls("NSMutableArray");
+        CHECK(viewCls && lcCls && stackCls && sbCls && arrCls,
+              "Auto Layout / UIStackView / UIStoryboard classes registered");
+
+        auto vAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(viewCls, "alloc"));
+        auto* parentV = static_cast<bir::BirViewObj*>(vAlloc(viewCls, "alloc"));
+        auto vInitFrame = reinterpret_cast<void* (*)(void*, const char*, double, double, double, double)>(
+            bir_objc_lookup_imp(parentV, "initWithFrame:"));
+        vInitFrame(parentV, "initWithFrame:", 0.0, 0.0, 400.0, 400.0);
+
+        auto* childV = static_cast<bir::BirViewObj*>(vAlloc(viewCls, "alloc"));
+        vInitFrame(childV, "initWithFrame:", 0.0, 0.0, 0.0, 0.0);
+        reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(parentV, "addSubview:"))(parentV, "addSubview:", childV);
+        reinterpret_cast<void (*)(void*, const char*, int)>(
+            bir_objc_lookup_imp(childV, "setTranslatesAutoresizingMaskIntoConstraints:"))(
+                childV, "setTranslatesAutoresizingMaskIntoConstraints:", 0);
+        CHECK(reinterpret_cast<int (*)(void*, const char*)>(
+                  bir_objc_lookup_imp(childV, "translatesAutoresizingMaskIntoConstraints"))(
+                      childV, "translatesAutoresizingMaskIntoConstraints") == 0,
+              "UIView translatesAutoresizingMaskIntoConstraints toggled to 0");
+
+        auto getAnchor = [](void* v, const char* sel) -> void* {
+            return reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(v, sel))(v, sel);
+        };
+        void* cWAnchor = getAnchor(childV, "widthAnchor");
+        void* cHAnchor = getAnchor(childV, "heightAnchor");
+        void* cCxAnchor = getAnchor(childV, "centerXAnchor");
+        void* cTopAnchor = getAnchor(childV, "topAnchor");
+        void* pCxAnchor = getAnchor(parentV, "centerXAnchor");
+        void* pTopAnchor = getAnchor(parentV, "topAnchor");
+
+        auto eqConst = reinterpret_cast<void* (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(cWAnchor, "constraintEqualToConstant:"));
+        auto eqAnchor = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(cCxAnchor, "constraintEqualToAnchor:"));
+        auto eqAnchorConst = reinterpret_cast<void* (*)(void*, const char*, void*, double)>(
+            bir_objc_lookup_imp(cTopAnchor, "constraintEqualToAnchor:constant:"));
+
+        void* cW = eqConst(cWAnchor, "constraintEqualToConstant:", 120.0);
+        void* cH = eqConst(cHAnchor, "constraintEqualToConstant:", 40.0);
+        void* cCx = eqAnchor(cCxAnchor, "constraintEqualToAnchor:", pCxAnchor);
+        void* cTop = eqAnchorConst(cTopAnchor, "constraintEqualToAnchor:constant:", pTopAnchor, 25.0);
+
+        void* cArr = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(arrCls, "array"))(arrCls, "array");
+        auto arrAdd = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(cArr, "addObject:"));
+        arrAdd(cArr, "addObject:", cW);
+        arrAdd(cArr, "addObject:", cH);
+        arrAdd(cArr, "addObject:", cCx);
+        arrAdd(cArr, "addObject:", cTop);
+
+        reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(lcCls, "activateConstraints:"))(lcCls, "activateConstraints:", cArr);
+        CHECK(std::fabs(childV->frame.x - 140.0) < 1e-6 &&
+              std::fabs(childV->frame.y - 25.0) < 1e-6 &&
+              std::fabs(childV->frame.w - 120.0) < 1e-6 &&
+              std::fabs(childV->frame.h - 40.0) < 1e-6,
+              "NSLayoutConstraint solver computed exact child frame (140, 25, 120, 40) inside 400x400 parent");
+
+        // Live setConstant: re-solve check
+        reinterpret_cast<void (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(cW, "setConstant:"))(cW, "setConstant:", 200.0);
+        CHECK(std::fabs(childV->frame.w - 200.0) < 1e-6 &&
+              std::fabs(childV->frame.x - 100.0) < 1e-6,
+              "NSLayoutConstraint -setConstant: live re-solved centered child frame to x==100, w==200");
+
+        // 68b. UIStackView vertical flex layout: 3 subviews (heights 30, 50, 40) with spacing=10 -> y = 0, 40, 100
+        auto sAlloc = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(stackCls, "alloc"));
+        auto* stackV = static_cast<bir::BirViewObj*>(sAlloc(stackCls, "alloc"));
+        reinterpret_cast<void* (*)(void*, const char*, double, double, double, double)>(
+            bir_objc_lookup_imp(stackV, "initWithFrame:"))(stackV, "initWithFrame:", 0.0, 0.0, 200.0, 300.0);
+        reinterpret_cast<void (*)(void*, const char*, int64_t)>(
+            bir_objc_lookup_imp(stackV, "setAxis:"))(stackV, "setAxis:", 1 /* Vertical */);
+        reinterpret_cast<void (*)(void*, const char*, double)>(
+            bir_objc_lookup_imp(stackV, "setSpacing:"))(stackV, "setSpacing:", 10.0);
+
+        auto* sv0 = static_cast<bir::BirViewObj*>(vAlloc(viewCls, "alloc"));
+        auto* sv1 = static_cast<bir::BirViewObj*>(vAlloc(viewCls, "alloc"));
+        auto* sv2 = static_cast<bir::BirViewObj*>(vAlloc(viewCls, "alloc"));
+        vInitFrame(sv0, "initWithFrame:", 0.0, 0.0, 200.0, 30.0);
+        vInitFrame(sv1, "initWithFrame:", 0.0, 0.0, 200.0, 50.0);
+        vInitFrame(sv2, "initWithFrame:", 0.0, 0.0, 200.0, 40.0);
+        auto addArrSv = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(stackV, "addArrangedSubview:"));
+        addArrSv(stackV, "addArrangedSubview:", sv0);
+        addArrSv(stackV, "addArrangedSubview:", sv1);
+        addArrSv(stackV, "addArrangedSubview:", sv2);
+        CHECK(std::fabs(sv0->frame.y - 0.0) < 1e-6 &&
+              std::fabs(sv1->frame.y - 40.0) < 1e-6 &&
+              std::fabs(sv2->frame.y - 100.0) < 1e-6 &&
+              std::fabs(sv0->frame.h - 30.0) < 1e-6 &&
+              std::fabs(sv1->frame.h - 50.0) < 1e-6 &&
+              std::fabs(sv2->frame.h - 40.0) < 1e-6,
+              "UIStackView vertical flex layout placed 3 subviews at y=0, 40, 100 with spacing=10");
+
+        // 68c. UIStoryboard instantiation
+        void* vcBase = getCls("UIViewController");
+        void* demoVcCls = allocPair(vcBase, "M21StoryboardDemoVC", 0);
+        void* sb = reinterpret_cast<void* (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(sbCls, "storyboardWithName:bundle:"))(
+                sbCls, "storyboardWithName:bundle:", cfCreate(nullptr, "Main", 0), nullptr);
+        void* instVc = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(sb, "instantiateViewControllerWithIdentifier:"))(
+                sb, "instantiateViewControllerWithIdentifier:", cfCreate(nullptr, "M21StoryboardDemoVC", 0));
+        void* initVc = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(sb, "instantiateInitialViewController"))(
+                sb, "instantiateInitialViewController");
+        CHECK(sb && instVc && static_cast<bir::ObjcObject*>(instVc)->isa == demoVcCls && initVc != nullptr,
+              "UIStoryboard resolved custom UIViewController subclass & initial VC cleanly");
+    }
+
+    // 69. Metal Embedded SPIR-V 1.0 Shader Binary & Vulkan Graphics Pipeline Accessor Check
+    {
+        uint32_t spvMagic = 0u;
+        size_t spvWords = bir_metal_embedded_spirv_words(&spvMagic);
+        CHECK(spvWords > 10u && spvMagic == 0x07230203u,
+              "bir_metal_embedded_spirv_words returned valid SPIR-V 1.0 shader magic (0x07230203) & >10 words");
+
+        void* cb69 = cmdBufImp(mq, "commandBuffer");
+        auto cbPipeUsed = reinterpret_cast<int (*)(void*, const char*)>(
+            bir_objc_lookup_imp(cb69, "vulkanPipelineUsed"));
+        CHECK(cbPipeUsed != nullptr, "MTLCommandBuffer -vulkanPipelineUsed selector registered");
+
+        void* texDesc69 = tdMake(tdCls, "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", 70, 16, 16, 0);
+        void* tex69 = newTexImp(mtlDev, "newTextureWithDescriptor:", texDesc69);
+        void* rpd69 = rpdMake(rpdCls, "renderPassDescriptor");
+        rpdSetTex(rpd69, "setColorAttachmentTexture:", tex69);
+        rpdSetClr(rpd69, "setClearColorRed:green:blue:alpha:", 0.0, 0.0, 0.25, 1.0);
+        void* enc69 = encImp(cb69, "renderCommandEncoderWithDescriptor:", rpd69);
+        auto encPipeUsed = reinterpret_cast<int (*)(void*, const char*)>(
+            bir_objc_lookup_imp(enc69, "vulkanPipelineUsed"));
+        CHECK(encPipeUsed != nullptr, "MTLRenderCommandEncoder -vulkanPipelineUsed selector registered");
+        setVbImp(enc69, "setVertexBuffer:offset:atIndex:", triBuf, 0, 0);
+        drawImp(enc69, "drawPrimitives:vertexStart:vertexCount:", 3, 0, 3);
+        endImp(enc69, "endEncoding");
+        comImp(cb69, "commit");
+        const int cbUsed = cbPipeUsed(cb69, "vulkanPipelineUsed");
+        const int encUsed = encPipeUsed(enc69, "vulkanPipelineUsed");
+        CHECK((cbUsed == 0 || cbUsed == 1) && cbUsed == encUsed,
+              "MTLCommandBuffer & MTLRenderCommandEncoder -vulkanPipelineUsed report consistent boolean state");
+        if (!vkHw) CHECK(cbUsed == 0, "vulkanPipelineUsed is 0 when no Vulkan ICD present");
+    }
+
+    // 70. Full 70/70 M21 C++20 iOS Wine Core Verification + Multi-Dylib @rpath Bundle Generator (CI Gate #5)
+    {
+        std::string this_file(__FILE__);
+        size_t slash = this_file.find_last_of('/');
+        std::string dylib_gen = (slash != std::string::npos)
+            ? (this_file.substr(0, slash + 1) + "gen_dylib_e2e.py")
+            : "tests/gen_dylib_e2e.py";
+        char tmp_dir[128];
+        snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/bir_test70_dylib_%d", static_cast<int>(getpid()));
+        std::string cmd70 = "python3 \"" + dylib_gen + "\" \"" + tmp_dir + "\"";
+        CHECK(system(cmd70.c_str()) == 0, "tests/gen_dylib_e2e.py generated Multi-Dylib @rpath ARM64 bundle");
+
+        std::string dylib_path = std::string(tmp_dir) + "/Frameworks/libBerryMath.dylib";
+        std::string exe_path = std::string(tmp_dir) + "/DylibClient";
+
+        auto read_file_bytes = [](const std::string& p, std::vector<uint8_t>& out) -> bool {
+            int fd = open(p.c_str(), O_RDONLY);
+            if (fd < 0) return false;
+            struct stat st{};
+            if (fstat(fd, &st) != 0 || st.st_size < 64) { close(fd); return false; }
+            out.resize(static_cast<size_t>(st.st_size));
+            bool ok = (read(fd, out.data(), out.size()) == static_cast<ssize_t>(out.size()));
+            close(fd);
+            return ok;
+        };
+
+        std::vector<uint8_t> dylib_raw, exe_raw;
+        CHECK(read_file_bytes(dylib_path, dylib_raw) && read_file_bytes(exe_path, exe_raw),
+              "read generated libBerryMath.dylib and DylibClient Mach-O binaries");
+
+        bir::MachOInspection dm = bir::inspect_macho(dylib_raw.data(), dylib_raw.size());
+        bir::MachOInspection em = bir::inspect_macho(exe_raw.data(), exe_raw.size());
+        CHECK(dm.ok && !dm.is_encrypted && dm.has_chained_fixups && dm.min_ios == "15.0",
+              "bir::inspect_macho() verified libBerryMath.dylib (MH_DYLIB + LC_DYLD_CHAINED_FIXUPS)");
+        CHECK(em.ok && !em.is_encrypted && em.has_chained_fixups && em.entry_offset == 0x1000u &&
+              em.dylibs.size() == 3u && em.dylibs[0] == "@rpath/libBerryMath.dylib",
+              "bir::inspect_macho() verified DylibClient (@rpath/libBerryMath.dylib + LC_MAIN + ChainedFixups)");
+
+        auto cands = bir::expand_rpath_candidates(
+            "@rpath/libBerryMath.dylib", tmp_dir, tmp_dir, {"@executable_path/Frameworks"});
+        CHECK(!cands.empty() && cands[0] == dylib_path && access(cands[0].c_str(), R_OK) == 0,
+              "bir::expand_rpath_candidates() resolved @rpath/libBerryMath.dylib to bundle Frameworks/");
+
+        std::string rm_cmd = std::string("rm -rf \"") + tmp_dir + "\"";
+        (void)system(rm_cmd.c_str());
+    }
+
+    printf("[bir_unit_tests] ALL 70 M21 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

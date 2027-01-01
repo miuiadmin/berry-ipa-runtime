@@ -1,6 +1,7 @@
 // Metal -> Vulkan 1.3 洁净室命令编码与硬件 GPU 探测桥接：
 // 运行时动态加载宿主 libvulkan.so (Adreno / Mali / Lavapipe)，通过零头文件 Vulkan 1.0/1.3 ABI
-// 探测物理 GPU、创建真实 VkDevice + 离屏 VkRenderPass(LOAD_OP_CLEAR) + Staging Buffer 回读，
+// 探测物理 GPU、内嵌 SPIR-V 1.0 Vertex/Fragment 着色器字节码、创建真实 VkDevice +
+// VkShaderModule + VkPipeline + 离屏 VkRenderPass + Staging Buffer 回读，
 // 无 Vulkan ICD 或图形队列时平滑回落至洁净室软渲染设备。
 #include "bir/objc.h"
 
@@ -44,11 +45,16 @@ struct BirMtlRenderPassDescObj {
     double clear_b = 0.0;
     double clear_a = 1.0;
 };
+struct VkDrawVert {
+    float x = 0.f, y = 0.f;
+    float r = 1.f, g = 1.f, b = 1.f, a = 1.f;
+};
 struct BirMtlCmdBufObj {
     ObjcObject hdr;
     uint32_t draw_calls = 0;
     bool committed = false;
     bool executed_on_vulkan = false;
+    bool vulkan_pipeline_used = false;
 };
 struct BirMtlFunctionObj {
     ObjcObject hdr;
@@ -97,7 +103,93 @@ struct BirMtlEncoderObj {
     uint64_t fragment_offsets[8]{};
     std::vector<uint8_t> fragment_inline_bytes[8];
     BirMtlTextureObj* color_target = nullptr;
+    float clear_r = 0.f;
+    float clear_g = 0.f;
+    float clear_b = 0.f;
+    float clear_a = 1.f;
+    std::vector<VkDrawVert> pending_vk_verts;
+    bool pending_alpha_blend = false;
+    bool vulkan_pipeline_used = false;
     bool ended = false;
+};
+
+constexpr uint32_t spv_op(uint16_t word_count, uint16_t opcode) {
+    return (static_cast<uint32_t>(word_count) << 16) | static_cast<uint32_t>(opcode);
+}
+
+// 内嵌 SPIR-V 1.0 Vertex Shader（严格遵循 Khronos SPIR-V 1.0 规范）：
+// layout(location = 0) in vec2 inPos;
+// layout(location = 1) in vec4 inColor;
+// layout(location = 0) out vec4 outColor;
+// void main() { gl_Position = vec4(inPos.x, inPos.y, 0.0, 1.0); outColor = inColor; }
+constexpr uint32_t kEmbeddedVertSpv[] = {
+    0x07230203u, 0x00010000u, 0x00000000u, 27u, 0x00000000u,
+    spv_op(2, 17), 1u,                                                   // OpCapability Shader
+    spv_op(3, 14), 0u, 1u,                                               // OpMemoryModel Logical GLSL450
+    spv_op(9, 15), 0u, 19u, 0x6E69616Du, 0x00000000u, 8u, 12u, 14u, 16u, // OpEntryPoint Vertex %19 "main" ...
+    spv_op(5, 72), 6u, 0u, 11u, 0u,                                      // OpMemberDecorate %6 0 BuiltIn Position
+    spv_op(3, 71), 6u, 2u,                                               // OpDecorate %6 Block
+    spv_op(4, 71), 12u, 30u, 0u,                                         // OpDecorate %12 Location 0
+    spv_op(4, 71), 14u, 30u, 1u,                                         // OpDecorate %14 Location 1
+    spv_op(4, 71), 16u, 30u, 0u,                                         // OpDecorate %16 Location 0
+    spv_op(2, 19), 1u,                                                   // %1 = OpTypeVoid
+    spv_op(3, 33), 2u, 1u,                                               // %2 = OpTypeFunction %1
+    spv_op(3, 22), 3u, 32u,                                              // %3 = OpTypeFloat 32
+    spv_op(4, 23), 4u, 3u, 2u,                                           // %4 = OpTypeVector %3 2
+    spv_op(4, 23), 5u, 3u, 4u,                                           // %5 = OpTypeVector %3 4
+    spv_op(3, 30), 6u, 5u,                                               // %6 = OpTypeStruct %5
+    spv_op(4, 32), 7u, 3u, 6u,                                           // %7 = OpTypePointer Output %6
+    spv_op(4, 59), 7u, 8u, 3u,                                           // %8 = OpVariable %7 Output
+    spv_op(4, 21), 9u, 32u, 1u,                                          // %9 = OpTypeInt 32 1
+    spv_op(4, 43), 9u, 10u, 0u,                                          // %10 = OpConstant %9 0
+    spv_op(4, 32), 11u, 1u, 4u,                                          // %11 = OpTypePointer Input %4
+    spv_op(4, 59), 11u, 12u, 1u,                                         // %12 = OpVariable %11 Input
+    spv_op(4, 32), 13u, 1u, 5u,                                          // %13 = OpTypePointer Input %5
+    spv_op(4, 59), 13u, 14u, 1u,                                         // %14 = OpVariable %13 Input
+    spv_op(4, 32), 15u, 3u, 5u,                                          // %15 = OpTypePointer Output %5
+    spv_op(4, 59), 15u, 16u, 3u,                                         // %16 = OpVariable %15 Output
+    spv_op(4, 43), 3u, 17u, 0x00000000u,                                 // %17 = OpConstant %3 0.0f
+    spv_op(4, 43), 3u, 18u, 0x3F800000u,                                 // %18 = OpConstant %3 1.0f
+    spv_op(5, 54), 1u, 19u, 0u, 2u,                                      // %19 = OpFunction %1 None %2
+    spv_op(2, 248), 20u,                                                 // %20 = OpLabel
+    spv_op(4, 61), 4u, 21u, 12u,                                         // %21 = OpLoad %4 %12
+    spv_op(5, 81), 3u, 22u, 21u, 0u,                                     // %22 = OpCompositeExtract %3 %21 0
+    spv_op(5, 81), 3u, 23u, 21u, 1u,                                     // %23 = OpCompositeExtract %3 %21 1
+    spv_op(7, 80), 5u, 24u, 22u, 23u, 17u, 18u,                          // %24 = OpCompositeConstruct %5 ...
+    spv_op(5, 65), 15u, 25u, 8u, 10u,                                    // %25 = OpAccessChain %15 %8 %10
+    spv_op(3, 62), 25u, 24u,                                             // OpStore %25 %24
+    spv_op(4, 61), 5u, 26u, 14u,                                         // %26 = OpLoad %5 %14
+    spv_op(3, 62), 16u, 26u,                                             // OpStore %16 %26
+    spv_op(1, 253),                                                      // OpReturn
+    spv_op(1, 56),                                                       // OpFunctionEnd
+};
+
+// 内嵌 SPIR-V 1.0 Fragment Shader（严格遵循 Khronos SPIR-V 1.0 规范）：
+// layout(location = 0) in vec4 inColor;
+// layout(location = 0) out vec4 fragColor;
+// void main() { fragColor = inColor; }
+constexpr uint32_t kEmbeddedFragSpv[] = {
+    0x07230203u, 0x00010000u, 0x00000000u, 12u, 0x00000000u,
+    spv_op(2, 17), 1u,                                                   // OpCapability Shader
+    spv_op(3, 14), 0u, 1u,                                               // OpMemoryModel Logical GLSL450
+    spv_op(7, 15), 4u, 9u, 0x6E69616Du, 0x00000000u, 6u, 8u,             // OpEntryPoint Fragment %9 "main" %6 %8
+    spv_op(3, 16), 9u, 7u,                                               // OpExecutionMode %9 OriginUpperLeft
+    spv_op(4, 71), 6u, 30u, 0u,                                          // OpDecorate %6 Location 0
+    spv_op(4, 71), 8u, 30u, 0u,                                          // OpDecorate %8 Location 0
+    spv_op(2, 19), 1u,                                                   // %1 = OpTypeVoid
+    spv_op(3, 33), 2u, 1u,                                               // %2 = OpTypeFunction %1
+    spv_op(3, 22), 3u, 32u,                                              // %3 = OpTypeFloat 32
+    spv_op(4, 23), 4u, 3u, 4u,                                           // %4 = OpTypeVector %3 4
+    spv_op(4, 32), 5u, 1u, 4u,                                           // %5 = OpTypePointer Input %4
+    spv_op(4, 59), 5u, 6u, 1u,                                           // %6 = OpVariable %5 Input
+    spv_op(4, 32), 7u, 3u, 4u,                                           // %7 = OpTypePointer Output %4
+    spv_op(4, 59), 7u, 8u, 3u,                                           // %8 = OpVariable %7 Output
+    spv_op(5, 54), 1u, 9u, 0u, 2u,                                       // %9 = OpFunction %1 None %2
+    spv_op(2, 248), 10u,                                                 // %10 = OpLabel
+    spv_op(4, 61), 4u, 11u, 6u,                                          // %11 = OpLoad %4 %6
+    spv_op(3, 62), 8u, 11u,                                              // OpStore %8 %11
+    spv_op(1, 253),                                                      // OpReturn
+    spv_op(1, 56),                                                       // OpFunctionEnd
 };
 
 namespace {
@@ -148,6 +240,10 @@ using VkFramebuffer = uint64_t;
 using VkCommandPool = uint64_t;
 using VkSemaphore = uint64_t;
 using VkFence = uint64_t;
+using VkShaderModule = uint64_t;
+using VkPipelineLayout = uint64_t;
+using VkPipeline = uint64_t;
+using VkPipelineCache = uint64_t;
 
 constexpr VkResult kVkSuccess = 0;
 constexpr uint64_t kVkNullHandle = 0ull;
@@ -171,6 +267,16 @@ constexpr uint32_t kVkSTypeMappedMemoryRange = 6u;
 constexpr uint32_t kVkSTypeBufferCreateInfo = 12u;
 constexpr uint32_t kVkSTypeImageCreateInfo = 14u;
 constexpr uint32_t kVkSTypeImageViewCreateInfo = 15u;
+constexpr uint32_t kVkSTypeShaderModuleCreateInfo = 16u;
+constexpr uint32_t kVkSTypePipelineShaderStageCreateInfo = 18u;
+constexpr uint32_t kVkSTypePipelineVertexInputStateCreateInfo = 19u;
+constexpr uint32_t kVkSTypePipelineInputAssemblyStateCreateInfo = 20u;
+constexpr uint32_t kVkSTypePipelineViewportStateCreateInfo = 22u;
+constexpr uint32_t kVkSTypePipelineRasterizationStateCreateInfo = 23u;
+constexpr uint32_t kVkSTypePipelineMultisampleStateCreateInfo = 24u;
+constexpr uint32_t kVkSTypePipelineColorBlendStateCreateInfo = 26u;
+constexpr uint32_t kVkSTypeGraphicsPipelineCreateInfo = 28u;
+constexpr uint32_t kVkSTypePipelineLayoutCreateInfo = 30u;
 constexpr uint32_t kVkSTypeFramebufferCreateInfo = 37u;
 constexpr uint32_t kVkSTypeRenderPassCreateInfo = 38u;
 constexpr uint32_t kVkSTypeCommandPoolCreateInfo = 39u;
@@ -180,12 +286,15 @@ constexpr uint32_t kVkSTypeRenderPassBeginInfo = 43u;
 
 // Vulkan 枚举与位标志常量
 constexpr uint32_t kVkFormatR8G8B8A8Unorm = 37u;
+constexpr uint32_t kVkFormatR32G32Sfloat = 103u;
+constexpr uint32_t kVkFormatR32G32B32A32Sfloat = 109u;
 constexpr uint32_t kVkImageType2D = 1u;
 constexpr uint32_t kVkImageViewType2D = 1u;
 constexpr uint32_t kVkImageTilingOptimal = 0u;
 constexpr uint32_t kVkImageUsageTransferSrcBit = 0x00000001u;
 constexpr uint32_t kVkImageUsageColorAttachmentBit = 0x00000010u;
 constexpr uint32_t kVkBufferUsageTransferDstBit = 0x00000002u;
+constexpr uint32_t kVkBufferUsageVertexBufferBit = 0x00000080u;
 constexpr uint32_t kVkSharingModeExclusive = 0u;
 constexpr uint32_t kVkSampleCount1Bit = 0x00000001u;
 constexpr uint32_t kVkComponentSwizzleIdentity = 0u;
@@ -210,6 +319,18 @@ constexpr uint32_t kVkPipelineStageColorAttachmentOutputBit = 0x00000400u;
 constexpr uint32_t kVkPipelineStageTransferBit = 0x00001000u;
 constexpr uint32_t kVkAccessColorAttachmentWriteBit = 0x00000100u;
 constexpr uint32_t kVkAccessTransferReadBit = 0x00000800u;
+constexpr uint32_t kVkShaderStageVertexBit = 0x00000001u;
+constexpr uint32_t kVkShaderStageFragmentBit = 0x00000010u;
+constexpr uint32_t kVkVertexInputRateVertex = 0u;
+constexpr uint32_t kVkPrimitiveTopologyTriangleList = 3u;
+constexpr uint32_t kVkPolygonModeFill = 0u;
+constexpr uint32_t kVkCullModeNone = 0u;
+constexpr uint32_t kVkFrontFaceCounterClockwise = 0u;
+constexpr uint32_t kVkBlendFactorOne = 1u;
+constexpr uint32_t kVkBlendFactorSrcAlpha = 6u;
+constexpr uint32_t kVkBlendFactorOneMinusSrcAlpha = 7u;
+constexpr uint32_t kVkBlendOpAdd = 0u;
+constexpr uint32_t kVkColorComponentAllBits = 0x0000000Fu;
 
 struct VkAppInfo {
     uint32_t sType;
@@ -510,6 +631,156 @@ struct VkSubmitInfo {
     const VkSemaphore* pSignalSemaphores;
 };
 
+struct VkShaderModuleCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    size_t codeSize;
+    const uint32_t* pCode;
+};
+
+struct VkPipelineShaderStageCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t stage;
+    VkShaderModule module;
+    const char* pName;
+    const void* pSpecializationInfo;
+};
+
+struct VkVertexInputBindingDescription {
+    uint32_t binding;
+    uint32_t stride;
+    uint32_t inputRate;
+};
+
+struct VkVertexInputAttributeDescription {
+    uint32_t location;
+    uint32_t binding;
+    uint32_t format;
+    uint32_t offset;
+};
+
+struct VkPipelineVertexInputStateCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t vertexBindingDescriptionCount;
+    const VkVertexInputBindingDescription* pVertexBindingDescriptions;
+    uint32_t vertexAttributeDescriptionCount;
+    const VkVertexInputAttributeDescription* pVertexAttributeDescriptions;
+};
+
+struct VkPipelineInputAssemblyStateCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t topology;
+    VkBool32 primitiveRestartEnable;
+};
+
+struct VkViewport {
+    float x;
+    float y;
+    float width;
+    float height;
+    float minDepth;
+    float maxDepth;
+};
+
+struct VkPipelineViewportStateCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t viewportCount;
+    const VkViewport* pViewports;
+    uint32_t scissorCount;
+    const VkRect2D* pScissors;
+};
+
+struct VkPipelineRasterizationStateCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    VkBool32 depthClampEnable;
+    VkBool32 rasterizerDiscardEnable;
+    uint32_t polygonMode;
+    VkFlags cullMode;
+    uint32_t frontFace;
+    VkBool32 depthBiasEnable;
+    float depthBiasConstantFactor;
+    float depthBiasClamp;
+    float depthBiasSlopeFactor;
+    float lineWidth;
+};
+
+struct VkPipelineMultisampleStateCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t rasterizationSamples;
+    VkBool32 sampleShadingEnable;
+    float minSampleShading;
+    const uint32_t* pSampleMask;
+    VkBool32 alphaToCoverageEnable;
+    VkBool32 alphaToOneEnable;
+};
+
+struct VkPipelineColorBlendAttachmentState {
+    VkBool32 blendEnable;
+    uint32_t srcColorBlendFactor;
+    uint32_t dstColorBlendFactor;
+    uint32_t colorBlendOp;
+    uint32_t srcAlphaBlendFactor;
+    uint32_t dstAlphaBlendFactor;
+    uint32_t alphaBlendOp;
+    VkFlags colorWriteMask;
+};
+
+struct VkPipelineColorBlendStateCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    VkBool32 logicOpEnable;
+    uint32_t logicOp;
+    uint32_t attachmentCount;
+    const VkPipelineColorBlendAttachmentState* pAttachments;
+    float blendConstants[4];
+};
+
+struct VkPipelineLayoutCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t setLayoutCount;
+    const void* pSetLayouts;
+    uint32_t pushConstantRangeCount;
+    const void* pPushConstantRanges;
+};
+
+struct VkGraphicsPipelineCreateInfo {
+    uint32_t sType;
+    const void* pNext;
+    VkFlags flags;
+    uint32_t stageCount;
+    const VkPipelineShaderStageCreateInfo* pStages;
+    const VkPipelineVertexInputStateCreateInfo* pVertexInputState;
+    const VkPipelineInputAssemblyStateCreateInfo* pInputAssemblyState;
+    const void* pTessellationState;
+    const VkPipelineViewportStateCreateInfo* pViewportState;
+    const VkPipelineRasterizationStateCreateInfo* pRasterizationState;
+    const VkPipelineMultisampleStateCreateInfo* pMultisampleState;
+    const void* pDepthStencilState;
+    const VkPipelineColorBlendStateCreateInfo* pColorBlendState;
+    const void* pDynamicState;
+    VkPipelineLayout layout;
+    VkRenderPass renderPass;
+    uint32_t subpass;
+    VkPipeline basePipelineHandle;
+    int32_t basePipelineIndex;
+};
+
 // Vulkan 函数指针类型
 using PFN_vkVoidFunction = void (*)();
 using PFN_vkGetInstanceProcAddr = PFN_vkVoidFunction (*)(VkInstance, const char*);
@@ -537,6 +808,7 @@ using PFN_vkAllocateMemory = VkResult (*)(VkDevice, const VkMemoryAllocateInfo*,
 using PFN_vkFreeMemory = void (*)(VkDevice, VkDeviceMemory, const void*);
 using PFN_vkMapMemory = VkResult (*)(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkFlags, void**);
 using PFN_vkUnmapMemory = void (*)(VkDevice, VkDeviceMemory);
+using PFN_vkFlushMappedMemoryRanges = VkResult (*)(VkDevice, uint32_t, const VkMappedMemoryRange*);
 using PFN_vkInvalidateMappedMemoryRanges = VkResult (*)(VkDevice, uint32_t, const VkMappedMemoryRange*);
 using PFN_vkCreateRenderPass = VkResult (*)(VkDevice, const VkRenderPassCreateInfo*, const void*, VkRenderPass*);
 using PFN_vkDestroyRenderPass = void (*)(VkDevice, VkRenderPass, const void*);
@@ -553,6 +825,15 @@ using PFN_vkCmdEndRenderPass = void (*)(VkCommandBuffer);
 using PFN_vkCmdCopyImageToBuffer = void (*)(VkCommandBuffer, VkImage, uint32_t, VkBuffer, uint32_t, const VkBufferImageCopy*);
 using PFN_vkQueueSubmit = VkResult (*)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
 using PFN_vkQueueWaitIdle = VkResult (*)(VkQueue);
+using PFN_vkCreateShaderModule = VkResult (*)(VkDevice, const VkShaderModuleCreateInfo*, const void*, VkShaderModule*);
+using PFN_vkDestroyShaderModule = void (*)(VkDevice, VkShaderModule, const void*);
+using PFN_vkCreatePipelineLayout = VkResult (*)(VkDevice, const VkPipelineLayoutCreateInfo*, const void*, VkPipelineLayout*);
+using PFN_vkDestroyPipelineLayout = void (*)(VkDevice, VkPipelineLayout, const void*);
+using PFN_vkCreateGraphicsPipelines = VkResult (*)(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo*, const void*, VkPipeline*);
+using PFN_vkDestroyPipeline = void (*)(VkDevice, VkPipeline, const void*);
+using PFN_vkCmdBindPipeline = void (*)(VkCommandBuffer, uint32_t, VkPipeline);
+using PFN_vkCmdBindVertexBuffers = void (*)(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*, const VkDeviceSize*);
+using PFN_vkCmdDraw = void (*)(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t);
 
 template <typename Fn>
 Fn vk_load_inst_fn(void* so, PFN_vkGetInstanceProcAddr pGipa, VkInstance inst, const char* name) {
@@ -1032,6 +1313,368 @@ bool try_vulkan_clear_renderpass(uint32_t w, uint32_t h, float r, float g, float
     if (instance && pDestroyInstance) {
         pDestroyInstance(instance, nullptr);
     }
+    return ok;
+}
+
+bool try_vulkan_draw_renderpass(uint32_t w, uint32_t h,
+                                float r, float g, float b, float a,
+                                const std::vector<VkDrawVert>& verts,
+                                bool alpha_blend,
+                                std::vector<uint8_t>& out_rgba) {
+    if (w == 0u || h == 0u || w > 16384u || h > 16384u || verts.size() < 3u) return false;
+    probe_host_vulkan();
+    if (!g_vk_so || !g_vk_hw_supported || !g_vk_has_graphics_queue) return false;
+
+    void* so = g_vk_so;
+    auto pGipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(so, "vkGetInstanceProcAddr"));
+    VkInstance instance = vk_create_instance_compat(so, pGipa);
+    if (!instance) return false;
+
+    auto pDestroyInstance = vk_load_inst_fn<PFN_vkDestroyInstance>(so, pGipa, instance, "vkDestroyInstance");
+    auto pEnumPhys = vk_load_inst_fn<PFN_vkEnumeratePhysicalDevices>(so, pGipa, instance, "vkEnumeratePhysicalDevices");
+    auto pGetQfp = vk_load_inst_fn<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        so, pGipa, instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    auto pGetMemProps = vk_load_inst_fn<PFN_vkGetPhysicalDeviceMemoryProperties>(
+        so, pGipa, instance, "vkGetPhysicalDeviceMemoryProperties");
+    auto pCreateDevice = vk_load_inst_fn<PFN_vkCreateDevice>(so, pGipa, instance, "vkCreateDevice");
+    auto pGdpa = vk_load_inst_fn<PFN_vkGetDeviceProcAddr>(so, pGipa, instance, "vkGetDeviceProcAddr");
+
+    VkDevice device = nullptr;
+    VkQueue queue = nullptr;
+    VkImage image = kVkNullHandle;
+    VkDeviceMemory image_mem = kVkNullHandle;
+    VkImageView image_view = kVkNullHandle;
+    VkRenderPass render_pass = kVkNullHandle;
+    VkFramebuffer framebuffer = kVkNullHandle;
+    VkShaderModule vert_mod = kVkNullHandle;
+    VkShaderModule frag_mod = kVkNullHandle;
+    VkPipelineLayout pipe_layout = kVkNullHandle;
+    VkPipeline graphics_pipe = kVkNullHandle;
+    VkBuffer vertex_buf = kVkNullHandle;
+    VkDeviceMemory vertex_mem = kVkNullHandle;
+    VkBuffer staging_buf = kVkNullHandle;
+    VkDeviceMemory staging_mem = kVkNullHandle;
+    VkCommandPool cmd_pool = kVkNullHandle;
+    VkCommandBuffer cmd_buf = nullptr;
+
+    PFN_vkDestroyDevice pDestroyDevice = nullptr;
+    PFN_vkDestroyImage pDestroyImage = nullptr;
+    PFN_vkDestroyImageView pDestroyImageView = nullptr;
+    PFN_vkDestroyBuffer pDestroyBuffer = nullptr;
+    PFN_vkFreeMemory pFreeMemory = nullptr;
+    PFN_vkDestroyRenderPass pDestroyRenderPass = nullptr;
+    PFN_vkDestroyFramebuffer pDestroyFramebuffer = nullptr;
+    PFN_vkDestroyShaderModule pDestroyShaderModule = nullptr;
+    PFN_vkDestroyPipelineLayout pDestroyPipeLayout = nullptr;
+    PFN_vkDestroyPipeline pDestroyPipeline = nullptr;
+    PFN_vkDestroyCommandPool pDestroyCommandPool = nullptr;
+    PFN_vkFreeCommandBuffers pFreeCommandBuffers = nullptr;
+
+    bool ok = false;
+    do {
+        if (!pDestroyInstance || !pEnumPhys || !pGetQfp || !pGetMemProps || !pCreateDevice) break;
+
+        uint32_t phys_cnt = 0u;
+        if (pEnumPhys(instance, &phys_cnt, nullptr) < 0 || phys_cnt == 0u) break;
+        if (phys_cnt > 64u) phys_cnt = 64u;
+        std::vector<VkPhysicalDevice> pdevs(phys_cnt, nullptr);
+        if (pEnumPhys(instance, &phys_cnt, pdevs.data()) < 0 || phys_cnt == 0u) break;
+
+        VkPhysicalDevice phys_dev = nullptr;
+        uint32_t graphics_qfam = 0u;
+        for (uint32_t i = 0u; i < phys_cnt; ++i) {
+            if (pdevs[i] && vk_find_graphics_queue_family(pGetQfp, pdevs[i], graphics_qfam)) {
+                phys_dev = pdevs[i];
+                break;
+            }
+        }
+        if (!phys_dev) break;
+
+        VkPhysDevMemProps mem_props{};
+        pGetMemProps(phys_dev, &mem_props);
+
+        const float q_prio = 1.0f;
+        VkDeviceQueueCreateInfo qci{kVkSTypeDeviceQueueCreateInfo, nullptr, 0u, graphics_qfam, 1u, &q_prio};
+        VkDeviceCreateInfo dci{kVkSTypeDeviceCreateInfo, nullptr, 0u, 1u, &qci, 0u, nullptr, 0u, nullptr, nullptr};
+        if (pCreateDevice(phys_dev, &dci, nullptr, &device) != kVkSuccess || !device) break;
+
+        pDestroyDevice = vk_load_dev_fn<PFN_vkDestroyDevice>(so, pGdpa, pGipa, instance, device, "vkDestroyDevice");
+        auto pGetDeviceQueue = vk_load_dev_fn<PFN_vkGetDeviceQueue>(so, pGdpa, pGipa, instance, device, "vkGetDeviceQueue");
+        auto pCreateImage = vk_load_dev_fn<PFN_vkCreateImage>(so, pGdpa, pGipa, instance, device, "vkCreateImage");
+        pDestroyImage = vk_load_dev_fn<PFN_vkDestroyImage>(so, pGdpa, pGipa, instance, device, "vkDestroyImage");
+        auto pGetImgMemReq = vk_load_dev_fn<PFN_vkGetImageMemoryRequirements>(so, pGdpa, pGipa, instance, device, "vkGetImageMemoryRequirements");
+        auto pBindImgMem = vk_load_dev_fn<PFN_vkBindImageMemory>(so, pGdpa, pGipa, instance, device, "vkBindImageMemory");
+        auto pCreateImgView = vk_load_dev_fn<PFN_vkCreateImageView>(so, pGdpa, pGipa, instance, device, "vkCreateImageView");
+        pDestroyImageView = vk_load_dev_fn<PFN_vkDestroyImageView>(so, pGdpa, pGipa, instance, device, "vkDestroyImageView");
+        auto pCreateBuffer = vk_load_dev_fn<PFN_vkCreateBuffer>(so, pGdpa, pGipa, instance, device, "vkCreateBuffer");
+        pDestroyBuffer = vk_load_dev_fn<PFN_vkDestroyBuffer>(so, pGdpa, pGipa, instance, device, "vkDestroyBuffer");
+        auto pGetBufMemReq = vk_load_dev_fn<PFN_vkGetBufferMemoryRequirements>(so, pGdpa, pGipa, instance, device, "vkGetBufferMemoryRequirements");
+        auto pBindBufMem = vk_load_dev_fn<PFN_vkBindBufferMemory>(so, pGdpa, pGipa, instance, device, "vkBindBufferMemory");
+        auto pAllocMem = vk_load_dev_fn<PFN_vkAllocateMemory>(so, pGdpa, pGipa, instance, device, "vkAllocateMemory");
+        pFreeMemory = vk_load_dev_fn<PFN_vkFreeMemory>(so, pGdpa, pGipa, instance, device, "vkFreeMemory");
+        auto pMapMem = vk_load_dev_fn<PFN_vkMapMemory>(so, pGdpa, pGipa, instance, device, "vkMapMemory");
+        auto pUnmapMem = vk_load_dev_fn<PFN_vkUnmapMemory>(so, pGdpa, pGipa, instance, device, "vkUnmapMemory");
+        auto pFlushMem = vk_load_dev_fn<PFN_vkFlushMappedMemoryRanges>(so, pGdpa, pGipa, instance, device, "vkFlushMappedMemoryRanges");
+        auto pInvalidateMem = vk_load_dev_fn<PFN_vkInvalidateMappedMemoryRanges>(so, pGdpa, pGipa, instance, device, "vkInvalidateMappedMemoryRanges");
+        auto pCreateRP = vk_load_dev_fn<PFN_vkCreateRenderPass>(so, pGdpa, pGipa, instance, device, "vkCreateRenderPass");
+        pDestroyRenderPass = vk_load_dev_fn<PFN_vkDestroyRenderPass>(so, pGdpa, pGipa, instance, device, "vkDestroyRenderPass");
+        auto pCreateFB = vk_load_dev_fn<PFN_vkCreateFramebuffer>(so, pGdpa, pGipa, instance, device, "vkCreateFramebuffer");
+        pDestroyFramebuffer = vk_load_dev_fn<PFN_vkDestroyFramebuffer>(so, pGdpa, pGipa, instance, device, "vkDestroyFramebuffer");
+        auto pCreateShaderMod = vk_load_dev_fn<PFN_vkCreateShaderModule>(so, pGdpa, pGipa, instance, device, "vkCreateShaderModule");
+        pDestroyShaderModule = vk_load_dev_fn<PFN_vkDestroyShaderModule>(so, pGdpa, pGipa, instance, device, "vkDestroyShaderModule");
+        auto pCreatePipeLayout = vk_load_dev_fn<PFN_vkCreatePipelineLayout>(so, pGdpa, pGipa, instance, device, "vkCreatePipelineLayout");
+        pDestroyPipeLayout = vk_load_dev_fn<PFN_vkDestroyPipelineLayout>(so, pGdpa, pGipa, instance, device, "vkDestroyPipelineLayout");
+        auto pCreateGraphicsPipes = vk_load_dev_fn<PFN_vkCreateGraphicsPipelines>(so, pGdpa, pGipa, instance, device, "vkCreateGraphicsPipelines");
+        pDestroyPipeline = vk_load_dev_fn<PFN_vkDestroyPipeline>(so, pGdpa, pGipa, instance, device, "vkDestroyPipeline");
+        auto pCreatePool = vk_load_dev_fn<PFN_vkCreateCommandPool>(so, pGdpa, pGipa, instance, device, "vkCreateCommandPool");
+        pDestroyCommandPool = vk_load_dev_fn<PFN_vkDestroyCommandPool>(so, pGdpa, pGipa, instance, device, "vkDestroyCommandPool");
+        auto pAllocCB = vk_load_dev_fn<PFN_vkAllocateCommandBuffers>(so, pGdpa, pGipa, instance, device, "vkAllocateCommandBuffers");
+        pFreeCommandBuffers = vk_load_dev_fn<PFN_vkFreeCommandBuffers>(so, pGdpa, pGipa, instance, device, "vkFreeCommandBuffers");
+        auto pBeginCB = vk_load_dev_fn<PFN_vkBeginCommandBuffer>(so, pGdpa, pGipa, instance, device, "vkBeginCommandBuffer");
+        auto pEndCB = vk_load_dev_fn<PFN_vkEndCommandBuffer>(so, pGdpa, pGipa, instance, device, "vkEndCommandBuffer");
+        auto pCmdBeginRP = vk_load_dev_fn<PFN_vkCmdBeginRenderPass>(so, pGdpa, pGipa, instance, device, "vkCmdBeginRenderPass");
+        auto pCmdEndRP = vk_load_dev_fn<PFN_vkCmdEndRenderPass>(so, pGdpa, pGipa, instance, device, "vkCmdEndRenderPass");
+        auto pCmdBindPipe = vk_load_dev_fn<PFN_vkCmdBindPipeline>(so, pGdpa, pGipa, instance, device, "vkCmdBindPipeline");
+        auto pCmdBindVB = vk_load_dev_fn<PFN_vkCmdBindVertexBuffers>(so, pGdpa, pGipa, instance, device, "vkCmdBindVertexBuffers");
+        auto pCmdDraw = vk_load_dev_fn<PFN_vkCmdDraw>(so, pGdpa, pGipa, instance, device, "vkCmdDraw");
+        auto pCmdCopyImgToBuf = vk_load_dev_fn<PFN_vkCmdCopyImageToBuffer>(so, pGdpa, pGipa, instance, device, "vkCmdCopyImageToBuffer");
+        auto pQueueSubmit = vk_load_dev_fn<PFN_vkQueueSubmit>(so, pGdpa, pGipa, instance, device, "vkQueueSubmit");
+        auto pQueueWaitIdle = vk_load_dev_fn<PFN_vkQueueWaitIdle>(so, pGdpa, pGipa, instance, device, "vkQueueWaitIdle");
+
+        if (!pDestroyDevice || !pGetDeviceQueue || !pCreateImage || !pDestroyImage ||
+            !pGetImgMemReq || !pBindImgMem || !pCreateImgView || !pDestroyImageView ||
+            !pCreateBuffer || !pDestroyBuffer || !pGetBufMemReq || !pBindBufMem ||
+            !pAllocMem || !pFreeMemory || !pMapMem || !pUnmapMem ||
+            !pCreateRP || !pDestroyRenderPass || !pCreateFB || !pDestroyFramebuffer ||
+            !pCreateShaderMod || !pDestroyShaderModule || !pCreatePipeLayout || !pDestroyPipeLayout ||
+            !pCreateGraphicsPipes || !pDestroyPipeline || !pCreatePool || !pDestroyCommandPool ||
+            !pAllocCB || !pFreeCommandBuffers || !pBeginCB || !pEndCB ||
+            !pCmdBeginRP || !pCmdEndRP || !pCmdBindPipe || !pCmdBindVB || !pCmdDraw ||
+            !pCmdCopyImgToBuf || !pQueueSubmit || !pQueueWaitIdle) {
+            break;
+        }
+
+        pGetDeviceQueue(device, graphics_qfam, 0u, &queue);
+        if (!queue) break;
+
+        // 1. 离屏 RGBA8 图像 + ImageView + RenderPass + Framebuffer
+        VkImageCreateInfo img_ci{
+            kVkSTypeImageCreateInfo, nullptr, 0u, kVkImageType2D, kVkFormatR8G8B8A8Unorm,
+            VkExtent3D{w, h, 1u}, 1u, 1u, kVkSampleCount1Bit, kVkImageTilingOptimal,
+            kVkImageUsageColorAttachmentBit | kVkImageUsageTransferSrcBit,
+            kVkSharingModeExclusive, 0u, nullptr, kVkImageLayoutUndefined
+        };
+        if (pCreateImage(device, &img_ci, nullptr, &image) != kVkSuccess || image == kVkNullHandle) break;
+        VkMemoryRequirements img_req{};
+        pGetImgMemReq(device, image, &img_req);
+        uint32_t img_mem_idx = 0u;
+        if (!vk_find_memory_type(mem_props, img_req.memoryTypeBits, kVkMemoryPropertyDeviceLocalBit, img_mem_idx) &&
+            !vk_find_memory_type(mem_props, img_req.memoryTypeBits, 0u, img_mem_idx)) break;
+        VkMemoryAllocateInfo img_alloc{kVkSTypeMemoryAllocateInfo, nullptr, img_req.size, img_mem_idx};
+        if (pAllocMem(device, &img_alloc, nullptr, &image_mem) != kVkSuccess || image_mem == kVkNullHandle) break;
+        if (pBindImgMem(device, image, image_mem, 0ull) != kVkSuccess) break;
+
+        VkImageViewCreateInfo view_ci{
+            kVkSTypeImageViewCreateInfo, nullptr, 0u, image, kVkImageViewType2D, kVkFormatR8G8B8A8Unorm,
+            VkComponentMapping{kVkComponentSwizzleIdentity, kVkComponentSwizzleIdentity,
+                               kVkComponentSwizzleIdentity, kVkComponentSwizzleIdentity},
+            VkImageSubresourceRange{kVkImageAspectColorBit, 0u, 1u, 0u, 1u}
+        };
+        if (pCreateImgView(device, &view_ci, nullptr, &image_view) != kVkSuccess || image_view == kVkNullHandle) break;
+
+        VkAttachmentDescription color_att{
+            0u, kVkFormatR8G8B8A8Unorm, kVkSampleCount1Bit,
+            kVkAttachmentLoadOpClear, kVkAttachmentStoreOpStore,
+            kVkAttachmentLoadOpDontCare, kVkAttachmentStoreOpDontCare,
+            kVkImageLayoutUndefined, kVkImageLayoutTransferSrcOptimal
+        };
+        VkAttachmentReference color_ref{0u, kVkImageLayoutColorAttachmentOptimal};
+        VkSubpassDescription subpass{
+            0u, kVkPipelineBindPointGraphics, 0u, nullptr, 1u, &color_ref, nullptr, nullptr, 0u, nullptr
+        };
+        VkSubpassDependency dep{
+            0u, kVkSubpassExternal,
+            kVkPipelineStageColorAttachmentOutputBit, kVkPipelineStageTransferBit,
+            kVkAccessColorAttachmentWriteBit, kVkAccessTransferReadBit, 0u
+        };
+        VkRenderPassCreateInfo rp_ci{kVkSTypeRenderPassCreateInfo, nullptr, 0u, 1u, &color_att, 1u, &subpass, 1u, &dep};
+        if (pCreateRP(device, &rp_ci, nullptr, &render_pass) != kVkSuccess || render_pass == kVkNullHandle) break;
+
+        VkFramebufferCreateInfo fb_ci{kVkSTypeFramebufferCreateInfo, nullptr, 0u, render_pass, 1u, &image_view, w, h, 1u};
+        if (pCreateFB(device, &fb_ci, nullptr, &framebuffer) != kVkSuccess || framebuffer == kVkNullHandle) break;
+
+        // 2. 从内嵌 SPIR-V 1.0 二进制创建 Vertex / Fragment VkShaderModule + VkPipeline
+        VkShaderModuleCreateInfo vs_ci{kVkSTypeShaderModuleCreateInfo, nullptr, 0u, sizeof(kEmbeddedVertSpv), kEmbeddedVertSpv};
+        VkShaderModuleCreateInfo fs_ci{kVkSTypeShaderModuleCreateInfo, nullptr, 0u, sizeof(kEmbeddedFragSpv), kEmbeddedFragSpv};
+        if (pCreateShaderMod(device, &vs_ci, nullptr, &vert_mod) != kVkSuccess || vert_mod == kVkNullHandle) break;
+        if (pCreateShaderMod(device, &fs_ci, nullptr, &frag_mod) != kVkSuccess || frag_mod == kVkNullHandle) break;
+
+        VkPipelineLayoutCreateInfo pl_ci{kVkSTypePipelineLayoutCreateInfo, nullptr, 0u, 0u, nullptr, 0u, nullptr};
+        if (pCreatePipeLayout(device, &pl_ci, nullptr, &pipe_layout) != kVkSuccess || pipe_layout == kVkNullHandle) break;
+
+        VkPipelineShaderStageCreateInfo stages[2]{
+            {kVkSTypePipelineShaderStageCreateInfo, nullptr, 0u, kVkShaderStageVertexBit, vert_mod, "main", nullptr},
+            {kVkSTypePipelineShaderStageCreateInfo, nullptr, 0u, kVkShaderStageFragmentBit, frag_mod, "main", nullptr},
+        };
+        VkVertexInputBindingDescription vib{0u, static_cast<uint32_t>(sizeof(VkDrawVert)), kVkVertexInputRateVertex};
+        VkVertexInputAttributeDescription vias[2]{
+            {0u, 0u, kVkFormatR32G32Sfloat, 0u},
+            {1u, 0u, kVkFormatR32G32B32A32Sfloat, static_cast<uint32_t>(2u * sizeof(float))},
+        };
+        VkPipelineVertexInputStateCreateInfo vi_ci{
+            kVkSTypePipelineVertexInputStateCreateInfo, nullptr, 0u, 1u, &vib, 2u, vias
+        };
+        VkPipelineInputAssemblyStateCreateInfo ia_ci{
+            kVkSTypePipelineInputAssemblyStateCreateInfo, nullptr, 0u, kVkPrimitiveTopologyTriangleList, 0u
+        };
+        VkViewport vp{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
+        VkRect2D scissor{VkOffset2D{0, 0}, VkExtent2D{w, h}};
+        VkPipelineViewportStateCreateInfo vp_ci{
+            kVkSTypePipelineViewportStateCreateInfo, nullptr, 0u, 1u, &vp, 1u, &scissor
+        };
+        VkPipelineRasterizationStateCreateInfo rs_ci{
+            kVkSTypePipelineRasterizationStateCreateInfo, nullptr, 0u,
+            0u, 0u, kVkPolygonModeFill, kVkCullModeNone, kVkFrontFaceCounterClockwise,
+            0u, 0.0f, 0.0f, 0.0f, 1.0f
+        };
+        VkPipelineMultisampleStateCreateInfo ms_ci{
+            kVkSTypePipelineMultisampleStateCreateInfo, nullptr, 0u,
+            kVkSampleCount1Bit, 0u, 1.0f, nullptr, 0u, 0u
+        };
+        VkPipelineColorBlendAttachmentState cb_att{
+            alpha_blend ? 1u : 0u,
+            kVkBlendFactorSrcAlpha, kVkBlendFactorOneMinusSrcAlpha, kVkBlendOpAdd,
+            kVkBlendFactorOne, kVkBlendFactorOneMinusSrcAlpha, kVkBlendOpAdd,
+            kVkColorComponentAllBits
+        };
+        VkPipelineColorBlendStateCreateInfo cb_state{
+            kVkSTypePipelineColorBlendStateCreateInfo, nullptr, 0u, 0u, 0u, 1u, &cb_att, {0.f, 0.f, 0.f, 0.f}
+        };
+        VkGraphicsPipelineCreateInfo gp_ci{
+            kVkSTypeGraphicsPipelineCreateInfo, nullptr, 0u,
+            2u, stages, &vi_ci, &ia_ci, nullptr, &vp_ci, &rs_ci, &ms_ci, nullptr, &cb_state, nullptr,
+            pipe_layout, render_pass, 0u, kVkNullHandle, -1
+        };
+        if (pCreateGraphicsPipes(device, kVkNullHandle, 1u, &gp_ci, nullptr, &graphics_pipe) != kVkSuccess ||
+            graphics_pipe == kVkNullHandle) break;
+
+        // 3. 创建顶点缓冲与 Staging 回读缓冲
+        const VkDeviceSize vb_bytes = static_cast<VkDeviceSize>(verts.size()) * sizeof(VkDrawVert);
+        VkBufferCreateInfo vb_ci{
+            kVkSTypeBufferCreateInfo, nullptr, 0u, vb_bytes, kVkBufferUsageVertexBufferBit,
+            kVkSharingModeExclusive, 0u, nullptr
+        };
+        if (pCreateBuffer(device, &vb_ci, nullptr, &vertex_buf) != kVkSuccess || vertex_buf == kVkNullHandle) break;
+        VkMemoryRequirements vb_req{};
+        pGetBufMemReq(device, vertex_buf, &vb_req);
+        uint32_t vb_mem_idx = 0u;
+        bool vb_coherent = true;
+        if (!vk_find_memory_type(mem_props, vb_req.memoryTypeBits,
+                                 kVkMemoryPropertyHostVisibleBit | kVkMemoryPropertyHostCoherentBit, vb_mem_idx)) {
+            vb_coherent = false;
+            if (!vk_find_memory_type(mem_props, vb_req.memoryTypeBits, kVkMemoryPropertyHostVisibleBit, vb_mem_idx)) break;
+        }
+        VkMemoryAllocateInfo vb_alloc{kVkSTypeMemoryAllocateInfo, nullptr, vb_req.size, vb_mem_idx};
+        if (pAllocMem(device, &vb_alloc, nullptr, &vertex_mem) != kVkSuccess || vertex_mem == kVkNullHandle) break;
+        if (pBindBufMem(device, vertex_buf, vertex_mem, 0ull) != kVkSuccess) break;
+        {
+            void* vb_map = nullptr;
+            if (pMapMem(device, vertex_mem, 0ull, vb_bytes, 0u, &vb_map) != kVkSuccess || !vb_map) break;
+            memcpy(vb_map, verts.data(), static_cast<size_t>(vb_bytes));
+            if (!vb_coherent && pFlushMem) {
+                VkMappedMemoryRange rng{kVkSTypeMappedMemoryRange, nullptr, vertex_mem, 0ull, kVkWholeSize};
+                pFlushMem(device, 1u, &rng);
+            }
+            pUnmapMem(device, vertex_mem);
+        }
+
+        const VkDeviceSize byte_size = static_cast<VkDeviceSize>(w) * static_cast<VkDeviceSize>(h) * 4ull;
+        VkBufferCreateInfo sb_ci{
+            kVkSTypeBufferCreateInfo, nullptr, 0u, byte_size, kVkBufferUsageTransferDstBit,
+            kVkSharingModeExclusive, 0u, nullptr
+        };
+        if (pCreateBuffer(device, &sb_ci, nullptr, &staging_buf) != kVkSuccess || staging_buf == kVkNullHandle) break;
+        VkMemoryRequirements sb_req{};
+        pGetBufMemReq(device, staging_buf, &sb_req);
+        uint32_t sb_mem_idx = 0u;
+        bool sb_coherent = true;
+        if (!vk_find_memory_type(mem_props, sb_req.memoryTypeBits,
+                                 kVkMemoryPropertyHostVisibleBit | kVkMemoryPropertyHostCoherentBit, sb_mem_idx)) {
+            sb_coherent = false;
+            if (!vk_find_memory_type(mem_props, sb_req.memoryTypeBits, kVkMemoryPropertyHostVisibleBit, sb_mem_idx)) break;
+        }
+        VkMemoryAllocateInfo sb_alloc{kVkSTypeMemoryAllocateInfo, nullptr, sb_req.size, sb_mem_idx};
+        if (pAllocMem(device, &sb_alloc, nullptr, &staging_mem) != kVkSuccess || staging_mem == kVkNullHandle) break;
+        if (pBindBufMem(device, staging_buf, staging_mem, 0ull) != kVkSuccess) break;
+
+        // 4. CommandPool + CommandBuffer 录制 Clear -> BindPipeline -> BindVertexBuffers -> Draw -> CopyImageToBuffer
+        VkCommandPoolCreateInfo pool_ci{kVkSTypeCommandPoolCreateInfo, nullptr, kVkCommandPoolCreateTransientBit, graphics_qfam};
+        if (pCreatePool(device, &pool_ci, nullptr, &cmd_pool) != kVkSuccess || cmd_pool == kVkNullHandle) break;
+        VkCommandBufferAllocateInfo cb_ai{kVkSTypeCommandBufferAllocateInfo, nullptr, cmd_pool, kVkCommandBufferLevelPrimary, 1u};
+        if (pAllocCB(device, &cb_ai, &cmd_buf) != kVkSuccess || !cmd_buf) break;
+
+        VkCommandBufferBeginInfo cb_bi{kVkSTypeCommandBufferBeginInfo, nullptr, kVkCommandBufferUsageOneTimeSubmitBit, nullptr};
+        if (pBeginCB(cmd_buf, &cb_bi) != kVkSuccess) break;
+
+        VkClearValue clear_val{};
+        clear_val.color.float32[0] = clamp_unit_f32(r);
+        clear_val.color.float32[1] = clamp_unit_f32(g);
+        clear_val.color.float32[2] = clamp_unit_f32(b);
+        clear_val.color.float32[3] = clamp_unit_f32(a);
+        VkRenderPassBeginInfo rp_bi{
+            kVkSTypeRenderPassBeginInfo, nullptr, render_pass, framebuffer,
+            VkRect2D{VkOffset2D{0, 0}, VkExtent2D{w, h}}, 1u, &clear_val
+        };
+        pCmdBeginRP(cmd_buf, &rp_bi, kVkSubpassContentsInline);
+        pCmdBindPipe(cmd_buf, kVkPipelineBindPointGraphics, graphics_pipe);
+        const VkDeviceSize vb_off = 0ull;
+        pCmdBindVB(cmd_buf, 0u, 1u, &vertex_buf, &vb_off);
+        pCmdDraw(cmd_buf, static_cast<uint32_t>(verts.size()), 1u, 0u, 0u);
+        pCmdEndRP(cmd_buf);
+
+        VkBufferImageCopy copy_reg{
+            0ull, 0u, 0u,
+            VkImageSubresourceLayers{kVkImageAspectColorBit, 0u, 0u, 1u},
+            VkOffset3D{0, 0, 0}, VkExtent3D{w, h, 1u}
+        };
+        pCmdCopyImgToBuf(cmd_buf, image, kVkImageLayoutTransferSrcOptimal, staging_buf, 1u, &copy_reg);
+        if (pEndCB(cmd_buf) != kVkSuccess) break;
+
+        VkSubmitInfo submit_info{kVkSTypeSubmitInfo, nullptr, 0u, nullptr, nullptr, 1u, &cmd_buf, 0u, nullptr};
+        if (pQueueSubmit(queue, 1u, &submit_info, kVkNullHandle) != kVkSuccess) break;
+        if (pQueueWaitIdle(queue) != kVkSuccess) break;
+
+        void* mapped = nullptr;
+        if (pMapMem(device, staging_mem, 0ull, byte_size, 0u, &mapped) != kVkSuccess || !mapped) break;
+        if (!sb_coherent && pInvalidateMem) {
+            VkMappedMemoryRange rng{kVkSTypeMappedMemoryRange, nullptr, staging_mem, 0ull, kVkWholeSize};
+            pInvalidateMem(device, 1u, &rng);
+        }
+        out_rgba.resize(static_cast<size_t>(byte_size));
+        memcpy(out_rgba.data(), mapped, static_cast<size_t>(byte_size));
+        pUnmapMem(device, staging_mem);
+        ok = true;
+    } while (false);
+
+    if (device) {
+        if (cmd_buf && cmd_pool != kVkNullHandle && pFreeCommandBuffers) pFreeCommandBuffers(device, cmd_pool, 1u, &cmd_buf);
+        if (cmd_pool != kVkNullHandle && pDestroyCommandPool) pDestroyCommandPool(device, cmd_pool, nullptr);
+        if (graphics_pipe != kVkNullHandle && pDestroyPipeline) pDestroyPipeline(device, graphics_pipe, nullptr);
+        if (pipe_layout != kVkNullHandle && pDestroyPipeLayout) pDestroyPipeLayout(device, pipe_layout, nullptr);
+        if (frag_mod != kVkNullHandle && pDestroyShaderModule) pDestroyShaderModule(device, frag_mod, nullptr);
+        if (vert_mod != kVkNullHandle && pDestroyShaderModule) pDestroyShaderModule(device, vert_mod, nullptr);
+        if (framebuffer != kVkNullHandle && pDestroyFramebuffer) pDestroyFramebuffer(device, framebuffer, nullptr);
+        if (render_pass != kVkNullHandle && pDestroyRenderPass) pDestroyRenderPass(device, render_pass, nullptr);
+        if (image_view != kVkNullHandle && pDestroyImageView) pDestroyImageView(device, image_view, nullptr);
+        if (image != kVkNullHandle && pDestroyImage) pDestroyImage(device, image, nullptr);
+        if (image_mem != kVkNullHandle && pFreeMemory) pFreeMemory(device, image_mem, nullptr);
+        if (vertex_buf != kVkNullHandle && pDestroyBuffer) pDestroyBuffer(device, vertex_buf, nullptr);
+        if (vertex_mem != kVkNullHandle && pFreeMemory) pFreeMemory(device, vertex_mem, nullptr);
+        if (staging_buf != kVkNullHandle && pDestroyBuffer) pDestroyBuffer(device, staging_buf, nullptr);
+        if (staging_mem != kVkNullHandle && pFreeMemory) pFreeMemory(device, staging_mem, nullptr);
+        if (pDestroyDevice) pDestroyDevice(device, nullptr);
+    }
+    if (instance && pDestroyInstance) pDestroyInstance(instance, nullptr);
     return ok;
 }
 
@@ -1640,6 +2283,10 @@ void* imp_MTLCmdBuf_renderEncoder(void* self, const char*, void* desc_ptr) {
     enc->parent = static_cast<BirMtlCmdBufObj*>(self);
     if (desc_ptr) {
         auto* rpd = static_cast<BirMtlRenderPassDescObj*>(desc_ptr);
+        enc->clear_r = static_cast<float>(rpd->clear_r);
+        enc->clear_g = static_cast<float>(rpd->clear_g);
+        enc->clear_b = static_cast<float>(rpd->clear_b);
+        enc->clear_a = static_cast<float>(rpd->clear_a);
         if (rpd->color_texture) {
             auto* tex = rpd->color_texture;
             bool vk_ok = false;
@@ -1674,6 +2321,12 @@ void imp_MTLCmdBuf_commit(void* self, const char*) { if (self) static_cast<BirMt
 void imp_MTLCmdBuf_wait(void*, const char*) {}
 int imp_MTLCmdBuf_executedOnVulkan(void* self, const char*) {
     return (self && static_cast<BirMtlCmdBufObj*>(self)->executed_on_vulkan) ? 1 : 0;
+}
+int imp_MTLCmdBuf_vulkanPipelineUsed(void* self, const char*) {
+    return (self && static_cast<BirMtlCmdBufObj*>(self)->vulkan_pipeline_used) ? 1 : 0;
+}
+int imp_MTLEnc_vulkanPipelineUsed(void* self, const char*) {
+    return (self && static_cast<BirMtlEncoderObj*>(self)->vulkan_pipeline_used) ? 1 : 0;
 }
 
 bool read_fragment_uniform_rgba(const BirMtlEncoderObj* enc, float out_rgba[4]) {
@@ -1782,6 +2435,13 @@ void imp_MTLEnc_draw(void* self, const char*, uint64_t primitiveType, uint64_t v
     float frag_rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     const bool has_frag_tint = read_fragment_uniform_rgba(enc, frag_rgba);
     const bool alpha_blend = (enc->pipeline_state != nullptr && enc->pipeline_state->blending_enabled);
+    if (alpha_blend) enc->pending_alpha_blend = true;
+
+    auto record_vk_tri = [&](const RasterVert& a, const RasterVert& b, const RasterVert& c) {
+        enc->pending_vk_verts.push_back(VkDrawVert{a.x, -a.y, a.r, a.g, a.b, a.a});
+        enc->pending_vk_verts.push_back(VkDrawVert{b.x, -b.y, b.r, b.g, b.b, b.a});
+        enc->pending_vk_verts.push_back(VkDrawVert{c.x, -c.y, c.r, c.g, c.b, c.a});
+    };
 
     const uint8_t* vbase = nullptr;
     size_t vavail = 0u;
@@ -1815,6 +2475,7 @@ void imp_MTLEnc_draw(void* self, const char*, uint64_t primitiveType, uint64_t v
                         apply_frag_uniform_to_vert(v1, frag_rgba, has_vcolor);
                         apply_frag_uniform_to_vert(v2, frag_rgba, has_vcolor);
                     }
+                    record_vk_tri(v0, v1, v2);
                     rasterize_ndc_triangle(enc->color_target, v0, v1, v2, alpha_blend);
                     drew_from_vbuf = true;
                 }
@@ -1832,10 +2493,34 @@ void imp_MTLEnc_draw(void* self, const char*, uint64_t primitiveType, uint64_t v
             apply_frag_uniform_to_vert(v1, frag_rgba, false);
             apply_frag_uniform_to_vert(v2, frag_rgba, false);
         }
+        record_vk_tri(v0, v1, v2);
         rasterize_ndc_triangle(enc->color_target, v0, v1, v2, alpha_blend);
     }
 }
-void imp_MTLEnc_end(void* self, const char*) { if (self) static_cast<BirMtlEncoderObj*>(self)->ended = true; }
+void imp_MTLEnc_end(void* self, const char*) {
+    if (!self) return;
+    auto* enc = static_cast<BirMtlEncoderObj*>(self);
+    if (!enc->ended && enc->color_target && !enc->pending_vk_verts.empty() &&
+        enc->color_target->width > 0u && enc->color_target->height > 0u) {
+        std::vector<uint8_t> vk_rgba;
+        const size_t expected_bytes =
+            static_cast<size_t>(enc->color_target->width) *
+            static_cast<size_t>(enc->color_target->height) * 4u;
+        if (try_vulkan_draw_renderpass(
+                enc->color_target->width, enc->color_target->height,
+                enc->clear_r, enc->clear_g, enc->clear_b, enc->clear_a,
+                enc->pending_vk_verts, enc->pending_alpha_blend, vk_rgba) &&
+            vk_rgba.size() == expected_bytes) {
+            enc->color_target->rgba = std::move(vk_rgba);
+            enc->vulkan_pipeline_used = true;
+            if (enc->parent) {
+                enc->parent->executed_on_vulkan = true;
+                enc->parent->vulkan_pipeline_used = true;
+            }
+        }
+    }
+    enc->ended = true;
+}
 
 void* darwin_MTLCreateSystemDefaultDevice() {
     probe_host_vulkan();
@@ -1961,6 +2646,8 @@ void register_metal_classes() {
     objc_add_instance_method(g_mtl_cmdbuf_cls, "waitUntilCompleted", reinterpret_cast<void*>(imp_MTLCmdBuf_wait));
     objc_add_instance_method(g_mtl_cmdbuf_cls, "executedOnVulkan",
                              reinterpret_cast<void*>(imp_MTLCmdBuf_executedOnVulkan));
+    objc_add_instance_method(g_mtl_cmdbuf_cls, "vulkanPipelineUsed",
+                             reinterpret_cast<void*>(imp_MTLCmdBuf_vulkanPipelineUsed));
 
     g_mtl_enc_cls = objc_register_builtin_class("BIRMTLRenderCommandEncoder", nsObj);
     objc_add_instance_method(g_mtl_enc_cls, "setRenderPipelineState:",
@@ -1974,6 +2661,8 @@ void register_metal_classes() {
                              reinterpret_cast<void*>(imp_MTLEnc_setFBytes));
     objc_add_instance_method(g_mtl_enc_cls, "drawPrimitives:vertexStart:vertexCount:", reinterpret_cast<void*>(imp_MTLEnc_draw));
     objc_add_instance_method(g_mtl_enc_cls, "endEncoding", reinterpret_cast<void*>(imp_MTLEnc_end));
+    objc_add_instance_method(g_mtl_enc_cls, "vulkanPipelineUsed",
+                             reinterpret_cast<void*>(imp_MTLEnc_vulkanPipelineUsed));
 }
 
 } // namespace bir
@@ -1981,4 +2670,10 @@ void register_metal_classes() {
 extern "C" void* bir_resolve_metal_symbol(const char* s) {
     if (strcmp(s, "MTLCreateSystemDefaultDevice") == 0) return reinterpret_cast<void*>(bir::darwin_MTLCreateSystemDefaultDevice);
     return nullptr;
+}
+
+extern "C" size_t bir_metal_embedded_spirv_words(uint32_t* out_magic) {
+    if (out_magic) *out_magic = bir::kEmbeddedVertSpv[0];
+    return (sizeof(bir::kEmbeddedVertSpv) / sizeof(uint32_t)) +
+           (sizeof(bir::kEmbeddedFragSpv) / sizeof(uint32_t));
 }

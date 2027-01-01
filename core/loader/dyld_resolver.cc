@@ -36,6 +36,8 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_foundation_archiver_classes();
     bir::register_coredata_classes();
     bir::register_uikit_containers_classes();
+    bir::register_uikit_autolayout_classes();
+    bir::register_commercial_kit_classes();
 }
 
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {

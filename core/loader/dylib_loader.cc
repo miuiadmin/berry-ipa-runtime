@@ -18,8 +18,6 @@
 
 namespace bir {
 
-constexpr uint32_t kLcRpath = 0x8000001Cu;
-
 namespace {
 
 std::unordered_set<std::string> g_loaded_dylibs;
