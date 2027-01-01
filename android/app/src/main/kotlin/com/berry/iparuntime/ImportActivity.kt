@@ -419,8 +419,9 @@ class ImportActivity : ComponentActivity() {
             val finalStageSnap = if (BirNative.loaded) {
                 runCatching { BirNative.installProgress() }.getOrNull()
             } else null
-            val snapStage = parseProgress(finalStageSnap)?.stage
-            val failStage = (snapStage ?: lastStage.get()).coerceIn(0, STEP_COUNT - 1)
+            val snapStage = finalStageSnap?.let { parseProgress(it)?.stage }
+            val failStage = (snapStage ?: errorCodeToStage(code) ?: lastStage.get())
+                .coerceIn(0, STEP_COUNT - 1)
             updateUi(seq) {
                 it.copy(
                     phase = ImportPhase.ERROR,
@@ -1026,6 +1027,16 @@ private fun ErrorSection(
             Text(stringResource(R.string.import_back), fontWeight = FontWeight.Medium)
         }
     }
+}
+
+private fun errorCodeToStage(code: String): Int? = when (code) {
+    "READ_FAILED" -> 0
+    "ZIP_INVALID" -> 1
+    "PAYLOAD_MISSING", "PLIST_INVALID", "BUNDLE_ID_MISSING" -> 2
+    "EXECUTABLE_MISSING", "MACHO_INVALID", "FAIRPLAY_ENCRYPTED" -> 3
+    "EXTRACT_FAILED", "IO_FAILED" -> 4
+    "ICON_FAILED" -> 5
+    else -> null
 }
 
 private fun errorMessageRes(code: String): Int = when (code) {
