@@ -229,6 +229,7 @@ object UpdateChecker {
                 }
             }
         }
+        if (apkUrl.isBlank()) throw IOException("Release 未找到 APK 安装包")
         return UpdateInfo(
             version = normalizeVersion(tag),
             tag = tag,

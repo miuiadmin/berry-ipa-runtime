@@ -100,4 +100,6 @@
     <string name="update_banner_action">查看更新</string>
     <string name="update_settings_desc">從 GitHub Releases 偵測並安裝新版本</string>
     <string name="update_open_in_browser">在瀏覽器中開啟</string>
+    <string name="import_error_icon">應用圖示擷取失敗（圖示檔案損壞或無法寫入）</string>
+    <string name="import_error_io">寫入虛擬空間失敗（儲存空間不足或權限問題）</string>
 </resources>

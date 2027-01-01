@@ -100,4 +100,6 @@
     <string name="update_banner_action">View Update</string>
     <string name="update_settings_desc">Check and install new versions from GitHub Releases</string>
     <string name="update_open_in_browser">Open in Browser</string>
+    <string name="import_error_icon">Failed to extract the app icon (corrupted icon file or cannot write).</string>
+    <string name="import_error_io">Failed to write into the virtual space (storage full or permission denied).</string>
 </resources>

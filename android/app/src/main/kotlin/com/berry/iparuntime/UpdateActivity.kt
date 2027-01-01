@@ -234,7 +234,12 @@ class UpdateActivity : ComponentActivity() {
                 if (ok) {
                     downloadedFile = dest
                     downloadProgress = 100
-                    phase = UpdatePhase.DOWNLOADED
+                    // 提前申请「安装未知应用」权限：未授权先进入授权引导，返回后自动调起系统安装器。
+                    phase = if (UpdateChecker.canInstallUnknownApps(this)) {
+                        UpdatePhase.DOWNLOADED
+                    } else {
+                        UpdatePhase.PERMISSION
+                    }
                 } else {
                     downloadError = true
                     errorDetail = null
@@ -250,7 +255,9 @@ class UpdateActivity : ComponentActivity() {
         if (UpdateChecker.canInstallUnknownApps(this)) {
             UpdateChecker.installApk(this, file)
         } else {
+            // 未授权时直接跳转系统「安装未知应用」授权页，授权返回后 onResume 自动一键安装。
             phase = UpdatePhase.PERMISSION
+            UpdateChecker.openInstallPermissionSettings(this)
         }
     }
 

@@ -2,13 +2,13 @@
 
 ## 1. Version Scheme (`0.0.XXXX-beta`)
 
-- **Single source of truth**: repository root [`VERSION`](../VERSION) (current: `0.0.1000-beta`).
+- **Single source of truth**: repository root [`VERSION`](../VERSION) (current: `0.1.0000-beta`).
 - Format: `<major>.<minor>.<build>-beta`, where `<build>` is a **4-digit build counter (0000–1000)**. It counts upward and only carries into `<minor>` after reaching `1000` (e.g. `0.0.1000-beta` → `0.1.0000-beta`).
 - `android/app/build.gradle.kts` reads `VERSION` at configuration time:
   - `versionName = 0.0.<build>-beta`
   - `versionCode = major * 100_000_000 + minor * 2_000_000 + build * 1000` (e.g. `0.0.1000-beta` → `1,000,000`, always greater than the legacy `1.x` codes like `10400` for `1.4.0`; `0.1.0000-beta` → `2,000,000`, strictly monotonic).
 - `bir_runtime_version()` in `core/ipa/ipa_bundle.cc` must return the exact same string; CI (`ci.yml`) and `release.yml` fail if `VERSION` and `bir_runtime_version()` diverge, and the Android job additionally checks the packaged APK `versionName` via `aapt2`.
-- `tests/test_core_unit.cc` asserts `bir_runtime_version() == "0.0.1000-beta"` in the completeness gates.
+- `tests/test_core_unit.cc` asserts `bir_runtime_version() == "0.1.0000-beta"` in the completeness gates.
 - Git tag: `v<VERSION>` (e.g. `v0.0.1000-beta`). The Release workflow fails if the pushed tag does not equal `v` + `VERSION`.
 
 ### Bumping the version
@@ -53,7 +53,7 @@
 ## 4. Release Checklist
 
 1. `VERSION`, `core/ipa/ipa_bundle.cc`, `tests/test_core_unit.cc` all carry the same version string.
-2. Local host verification (macOS): compile all `core/**/*.cc` + `tests/test_core_unit.cc` with `-std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti`, run the binary and confirm the `ALL 99 M27 v0.0.1000-beta ... PASSED!` line; `bir --version` prints `0.0.1000-beta`.
+2. Local host verification (macOS): compile all `core/**/*.cc` + `tests/test_core_unit.cc` with `-std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti`, run the binary and confirm the `ALL 99 M27 v0.1.0000-beta ... PASSED!` line; `bir --version` prints `0.1.0000-beta`.
 3. Push to `main`, wait for CI run to finish **3/3 green** (`core-cpp-tests`, `runtime-arm64`, `android-shell-apk`).
 4. `git tag -a v<version> -m "..." && git push origin v<version>`.
 5. Wait for the `Release` workflow to complete and confirm with `gh release view v<version>`.

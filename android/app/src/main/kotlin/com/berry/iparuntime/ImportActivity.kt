@@ -416,7 +416,11 @@ class ImportActivity : ComponentActivity() {
                 code = parts.getOrElse(0) { "" }.trim().takeIf { it.isNotBlank() } ?: "UNKNOWN"
                 detail = parts.getOrElse(1) { "" }
             }
-            val failStage = lastStage.get().coerceIn(0, STEP_COUNT - 1)
+            val finalStageSnap = if (BirNative.loaded) {
+                runCatching { BirNative.installProgress() }.getOrNull()
+            } else null
+            val snapStage = parseProgress(finalStageSnap)?.stage
+            val failStage = (snapStage ?: lastStage.get()).coerceIn(0, STEP_COUNT - 1)
             updateUi(seq) {
                 it.copy(
                     phase = ImportPhase.ERROR,
@@ -1034,5 +1038,7 @@ private fun errorMessageRes(code: String): Int = when (code) {
     "MACHO_INVALID" -> R.string.import_error_macho
     "READ_FAILED" -> R.string.import_error_read
     "EXTRACT_FAILED" -> R.string.import_error_extract
+    "ICON_FAILED" -> R.string.import_error_icon
+    "IO_FAILED" -> R.string.import_error_io
     else -> R.string.import_error_unknown
 }

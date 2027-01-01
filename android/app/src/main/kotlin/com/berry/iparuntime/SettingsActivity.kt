@@ -102,7 +102,7 @@ class SettingsActivity : ComponentActivity() {
         enableEdgeToEdge()
         activeSpaceId = intent.getStringExtra(EXTRA_SPACE_ID) ?: "default"
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.0.1000-beta"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.0000-beta"
         val gpuName = if (BirNative.loaded) {
             runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Clean-room")
         } else {
