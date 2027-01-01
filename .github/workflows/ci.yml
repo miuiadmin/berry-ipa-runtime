@@ -72,7 +72,24 @@ jobs:
           V="$(tr -d '\r\n' < VERSION)"
           echo "VERSION=$V"
           grep -qF "return \"$V\";" core/ipa/ipa_bundle.cc
-          test -f android/app/keystore/berry-release.p12
+          test -f android/app/keystore/berry-release.sha256
+
+      - name: Materialize private signing key from secrets
+        env:
+          BERRY_KEYSTORE_BASE64: ${{ secrets.BERRY_KEYSTORE_BASE64 }}
+          BERRY_KEYSTORE_PASSWORD: ${{ secrets.BERRY_KEYSTORE_PASSWORD }}
+          BERRY_KEY_ALIAS: ${{ secrets.BERRY_KEY_ALIAS }}
+          BERRY_KEY_PASSWORD: ${{ secrets.BERRY_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$BERRY_KEYSTORE_BASE64" || { echo 'missing BERRY_KEYSTORE_BASE64 secret'; exit 1; }
+          mkdir -p android/app/keystore
+          printf '%s' "$BERRY_KEYSTORE_BASE64" | base64 --decode > android/app/keystore/berry-release.p12
+          printf '%s' "$BERRY_KEYSTORE_PASSWORD" > android/app/keystore/password.txt
+          printf '%s\n' "BERRY_KEYSTORE=$PWD/android/app/keystore/berry-release.p12" >> "$GITHUB_ENV"
+          printf '%s\n' "BERRY_KEYSTORE_PASSWORD=$BERRY_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          printf '%s\n' "BERRY_KEY_ALIAS=${BERRY_KEY_ALIAS:-berry-release}" >> "$GITHUB_ENV"
+          printf '%s\n' "BERRY_KEY_PASSWORD=$BERRY_KEY_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Assemble thin Android arm64 APK
         working-directory: android

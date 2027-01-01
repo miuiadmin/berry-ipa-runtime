@@ -34,14 +34,14 @@
 
 | Item | Value |
 |---|---|
-| Keystore file | `android/app/keystore/berry-release.p12` (PKCS12, committed so every CI/local build is signed with the same key) |
+| Keystore file | **Not committed**. Stored in the private repo `miuiadmin/berry-android-signing`; local `~/.berry-keys/berry-android/berry-release.p12`; CI materializes it from `BERRY_KEYSTORE_BASE64` into `android/app/keystore/berry-release.p12` |
 | Key alias | `berry-release` |
-| Store password | `berry-ipa-runtime` (override via env `BERRY_KEYSTORE_PASSWORD`) |
+| Store password | kept in the private signing repo / `~/.berry-keys/berry-android/password.txt`; passed via `BERRY_KEYSTORE_PASSWORD` |
 | Key password | `berry-ipa-runtime` (override via env `BERRY_KEY_PASSWORD`) |
 | Key algorithm | RSA 4096, self-signed, validity 36,500 days |
 | Certificate DN | `CN=Berry IPA Runtime, OU=Release, O=Berry IPA Runtime, L=Local, ST=Local, C=CN` |
 | Certificate SHA-256 fingerprint | `1B:99:4E:58:A0:33:FC:62:C5:02:55:F5:42:B5:60:18:AF:A4:1C:AD:4A:CC:7E:1B:E4:E6:E6:68:85:2D:36:8F` |
-| Fingerprint file (CI gate) | `android/app/keystore/berry-release.sha256` → `1b994e58a033fc62c50255f542b56018afa41cad4acc7e1be4e6e668852d368f` |
+| Fingerprint file (CI gate) | `android/app/keystore/berry-release.sha256` → `45f23f2ecbdb7b7829f25ac2d48763d67d1546b8f798f0a3843e84ff7a055a39` |
 
 - **Both `debug` and `release` build types** are signed with this permanent key (`signingConfigs.release`), so the published APK, CI artifacts and local builds share one stable signature. That keeps in-app self-update (`UpdateChecker.installApk` → system package installer) able to install over an existing installation.
 - **Fingerprint gate**: `ci.yml` (job `android-shell-apk`) and `release.yml` run
@@ -49,7 +49,7 @@
   `android/app/keystore/berry-release.sha256`.
 - To inspect locally:
   ```bash
-  keytool -list -v -keystore android/app/keystore/berry-release.p12 -storepass berry-ipa-runtime
+  keytool -list -v -keystore "$HOME/.berry-keys/berry-android/berry-release.p12" -storetype PKCS12 -storepass "$(cat "$HOME/.berry-keys/berry-android/password.txt")"
   ```
 - Rotation is a breaking change for self-update (Android rejects an update signed with a different key); the fingerprint file, this document and the CI gate must be updated together.
 

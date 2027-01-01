@@ -18,6 +18,20 @@ require(birBeta == null || birBeta in 1..9998) { "beta number must be 1..9998, g
 val birVersionCode: Int =
     birMajor * 1_000_000_000 + birMinor * 10_000_000 + birPatch * 10_000 + (birBeta ?: 9999)
 
+// Private Berry Android release key (backup: private repo miuiadmin/berry-android-signing).
+val releaseKeystore: File? = run {
+    val home = System.getProperty("user.home") ?: ""
+    listOfNotNull(
+        System.getenv("BERRY_KEYSTORE"),
+        System.getenv("BERRY_KEYSTORE_PATH"),
+        if (home.isNotBlank()) File(home, ".berry-keys/berry-android/berry-release.p12").absolutePath else null,
+    ).map { File(it.replaceFirst(Regex("^~"), home)) }.firstOrNull { it.isFile }
+}
+val releaseStorePassword: String? = System.getenv("BERRY_KEYSTORE_PASSWORD")
+    ?: releaseKeystore?.parentFile?.let { File(it, "password.txt") }?.takeIf { it.isFile }?.readText()?.trim()
+val releaseKeyAlias: String = System.getenv("BERRY_KEY_ALIAS") ?: "berry-release"
+val releaseKeyPassword: String? = System.getenv("BERRY_KEY_PASSWORD") ?: releaseStorePassword
+
 android {
     namespace = "com.berry.iparuntime"
     compileSdk = 36
@@ -45,24 +59,26 @@ android {
     // 永久发布签名密钥（android/app/keystore/berry-release.p12，指纹见 android/app/keystore/berry-release.sha256 与 docs/versioning.md）。
     // 所有构建（debug / release）统一使用同一把永久密钥，保证应用内更新可覆盖安装且签名指纹跨版本稳定。
     signingConfigs {
-        create("release") {
-            storeFile = file("keystore/berry-release.p12")
-            storeType = "PKCS12"
-            storePassword = System.getenv("BERRY_KEYSTORE_PASSWORD") ?: "berry-ipa-runtime"
-            keyAlias = System.getenv("BERRY_KEY_ALIAS") ?: "berry-release"
-            keyPassword = System.getenv("BERRY_KEY_PASSWORD") ?: "berry-ipa-runtime"
-            enableV1Signing = true
-            enableV2Signing = true
+        if (releaseKeystore != null && releaseStorePassword != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storeType = "PKCS12"
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 
