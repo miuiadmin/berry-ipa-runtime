@@ -21,3 +21,9 @@ app/src/main/assets/bir-overlay/
 .DS_Store
 .idea/
 *.iml
+
+# Signing keys are never committed (private backup: miuiadmin/berry-android-signing)
+keystore/
+*.p12
+*.jks
+*.keystore
