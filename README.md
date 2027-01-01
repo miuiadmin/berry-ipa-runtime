@@ -32,7 +32,7 @@
 
 ## Verified CI & All 6 Native ARM64 CI Gates
 
-- **99/99 C++20 Unit Tests (`bir_unit_tests`, v0.1.0000-beta)** passing cleanly under **`-Wall -Wextra -Werror`** across **x86_64 Linux**, **ARM64 Linux**, and **Android NDK 28.2 `aarch64`**.
+- **99/99 C++20 Unit Tests (`bir_unit_tests`, v0.1.1-beta.1)** passing cleanly under **`-Wall -Wextra -Werror`** across **x86_64 Linux**, **ARM64 Linux**, and **Android NDK 28.2 `aarch64`**.
 - **All 6 Native ARM64 CI Gates** executed end-to-end under unprivileged `nobody` in native ARM64 Docker (`tests/run-arm64-docker.sh`):
   1. **Console Mach-O (`tests/gen_macho_test.py`)**: Boots a real 64-bit ARM64 Mach-O binary via `bir`, exercising ARM64 `_objc_msgSend`, `NSString`, and `NSLog`.
   2. **2-Frame Interactive `UIButton` Touch + `CgBI` (`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`)**: Packages `BerryUIKitDemo.ipa`, decodes Apple `CgBI` PNG assets, renders Frame 1, injects a synthetic `UIButton` touch callback, and verifies Frame 2 host pixels.

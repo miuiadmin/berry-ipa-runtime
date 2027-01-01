@@ -1,19 +1,30 @@
 # Berry IPA Runtime Versioning, Release Signing & Publishing
 
-## 1. Version Scheme (`0.0.XXXX-beta`)
+## 1. Version Scheme (SemVer 2.0.0: `MAJOR.MINOR.PATCH[-beta.N]`)
 
-- **Single source of truth**: repository root [`VERSION`](../VERSION) (current: `0.1.0000-beta`).
-- Format: `<major>.<minor>.<build>-beta`, where `<build>` is a **4-digit build counter (0000–1000)**. It counts upward and only carries into `<minor>` after reaching `1000` (e.g. `0.0.1000-beta` → `0.1.0000-beta`).
-- `android/app/build.gradle.kts` reads `VERSION` at configuration time:
-  - `versionName = 0.0.<build>-beta`
-  - `versionCode = major * 100_000_000 + minor * 2_000_000 + build * 1000` (e.g. `0.0.1000-beta` → `1,000,000`, always greater than the legacy `1.x` codes like `10400` for `1.4.0`; `0.1.0000-beta` → `2,000,000`, strictly monotonic).
+- **Single source of truth**: repository root [`VERSION`](../VERSION) (current: `0.1.1-beta.1`).
+- 遵循 [Semantic Versioning 2.0.0](https://semver.org/)：
+  - `MAJOR`：正式 1.0 之前保持 `0`（半成品阶段）。
+  - `MINOR`：有新增功能 / 里程碑时 +1（`0.1.x` → `0.2.0-beta.1`）。
+  - `PATCH`：修复版本 / 小迭代时 +1（`0.1.1` → `0.1.2`）。
+  - `-beta.N`：面向某个目标版本的**第 N 个 beta 预发布**（`N` 从 1 开始按整数递增：`0.1.1-beta.1` → `0.1.1-beta.2` → … → `0.1.1-beta.10`）。
+  - 稳定版去掉预发布后缀：`0.1.1`；SemVer 优先级顺序：`0.1.1-beta.1 < 0.1.1-beta.2 < 0.1.1-beta.10 < 0.1.1 < 0.1.2-beta.1`。
+  - 需要构建元数据时才在 `+` 后追加（不参与优先级）：`0.1.1-beta.1+build.1000`。
+- `android/app/build.gradle.kts` 读取 `VERSION`：
+  - `versionName` 原样等于 `VERSION`；
+  - `versionCode = major*1_000_000_000 + minor*10_000_000 + patch*10_000 + (beta.N 的 N；稳定版为 9999)`，与版本名独立且严格单调（例：`0.1.1-beta.1` → `10,010,001`；`0.1.1` → `10,019,999`；`0.1.1-beta.10` → `10,010,010`），始终高于历史版本码（`v0.1.0000-beta` 为 `2,000,000`，旧 `1.4.0` 为 `10400`）。
 - `bir_runtime_version()` in `core/ipa/ipa_bundle.cc` must return the exact same string; CI (`ci.yml`) and `release.yml` fail if `VERSION` and `bir_runtime_version()` diverge, and the Android job additionally checks the packaged APK `versionName` via `aapt2`.
-- `tests/test_core_unit.cc` asserts `bir_runtime_version() == "0.1.0000-beta"` in the completeness gates.
-- Git tag: `v<VERSION>` (e.g. `v0.0.1000-beta`). The Release workflow fails if the pushed tag does not equal `v` + `VERSION`.
+- `tests/test_core_unit.cc` asserts `bir_runtime_version() == "0.1.1-beta.1"` in the completeness gates.
+- 应用内更新 `UpdateChecker.isNewer` 按 SemVer 2.0.0 §11 完整比较（数字字段数值比较、稳定版 > 预发布、`beta.N` 中 N 数值比较，而非字符串比较）。
+- Git tag: `v<VERSION>` (e.g. `v0.1.1-beta.1`). The Release workflow fails if the pushed tag does not equal `v` + `VERSION`.
 
 ### Bumping the version
 
-1. Update `VERSION`: if `<build> < 1000`, increment it (`0.0.0999-beta` → `0.0.1000-beta`); if `<build> == 1000`, carry into minor (`0.0.1000-beta` → `0.1.0000-beta`).
+1. 更新 `VERSION`：
+   - 同一目标版本再发 beta：`0.1.1-beta.1` → `0.1.1-beta.2`（N 为整数递增）；
+   - 新修复迭代：`0.1.1` → `0.1.2-beta.1`（或 `0.1.2`）；
+   - 新功能迭代：`0.1.x` → `0.2.0-beta.1`；
+   - beta 转稳定：`0.1.1-beta.N` → `0.1.1`。
 2. Update the `return "..."` string in `core/ipa/ipa_bundle.cc`.
 3. Update version assertions in `tests/test_core_unit.cc` (search for the previous string).
 4. Optional: add `docs/v<version>-release-notes.md`; the Release workflow picks it up automatically.
@@ -53,7 +64,7 @@
 ## 4. Release Checklist
 
 1. `VERSION`, `core/ipa/ipa_bundle.cc`, `tests/test_core_unit.cc` all carry the same version string.
-2. Local host verification (macOS): compile all `core/**/*.cc` + `tests/test_core_unit.cc` with `-std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti`, run the binary and confirm the `ALL 99 M27 v0.1.0000-beta ... PASSED!` line; `bir --version` prints `0.1.0000-beta`.
+2. Local host verification (macOS): compile all `core/**/*.cc` + `tests/test_core_unit.cc` with `-std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti`, run the binary and confirm the `ALL 99 M27 v0.1.1-beta.1 ... PASSED!` line; `bir --version` prints `0.1.1-beta.1`.
 3. Push to `main`, wait for CI run to finish **3/3 green** (`core-cpp-tests`, `runtime-arm64`, `android-shell-apk`).
 4. `git tag -a v<version> -m "..." && git push origin v<version>`.
 5. Wait for the `Release` workflow to complete and confirm with `gh release view v<version>`.

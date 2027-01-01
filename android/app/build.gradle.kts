@@ -4,15 +4,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// 版本号唯一真相源：仓库根目录 VERSION（格式 <major>.<minor>.<4位构建号>-beta，构建号 0000..1000 数满 1000 后向 minor 进一）。
-// versionCode = major*100000000 + minor*2000000 + build*1000（0.0.1000-beta => 1000000，高于历史 1.x 的 10400）。
+// 版本号唯一真相源：仓库根目录 VERSION（SemVer 2.0.0：<major>.<minor>.<patch>[-beta.<N>]）。
+// versionCode 与版本名独立、严格单调：major*1e9 + minor*1e7 + patch*1e4 + (稳定版 9999 / beta 序号 N)。
+// 例：0.1.1-beta.1 => 10010001；0.1.1 => 10019999；0.1.2-beta.1 => 10020001。
 val birVersionName: String = rootProject.file("../VERSION").readText().trim()
-val birVersionMatch = Regex("""^(\d+)\.(\d+)\.(\d{4})-beta$""").matchEntire(birVersionName)
-    ?: error("VERSION must match <major>.<minor>.<4-digit>-beta, got: $birVersionName")
+val birVersionMatch = Regex("""^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$""").matchEntire(birVersionName)
+    ?: error("VERSION must follow SemVer <major>.<minor>.<patch>[-beta.<N>], got: $birVersionName")
 val birMajor = birVersionMatch.groupValues[1].toInt()
 val birMinor = birVersionMatch.groupValues[2].toInt()
-val birBuild = birVersionMatch.groupValues[3].toInt()
-val birVersionCode: Int = birMajor * 100_000_000 + birMinor * 2_000_000 + birBuild * 1000
+val birPatch = birVersionMatch.groupValues[3].toInt()
+val birBeta = birVersionMatch.groupValues[4].takeIf { it.isNotEmpty() }?.toInt()
+require(birBeta == null || birBeta in 1..9998) { "beta number must be 1..9998, got: $birVersionName" }
+val birVersionCode: Int =
+    birMajor * 1_000_000_000 + birMinor * 10_000_000 + birPatch * 10_000 + (birBeta ?: 9999)
 
 android {
     namespace = "com.berry.iparuntime"

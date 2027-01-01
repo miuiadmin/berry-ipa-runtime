@@ -50,18 +50,9 @@ object UpdateChecker {
         pkgInfo.versionName?.takeIf { it.isNotBlank() } ?: "0.0.0"
     }.getOrDefault("0.0.0")
 
-    /** 语义版本比较：去掉前导 v 与 '-' 后缀（如 -beta），按 major.minor.build 数值比较，缺位补 0。 */
-    fun isNewer(latest: String, current: String): Boolean {
-        val a = parseVersion(latest)
-        val b = parseVersion(current)
-        val count = maxOf(a.size, b.size)
-        for (i in 0 until count) {
-            val x = a.getOrElse(i) { 0 }
-            val y = b.getOrElse(i) { 0 }
-            if (x != y) return x > y
-        }
-        return false
-    }
+    /** SemVer 2.0.0 优先级比较：major/minor/patch 数值比较；稳定版高于预发布；beta.N 中 N 按数值比较。 */
+    fun isNewer(latest: String, current: String): Boolean =
+        compareSemVer(parseSemVer(latest), parseSemVer(current)) > 0
 
     /** 查询最新 Release（不比较本机版本，始终返回解析结果）。 */
     fun checkLatestBlocking(): Result<UpdateInfo?> = runCatching { fetchLatestRelease() }
@@ -171,19 +162,65 @@ object UpdateChecker {
 
     // ---------------------------------------------------------------- internal
 
+    /** 去掉前导 v，保留 SemVer 预发布后缀（如 0.1.1-beta.1）。 */
     private fun normalizeVersion(raw: String): String {
         var s = raw.trim()
         if (s.startsWith("v", ignoreCase = true)) s = s.substring(1)
-        val dash = s.indexOf('-')
-        if (dash >= 0) s = s.substring(0, dash)
         return s.trim()
     }
 
-    private fun parseVersion(raw: String): List<Int> =
-        normalizeVersion(raw)
-            .split('.')
-            .mapNotNull { it.trim().toIntOrNull() }
-            .ifEmpty { listOf(0) }
+    private data class SemVer(
+        val major: Int,
+        val minor: Int,
+        val patch: Int,
+        val pre: List<String>,
+    )
+
+    private fun parseSemVer(raw: String): SemVer {
+        var s = normalizeVersion(raw)
+        s = s.substringBefore('+') // SemVer build metadata 不参与优先级比较
+        val dash = s.indexOf('-')
+        val core = if (dash >= 0) s.substring(0, dash) else s
+        val pre = if (dash >= 0) {
+            s.substring(dash + 1).split('.').filter { it.isNotEmpty() }
+        } else {
+            emptyList()
+        }
+        val nums = core.split('.').map { it.trim().toIntOrNull() ?: 0 }
+        return SemVer(
+            major = nums.getOrElse(0) { 0 },
+            minor = nums.getOrElse(1) { 0 },
+            patch = nums.getOrElse(2) { 0 },
+            pre = pre,
+        )
+    }
+
+    /** 返回 >0 表示 a 优先级高于 b；遵循 SemVer 2.0.0 §11。 */
+    private fun compareSemVer(a: SemVer, b: SemVer): Int {
+        if (a.major != b.major) return a.major.compareTo(b.major)
+        if (a.minor != b.minor) return a.minor.compareTo(b.minor)
+        if (a.patch != b.patch) return a.patch.compareTo(b.patch)
+        if (a.pre.isEmpty() && b.pre.isEmpty()) return 0
+        if (a.pre.isEmpty()) return 1 // 稳定版 > 预发布版
+        if (b.pre.isEmpty()) return -1
+        val n = minOf(a.pre.size, b.pre.size)
+        for (i in 0 until n) {
+            val x = a.pre[i]
+            val y = b.pre[i]
+            val xn = x.toIntOrNull()
+            val yn = y.toIntOrNull()
+            when {
+                xn != null && yn != null -> if (xn != yn) return xn.compareTo(yn)
+                xn != null -> return -1 // 数字标识符优先级低于字母数字标识符
+                yn != null -> return 1
+                else -> {
+                    val c = x.compareTo(y)
+                    if (c != 0) return c
+                }
+            }
+        }
+        return a.pre.size.compareTo(b.pre.size)
+    }
 
     private fun openConnection(url: String): HttpURLConnection {
         val conn = URI(url).toURL().openConnection() as HttpURLConnection

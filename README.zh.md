@@ -32,7 +32,7 @@
 
 ## CI 与全部 6 项原生 ARM64 门禁验证
 
-- **99/99 项 C++20 单元测试（`bir_unit_tests`, v0.1.0000-beta）**在 **`-Wall -Wextra -Werror`** 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量通过。
+- **99/99 项 C++20 单元测试（`bir_unit_tests`, v0.1.1-beta.1）**在 **`-Wall -Wextra -Werror`** 下跨 **x86_64 Linux**、**ARM64 Linux** 与 **Android NDK 28.2 `aarch64`** 全量通过。
 - **全部 6 项原生 ARM64 CI 门禁**在原生 ARM64 Docker 非特权 `nobody` 下端到端执行（`tests/run-arm64-docker.sh`）：
   1. **Console Mach-O（`tests/gen_macho_test.py`）**：加载真实 64-bit ARM64 Mach-O，经 `bir` 验证 ARM64 `_objc_msgSend`、`NSString` 与 `NSLog` 输出。
   2. **2-Frame 交互式 `UIButton` 触摸 + `CgBI`（`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`）**：打包真实 `BerryUIKitDemo.ipa`，解码 Apple `CgBI` PNG、光栅化第 1 帧、注入合成触摸触发 `UIButton` 回调并校验第 2 帧宿主像素。
