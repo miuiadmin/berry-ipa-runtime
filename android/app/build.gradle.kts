@@ -4,13 +4,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// 版本号唯一真相源：仓库根目录 VERSION（格式 0.0.XXXX-beta）；versionCode = 100000 + XXXX，单调递增且高于历史 1.x 版本码。
+// 版本号唯一真相源：仓库根目录 VERSION（格式 <major>.<minor>.<4位构建号>-beta，构建号 0000..1000 数满 1000 后向 minor 进一）。
+// versionCode = major*100000000 + minor*2000000 + build*1000（0.0.1000-beta => 1000000，高于历史 1.x 的 10400）。
 val birVersionName: String = rootProject.file("../VERSION").readText().trim()
-val birBuildNumber: Int = Regex("""^0\.0\.(\d+)-beta$""")
-    .matchEntire(birVersionName)
-    ?.groupValues?.get(1)?.toIntOrNull()
-    ?: error("VERSION must match 0.0.XXXX-beta, got: $birVersionName")
-val birVersionCode: Int = 100000 + birBuildNumber
+val birVersionMatch = Regex("""^(\d+)\.(\d+)\.(\d{4})-beta$""").matchEntire(birVersionName)
+    ?: error("VERSION must match <major>.<minor>.<4-digit>-beta, got: $birVersionName")
+val birMajor = birVersionMatch.groupValues[1].toInt()
+val birMinor = birVersionMatch.groupValues[2].toInt()
+val birBuild = birVersionMatch.groupValues[3].toInt()
+val birVersionCode: Int = birMajor * 100_000_000 + birMinor * 2_000_000 + birBuild * 1000
 
 android {
     namespace = "com.berry.iparuntime"

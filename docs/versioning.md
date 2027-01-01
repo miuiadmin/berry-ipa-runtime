@@ -2,18 +2,18 @@
 
 ## 1. Version Scheme (`0.0.XXXX-beta`)
 
-- **Single source of truth**: repository root [`VERSION`](../VERSION) (e.g. `0.0.1000-beta`).
-- Format: `0.0.<build>-beta`, where `<build>` is a monotonically increasing 4-digit build counter (starts at `1000`).
+- **Single source of truth**: repository root [`VERSION`](../VERSION) (current: `0.0.1000-beta`).
+- Format: `<major>.<minor>.<build>-beta`, where `<build>` is a **4-digit build counter (0000–1000)**. It counts upward and only carries into `<minor>` after reaching `1000` (e.g. `0.0.1000-beta` → `0.1.0000-beta`).
 - `android/app/build.gradle.kts` reads `VERSION` at configuration time:
   - `versionName = 0.0.<build>-beta`
-  - `versionCode = 100000 + <build>` (e.g. `101000` for `0.0.1000-beta`) — always greater than the legacy `1.x` codes (`10400` for `1.4.0`) so in-app updates can upgrade over pre-0.0.1000 installs.
+  - `versionCode = major * 100_000_000 + minor * 2_000_000 + build * 1000` (e.g. `0.0.1000-beta` → `1,000,000`, always greater than the legacy `1.x` codes like `10400` for `1.4.0`; `0.1.0000-beta` → `2,000,000`, strictly monotonic).
 - `bir_runtime_version()` in `core/ipa/ipa_bundle.cc` must return the exact same string; CI (`ci.yml`) and `release.yml` fail if `VERSION` and `bir_runtime_version()` diverge, and the Android job additionally checks the packaged APK `versionName` via `aapt2`.
 - `tests/test_core_unit.cc` asserts `bir_runtime_version() == "0.0.1000-beta"` in the completeness gates.
 - Git tag: `v<VERSION>` (e.g. `v0.0.1000-beta`). The Release workflow fails if the pushed tag does not equal `v` + `VERSION`.
 
 ### Bumping the version
 
-1. Update `VERSION` (e.g. `0.0.1000-beta` → `0.0.1001-beta`).
+1. Update `VERSION`: if `<build> < 1000`, increment it (`0.0.0999-beta` → `0.0.1000-beta`); if `<build> == 1000`, carry into minor (`0.0.1000-beta` → `0.1.0000-beta`).
 2. Update the `return "..."` string in `core/ipa/ipa_bundle.cc`.
 3. Update version assertions in `tests/test_core_unit.cc` (search for the previous string).
 4. Optional: add `docs/v<version>-release-notes.md`; the Release workflow picks it up automatically.
