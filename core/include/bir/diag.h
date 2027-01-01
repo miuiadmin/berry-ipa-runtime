@@ -20,6 +20,8 @@ void bir_diag_log(int level, const char* tag, const char* fmt, ...)
 void bir_diag_set_context(const char* key, const char* value);
 size_t bir_diag_tail(char* out, size_t cap);
 void bir_diag_install_crash_handlers(void);
+// 登记已映射模块地址范围（崩溃报告用于把 PC/LR 映射到模块名+偏移）
+void bir_diag_register_module(const void* start, size_t size, const char* name);
 void bir_diag_session_end(int exit_code);
 const char* bir_diag_log_path(void);
 

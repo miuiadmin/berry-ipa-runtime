@@ -1,8 +1,10 @@
 // 多 Dylib 递归加载器（支持 LC_RPATH、@executable_path / @loader_path / @rpath 展开、
 // MH_DYLIB 导出符号索引与 __mod_init_func / __init_offsets C++ 静态构造器执行）
+#include "bir/diag.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,36 +83,64 @@ void register_exported_symbols(
 
 void run_macho_initializers(const std::vector<const Section64*>& all_sections, uint64_t text_vm, int64_t slide) {
     using InitFn = void (*)();
+    size_t init_idx = 0;
     for (const auto* s : all_sections) {
         uint32_t stype = s->flags & 0xffu;
         if (stype == 0x9u /* S_MOD_INIT_FUNC_POINTERS */ && s->size >= 8) {
             auto* fns = reinterpret_cast<InitFn*>(static_cast<int64_t>(s->addr) + slide);
             size_t n = (size_t)(s->size / 8u);
-            for (size_t i = 0; i < n; i++) if (fns[i]) fns[i]();
+            for (size_t i = 0; i < n; i++) {
+                if (fns[i]) {
+                    bir_diag_log(BIR_DIAG_INFO, "init", "call mod_init idx=%zu addr=0x%llx",
+                                 init_idx++, (unsigned long long)(uintptr_t)fns[i]);
+                    fns[i]();
+                }
+            }
         } else if (stype == 0x16u /* S_INIT_FUNC_OFFSETS (iOS 15+ 32位偏移) */ && s->size >= 4) {
             auto* offs = reinterpret_cast<const uint32_t*>(static_cast<int64_t>(s->addr) + slide);
             size_t n = (size_t)(s->size / 4u);
             for (size_t i = 0; i < n; i++) {
                 auto fn = reinterpret_cast<InitFn>(static_cast<int64_t>(text_vm + offs[i]) + slide);
+                bir_diag_log(BIR_DIAG_INFO, "init", "call init_offsets idx=%zu off=0x%x addr=0x%llx",
+                             init_idx++, (unsigned)offs[i], (unsigned long long)(uintptr_t)fn);
                 fn();
             }
         }
     }
+    bir_diag_log(BIR_DIAG_INFO, "init", "initializers finished count=%zu", init_idx);
 }
 
 bool load_bundled_dylib_recursive(
     const std::string& path, const std::string& exe_dir, const std::vector<std::string>& inherited_rpaths) {
     if (g_loaded_dylibs.count(path)) return true;
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "load start path=%s", path.c_str());
     int fd = open(path.c_str(), O_RDONLY);
-    if (fd < 0) return false;
+    if (fd < 0) {
+        bir_diag_log(BIR_DIAG_WARN, "dylib", "open failed path=%s errno=%d", path.c_str(), errno);
+        return false;
+    }
     struct stat st{};
-    if (fstat(fd, &st) != 0 || st.st_size < 32) { close(fd); return false; }
+    if (fstat(fd, &st) != 0 || st.st_size < 32) {
+        bir_diag_log(BIR_DIAG_WARN, "dylib", "fstat failed or too small path=%s", path.c_str());
+        close(fd);
+        return false;
+    }
     std::vector<uint8_t> raw((size_t)st.st_size);
-    if (read(fd, raw.data(), raw.size()) != (ssize_t)raw.size()) { close(fd); return false; }
+    if (read(fd, raw.data(), raw.size()) != (ssize_t)raw.size()) {
+        bir_diag_log(BIR_DIAG_WARN, "dylib", "read failed path=%s", path.c_str());
+        close(fd);
+        return false;
+    }
     close(fd);
 
     MachOInspection info = inspect_macho(raw.data(), raw.size());
-    if (!info.ok || info.is_encrypted) return false;
+    if (!info.ok || info.is_encrypted) {
+        bir_diag_log(BIR_DIAG_WARN, "dylib", "inspect failed path=%s err=%s encrypted=%d",
+                     path.c_str(), info.error.empty() ? "?" : info.error.c_str(), info.is_encrypted ? 1 : 0);
+        return false;
+    }
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "inspected path=%s slice_offset=%llu slice_size=%llu",
+                 path.c_str(), (unsigned long long)info.slice_offset, (unsigned long long)info.slice_size);
     g_loaded_dylibs.insert(path);
 
     const uint8_t* bin = raw.data() + info.slice_offset;
@@ -152,24 +182,40 @@ bool load_bundled_dylib_recursive(
         pos += lc->cmdsize;
     }
 
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "parsed path=%s segs=%zu deps=%zu rpaths=%zu syms=%u chained_sz=%u",
+                 path.c_str(), segs.size(), deps.size(), rpaths.size(), (unsigned)symtab.nsyms, chained_sz);
+
     // 先递归加载同包内嵌依赖 dylib
     std::string ldir = dirname_of(path);
     for (const auto& d : deps) {
         if (starts_with(d, "/System/") || starts_with(d, "/usr/lib/")) continue;
+        bool found = false;
         for (const auto& cand : expand_rpath_candidates(d, exe_dir, ldir, rpaths)) {
             if (access(cand.c_str(), R_OK) == 0) {
+                bir_diag_log(BIR_DIAG_INFO, "dylib", "dep path=%s -> %s", path.c_str(), cand.c_str());
                 load_bundled_dylib_recursive(cand, exe_dir, rpaths);
+                found = true;
                 break;
             }
         }
+        if (!found) bir_diag_log(BIR_DIAG_WARN, "dylib", "dep unresolved path=%s dep=%s", path.c_str(), d.c_str());
     }
 
-    if (min_vm >= max_vm) return false;
+    if (min_vm >= max_vm) {
+        bir_diag_log(BIR_DIAG_WARN, "dylib", "empty vm range path=%s", path.c_str());
+        return false;
+    }
     size_t psz = (size_t)sysconf(_SC_PAGESIZE);
     size_t mlen = ((size_t)(max_vm - min_vm) + psz - 1) & ~(psz - 1);
     void* base = mmap(nullptr, mlen, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED) return false;
+    if (base == MAP_FAILED) {
+        bir_diag_log(BIR_DIAG_ERROR, "dylib", "mmap failed path=%s len=%zu errno=%d", path.c_str(), mlen, errno);
+        return false;
+    }
     int64_t slide = reinterpret_cast<int64_t>(base) - static_cast<int64_t>(min_vm);
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "mapped path=%s base=0x%llx size=%zu slide=0x%llx",
+                 path.c_str(), (unsigned long long)(uintptr_t)base, mlen, (unsigned long long)slide);
+    bir_diag_register_module(base, mlen, path.c_str());
 
     for (const auto* seg : segs) {
         auto* dst = reinterpret_cast<uint8_t*>(static_cast<int64_t>(seg->vmaddr) + slide);
@@ -179,11 +225,18 @@ bool load_bundled_dylib_recursive(
     }
 
     register_exported_symbols(bin, ssz, symtab, slide);
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "exports registered path=%s", path.c_str());
     if (chained_sz > 0) {
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "fixups start path=%s chained_sz=%u", path.c_str(), chained_sz);
         apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide);
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "fixups done path=%s", path.c_str());
     }
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "objc sections start path=%s", path.c_str());
     register_macho_objc_sections(all_sects, slide);
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "objc sections done path=%s", path.c_str());
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "tlv init start path=%s", path.c_str());
     init_macho_tlv_sections(all_sects, slide);
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "tlv init done path=%s", path.c_str());
 
     for (const auto* seg : segs) {
         uintptr_t st_a = static_cast<uintptr_t>(static_cast<int64_t>(seg->vmaddr) + slide);
@@ -194,8 +247,11 @@ bool load_bundled_dylib_recursive(
         if (pr & PROT_EXEC) __builtin___clear_cache(reinterpret_cast<char*>(al), reinterpret_cast<char*>(al + l));
         mprotect(reinterpret_cast<void*>(al), l, pr);
     }
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "mprotect done path=%s", path.c_str());
 
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "initializers start path=%s", path.c_str());
     run_macho_initializers(all_sects, text_vm, slide);
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "initializers done path=%s", path.c_str());
     return true;
 }
 

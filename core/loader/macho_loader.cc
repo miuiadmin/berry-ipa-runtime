@@ -1,4 +1,5 @@
 // 真实 ARM64 Mach-O 64-bit / Fat 内存装载器与 dyld __got / __la_symbol_ptr 绑定器
+#include "bir/diag.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
 #include "bir/diag.h"
@@ -134,6 +135,11 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         pos += lc->cmdsize;
     }
 
+    bir_diag_log(BIR_DIAG_INFO, "loader",
+                 "parsed segs=%zu ptr_sects=%zu deps=%zu rpaths=%zu syms=%u chained_off=%u chained_sz=%u bind_sz=%u lazy_sz=%u",
+                 segs.size(), ptr_sects.size(), dylib_deps.size(), rpaths.size(), (unsigned)symtab.nsyms,
+                 chained_off, chained_sz, dyld_bind_sz, dyld_lazy_sz);
+
     if (info.entry_offset == 0 || min_vm >= max_vm) {
         fprintf(stderr, "[bir] missing LC_MAIN\n");
         bir_diag_log(BIR_DIAG_ERROR, "loader", "missing LC_MAIN or empty vm range entry_offset=%llu rc=16",
@@ -149,12 +155,16 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         std::string exe_dir = (slash == std::string::npos) ? "." : exe_path_str.substr(0, slash);
         for (const auto& dep : dylib_deps) {
             if (dep.compare(0, 8, "/System/") == 0 || dep.compare(0, 9, "/usr/lib/") == 0) continue;
+            bool found = false;
             for (const auto& cand : expand_rpath_candidates(dep, exe_dir, exe_dir, rpaths)) {
                 if (access(cand.c_str(), R_OK) == 0) {
+                    bir_diag_log(BIR_DIAG_INFO, "loader", "bundled dep=%s -> %s", dep.c_str(), cand.c_str());
                     if (load_bundled_dylib_recursive(cand, exe_dir, rpaths)) ++bundled_deps_loaded;
+                    found = true;
                     break;
                 }
             }
+            if (!found) bir_diag_log(BIR_DIAG_WARN, "loader", "bundled dep not found: %s", dep.c_str());
         }
     }
     bir_diag_log(BIR_DIAG_INFO, "loader", "bundled dylib preload scan done deps=%zu",
@@ -168,6 +178,9 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         return 17;
     }
     int64_t slide = reinterpret_cast<int64_t>(base) - static_cast<int64_t>(min_vm);
+    bir_diag_log(BIR_DIAG_INFO, "loader", "mapped main base=0x%llx len=%zu slide=0x%llx",
+                 (unsigned long long)(uintptr_t)base, map_len, (unsigned long long)slide);
+    bir_diag_register_module(base, map_len, path ? path : "(main)");
 
     for (const auto* seg : segs) {
         auto* dst = reinterpret_cast<uint8_t*>(static_cast<int64_t>(seg->vmaddr) + slide);
@@ -206,19 +219,29 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
     // 3b. 现代 Xcode LC_DYLD_CHAINED_FIXUPS（含 arm64e 去 PAC）与经典 LC_DYLD_INFO_ONLY 绑定
     size_t chained_rebased = 0, chained_bound = 0;
     if (chained_sz > 0) {
+        bir_diag_log(BIR_DIAG_INFO, "loader", "main fixups start chained_sz=%u", chained_sz);
         apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide,
                              &chained_rebased, &chained_bound);
+        bir_diag_log(BIR_DIAG_INFO, "loader", "main fixups done");
     }
-    if (dyld_bind_sz > 0) apply_dyld_info_binds(bin, ssz, dyld_bind_off, dyld_bind_sz, segs, slide);
+    if (dyld_bind_sz > 0) {
+        bir_diag_log(BIR_DIAG_INFO, "loader", "main dyld bind start size=%u", dyld_bind_sz);
+        apply_dyld_info_binds(bin, ssz, dyld_bind_off, dyld_bind_sz, segs, slide);
+        bir_diag_log(BIR_DIAG_INFO, "loader", "main dyld bind done");
+    }
     if (dyld_lazy_sz > 0) apply_dyld_info_binds(bin, ssz, dyld_lazy_off, dyld_lazy_sz, segs, slide);
     bir_diag_log(BIR_DIAG_INFO, "loader", "fixups chained=%zu binds=%u lazy=%u",
                  chained_rebased + chained_bound, dyld_bind_sz, dyld_lazy_sz);
 
     // 3c. 自动注册 Mach-O 内的 Objective-C 2.0 元数据节（__objc_selrefs / __objc_classlist / __objc_catlist / __cfstring）
+    bir_diag_log(BIR_DIAG_INFO, "loader", "main objc sections start sections=%zu", all_sects.size());
     register_macho_objc_sections(all_sects, slide);
+    bir_diag_log(BIR_DIAG_INFO, "loader", "main objc sections done");
 
     // 3d. 初始化 Mach-O Darwin TLV 节（S_THREAD_LOCAL_VARIABLES / __thread_data / __thread_bss）
+    bir_diag_log(BIR_DIAG_INFO, "loader", "main tlv init start");
     init_macho_tlv_sections(all_sects, slide);
+    bir_diag_log(BIR_DIAG_INFO, "loader", "main tlv init done");
 
     for (const auto* seg : segs) {
         uintptr_t st_addr = static_cast<uintptr_t>(static_cast<int64_t>(seg->vmaddr) + slide);
@@ -230,9 +253,11 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         }
         mprotect(reinterpret_cast<void*>(aligned), len, prot);
     }
+    bir_diag_log(BIR_DIAG_INFO, "loader", "main mprotect done");
 
     // 4b. 执行主二进制 __mod_init_func / __init_offsets 静态构造器，再进入 LC_MAIN
     bir_diag_log(BIR_DIAG_INFO, "loader", "running mod initializers sections=%zu", all_sects.size());
+    bir_diag_log(BIR_DIAG_INFO, "loader", "initializers start module=%s", path ? path : "(main)");
     run_macho_initializers(all_sects, text_vm, slide);
     bir_diag_log(BIR_DIAG_INFO, "loader", "initializers done");
 

@@ -20,5 +20,5 @@ extern "C" int bir_check_dyld_shared_cache_header(
 }
 
 extern "C" const char* bir_runtime_version(void) {
-    return "0.1.1-beta.3";
+    return "0.1.1-beta.4";
 }

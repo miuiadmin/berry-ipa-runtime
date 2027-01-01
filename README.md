@@ -32,7 +32,7 @@
 
 ## Verified CI & All 6 Native ARM64 CI Gates
 
-- **102/102 C++20 Unit Tests (`bir_unit_tests`, v0.1.1-beta.3)** passing cleanly under **`-Wall -Wextra -Werror`** across **x86_64 Linux**, **ARM64 Linux**, and **Android NDK 28.2 `aarch64`**.
+- **103/103 C++20 Unit Tests (`bir_unit_tests`, v0.1.1-beta.4)** passing cleanly under **`-Wall -Wextra -Werror`** across **x86_64 Linux**, **ARM64 Linux**, and **Android NDK 28.2 `aarch64`**.
 - **All 6 Native ARM64 CI Gates** executed end-to-end under unprivileged `nobody` in native ARM64 Docker (`tests/run-arm64-docker.sh`):
   1. **Console Mach-O (`tests/gen_macho_test.py`)**: Boots a real 64-bit ARM64 Mach-O binary via `bir`, exercising ARM64 `_objc_msgSend`, `NSString`, and `NSLog`.
   2. **2-Frame Interactive `UIButton` Touch + `CgBI` (`tools/build-demo-ipa.py` + `tests/test_uikit_host_loopback.cc`)**: Packages `BerryUIKitDemo.ipa`, decodes Apple `CgBI` PNG assets, renders Frame 1, injects a synthetic `UIButton` touch callback, and verifies Frame 2 host pixels.
@@ -45,7 +45,7 @@
 
 | Milestones | Subsystem | Directory | v1.0.0 GA Clean-Room Coverage |
 |---|---|---|---|
-| **M0, M17** | Core Build & Wine-like `bir` CLI | `core/cli/`, `CMakeLists.txt` | `libbir_core.a` static engine, `-Wall -Wextra -Werror` (x86_64 / ARM64 Linux / Android NDK 28.2 aarch64), 16 KB page alignment, `bir info` / `install` / `run <path.ipa\|path.macho>`, 102/102 unit tests + 7 ARM64 CI gates |
+| **M0, M17** | Core Build & Wine-like `bir` CLI | `core/cli/`, `CMakeLists.txt` | `libbir_core.a` static engine, `-Wall -Wextra -Werror` (x86_64 / ARM64 Linux / Android NDK 28.2 aarch64), 16 KB page alignment, `bir info` / `install` / `run <path.ipa\|path.macho>`, 103/103 unit tests + 7 ARM64 CI gates |
 | **M1–M2** | IPA Pipeline & Containers | `core/ipa/` | Safe `ZipReader` (Zip-Slip & bounds checks), RFC 1951 raw `Inflate`, `bplist00` + XML `Info.plist`, Apple `CgBI` (`BGRA → RGBA` + un-premultiply) PNG decoder, Mach-O / FairPlay `cryptid` inspector, `SpaceStore` multi-space sandbox |
 | **M3–M4, M15–M16, M21** | Modern Xcode Mach-O / Multi-Dylib / `libdyld` | `core/loader/` | 64-bit Mach-O & Fat Universal loader, `LC_DYLD_CHAINED_FIXUPS` (arm64 + arm64e PAC strip), `LC_DYLD_INFO_ONLY`, recursive `@rpath` multi-dylib loader, `__mod_init_func`, `libdyld` + Wine relay stubs (`BIR_STUB_MISSING`), optional `dyld_shared_cache` indexer |
 | **M5, M13, M15** | Darwin XNU Kernel, `libSystem` & GCD | `core/kernel/` | ARM64 `svc #0x80` syscall dispatcher + Carry-flag signal trap, sandbox path remapping, `O_*`/`MAP_*`/`errno` ABI translation, Darwin `libSystem` ABI (`___error`, `___*_chk`, `os_unfair_lock`), Mach IPC, GCD (`libdispatch`) with Apple Blocks |
