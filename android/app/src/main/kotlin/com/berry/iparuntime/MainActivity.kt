@@ -1,20 +1,18 @@
 package com.berry.iparuntime
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.view.Surface
 import android.widget.Toast
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
-import java.io.File
-import java.util.concurrent.Executors
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,14 +36,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PhoneIphone
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,8 +67,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,8 +79,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.berry.iparuntime.ui.AppAuditSheet
 import com.berry.iparuntime.ui.AppAuditUiData
+import com.berry.iparuntime.ui.AppLocaleHelper
 import com.berry.iparuntime.ui.BerryMaterialTheme
-import com.berry.iparuntime.ui.RuntimeDiagnosticsSheet
+import java.io.File
+import java.util.concurrent.Executors
 
 object BirNative {
     val loaded: Boolean = runCatching { System.loadLibrary("bir_android"); true }.getOrDefault(false)
@@ -115,21 +117,29 @@ data class AppUiItem(
 
 /**
  * 极薄 Material Design 3 Expressive + Monet 动态取色 Android 宿主壳：
- * 遵循 docs/ui-design.md 规范；所有 .ipa 解析、安装与执行全部交由 C++20 `core/`（BirNative）完成。
+ * - 默认简体中文，支持全屏设置页一键切换语言；
+ * - 应用图标与主卡片统一采用 Berry 3 浏览器同款白底深蓝线稿莓果标识；
+ * - 所有 .ipa 解析、安装与执行全部交由 C++20 `core/`（BirNative）完成。
  */
 class MainActivity : ComponentActivity() {
     private val io = Executors.newSingleThreadExecutor()
     private var activeSpaceIdState by mutableStateOf("default")
     private var appsState by mutableStateOf<List<AppUiItem>>(emptyList())
+    private var appliedLanguage: String = AppLocaleHelper.LANG_ZH_CN
 
     private val pickIpa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) handleImportIpa(uri)
     }
 
-    private val pickBase = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            Toast.makeText(this, "iOS base queued for space $activeSpaceIdState", Toast.LENGTH_SHORT).show()
+    private val openSettingsLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // 如果用户在全屏设置页切换了语言，立即重建主界面刷新文案
+        if (AppLocaleHelper.getLanguage(this) != appliedLanguage) {
+            recreate()
         }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleHelper.wrapContext(newBase))
     }
 
     private fun reloadApps(spaceId: String) {
@@ -156,7 +166,8 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (msg.startsWith("OK|")) {
                     reloadApps(sid)
-                    Toast.makeText(this, "Installed ${msg.split('|').getOrNull(2) ?: "IPA"}", Toast.LENGTH_SHORT).show()
+                    val appLabel = msg.split('|').getOrNull(2) ?: "IPA"
+                    Toast.makeText(this, getString(R.string.installed_toast, appLabel), Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(this, msg.removePrefix("ERR|"), Toast.LENGTH_LONG).show()
                 }
@@ -167,26 +178,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        appliedLanguage = AppLocaleHelper.getLanguage(this)
+        if (BirNative.loaded) {
+            BirNative.setStubMissing(AppLocaleHelper.getStubMissing(this))
+        }
         reloadApps(activeSpaceIdState)
 
         val coreVersion = if (BirNative.loaded) BirNative.version() else "1.2.0-ios-wine"
-        val gpuName = if (BirNative.loaded) {
-            runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Software")
-        } else {
-            "Vulkan / Software"
-        }
         val defaultLabel = getString(R.string.default_space)
 
         setContent {
             BerryMaterialTheme {
                 SpaceHomeScreen(
                     coreVersion = coreVersion,
-                    gpuName = gpuName,
-                    initialSpaces = remember { listOf(SpaceUiItem("default", defaultLabel)) },
+                    initialSpaces = remember(defaultLabel) { listOf(SpaceUiItem("default", defaultLabel)) },
                     apps = appsState,
                     onSpaceChanged = { sid -> activeSpaceIdState = sid; reloadApps(sid) },
                     onImportIpa = { pickIpa.launch(arrayOf("*/*")) },
-                    onImportBase = { pickBase.launch(arrayOf("*/*")) },
+                    onOpenSettings = {
+                        openSettingsLauncher.launch(
+                            Intent(this, SettingsActivity::class.java).apply {
+                                putExtra(SettingsActivity.EXTRA_SPACE_ID, activeSpaceIdState)
+                            },
+                        )
+                    },
                     onClearAppData = { app, sid ->
                         if (BirNative.loaded) BirNative.clearAppData(filesDir.absolutePath, sid, app.bundleId)
                         reloadApps(sid)
@@ -214,22 +229,19 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SpaceHomeScreen(
     coreVersion: String,
-    gpuName: String,
     initialSpaces: List<SpaceUiItem>,
     apps: List<AppUiItem>,
     onSpaceChanged: (String) -> Unit,
     onImportIpa: () -> Unit,
-    onImportBase: () -> Unit,
+    onOpenSettings: () -> Unit,
     onClearAppData: (AppUiItem, String) -> Unit,
     onUninstallApp: (AppUiItem, String) -> Unit,
     onLaunchApp: (AppUiItem, String) -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val context = LocalContext.current
-    var spaces by remember { mutableStateOf(initialSpaces) }
+    var spaces by remember(initialSpaces) { mutableStateOf(initialSpaces) }
     var activeSpaceId by remember { mutableStateOf(initialSpaces.first().id) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
-    var stubMissingEnabled by remember { mutableStateOf(false) }
     var managingApp by remember { mutableStateOf<AppUiItem?>(null) }
     var auditData by remember { mutableStateOf<AppAuditUiData?>(null) }
 
@@ -239,17 +251,15 @@ private fun SpaceHomeScreen(
         topBar = {
             LargeTopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.app_name),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
                 actions = {
-                    IconButton(onClick = { showSettingsSheet = true }) {
+                    IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.settings_title))
                     }
                 },
@@ -275,7 +285,7 @@ private fun SpaceHomeScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
-            // M3 Tonal 运行时状态概览卡片
+            // M3 Tonal 运行时状态概览卡片（使用 Berry 3 同款白底深蓝线稿莓果标志）
             Card(
                 shape = MaterialTheme.shapes.large,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -289,13 +299,14 @@ private fun SpaceHomeScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                            .padding(5.dp),
                     ) {
-                        Icon(
-                            Icons.Rounded.Memory,
+                        Image(
+                            painter = painterResource(R.drawable.ic_berry_mark),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                     Spacer(Modifier.width(14.dp))
@@ -339,7 +350,7 @@ private fun SpaceHomeScreen(
                     selected = false,
                     onClick = {
                         val idx = spaces.size + 1
-                        val ns = SpaceUiItem("space-$idx", "Space $idx")
+                        val ns = SpaceUiItem("space-$idx", context.getString(R.string.space_indexed, idx))
                         spaces = spaces + ns
                         activeSpaceId = ns.id
                         onSpaceChanged(ns.id)
@@ -448,21 +459,6 @@ private fun SpaceHomeScreen(
         }
     }
 
-    // M3 Expressive 运行时诊断与 Wine Relay Inspector ModalBottomSheet
-    if (showSettingsSheet) {
-        RuntimeDiagnosticsSheet(
-            coreVersion = coreVersion,
-            gpuName = gpuName,
-            stubMissingEnabled = stubMissingEnabled,
-            onToggleStubMissing = { enabled ->
-                stubMissingEnabled = enabled
-                if (BirNative.loaded) BirNative.setStubMissing(enabled)
-            },
-            onImportBase = onImportBase,
-            onDismiss = { showSettingsSheet = false },
-        )
-    }
-
     // M3 应用长按管理 ModalBottomSheet
     managingApp?.let { app ->
         ModalBottomSheet(
@@ -525,7 +521,7 @@ private fun SpaceHomeScreen(
                 ) {
                     Icon(Icons.Rounded.FactCheck, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Audit Compatibility")
+                    Text(stringResource(R.string.audit_compat))
                 }
                 FilledTonalButton(
                     onClick = { onClearAppData(app, activeSpaceId); managingApp = null },

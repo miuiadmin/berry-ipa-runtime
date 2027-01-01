@@ -23,13 +23,18 @@
 ## 3. 页面信息架构
 
 ### 3.1 虚拟空间桌面（`MainActivity`）
-1. **顶部 `LargeTopAppBar`**（`exitUntilCollapsedScrollBehavior`）：标题「Berry IPA Runtime」，右侧设置图标按钮（打开设置 `ModalBottomSheet`）；
-2. **紧凑 Tonal 状态卡**：一行清晰呈现 iOS Wine 引擎版本、GPU 后端（Adreno/Mali Vulkan 或软渲染）、当前空间应用数与可选 iOS 底座状态；
+1. **顶部 `LargeTopAppBar`**（`exitUntilCollapsedScrollBehavior`）：标题「Berry IPA Runtime」，右侧设置图标按钮（进入**独立全屏设置页 `SettingsActivity`**，禁止悬浮抽屉）；
+2. **紧凑 Tonal 状态卡**：展示 Berry 3 浏览器同款纯白底深蓝线稿莓果徽标、iOS Wine 引擎版本与当前渲染后端；
 3. **横向空间切换 `FilterChip` 栏**：一键切换默认空间 / 克隆空间 + 末尾「+ 新建空间」胶囊；
-4. **4 列自适应应用桌面网格**：真实 `.ipa` 图标（经 C++ `CgBI` 还原）+ 本地化名称，单击启动全屏会话，长按呼出**应用管理 `ModalBottomSheet`**（查看 Bundle ID / iOS 版本 / 架构、清除容器数据、卸载）；
+4. **4 列自适应应用桌面网格**：真实 `.ipa` 图标（经 C++ `CgBI` 还原）+ 本地化名称，单击启动全屏会话，长按呼出**应用管理 `ModalBottomSheet`**（查看 Bundle ID / iOS 版本 / 架构、兼容性审计、清除容器数据、卸载）；
 5. **空态引导卡**：空间为空时展示简洁 M3 Tonal 空态卡片，引导点击右下角 `ExtendedFloatingActionButton`（「导入 IPA」）。
 
-### 3.2 全屏应用会话（`AppSessionActivity`）
+### 3.2 全屏设置页（`SettingsActivity`）
+- **独立全屏页面**（`enableEdgeToEdge()` + `LargeTopAppBar` + 返回导航 + 分组 `24.dp` Tonal 卡片），严禁以悬浮弹窗或 `ModalBottomSheet` 呈现；
+- **默认简体中文 + 多语言切换**：首分组提供 M3 `SingleChoiceSegmentedButtonRow`（**简体中文** / **繁體中文** / **English**），一键切换即时生效并同步刷新主页面；
+- 同步承载 iOS Wine 运行时状态、Wine 缺失符号诊断桩开关（`BIR_STUB_MISSING`）、可选 iOS 系统底座导入与 Berry 3 同款品牌关于卡片。
+
+### 3.3 全屏应用会话（`AppSessionActivity`）
 - 真正沉浸式 `enableEdgeToEdge()` 全屏 `SurfaceView`；
 - 启动过渡遮罩采用 M3 Tonal 背景 + 应用图标 + `LinearProgressIndicator`（`StrokeCap.Round`），首帧到达 `ASurfaceControl` 后 Spring 淡出；
 - 系统返回手势直接映射至 iOS 应用退出/返回，平稳退回虚拟空间桌面。

@@ -1,5 +1,6 @@
 package com.berry.iparuntime
 
+import android.content.Context
 import android.os.Bundle
 import android.view.Choreographer
 import android.view.MotionEvent
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.berry.iparuntime.ui.AppLocaleHelper
 import com.berry.iparuntime.ui.BerryMaterialTheme
 import com.berry.iparuntime.ui.SensorBridge
 import java.io.File
@@ -80,6 +82,10 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var baseFrames = 0L
     private var vsyncActive = false
     private var sensorBridge: SensorBridge? = null
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleHelper.wrapContext(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,7 +117,7 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
         setContent {
             BerryMaterialTheme {
                 var showKeyboardSheet by remember { mutableStateOf(false) }
-                val isZh = remember { Locale.getDefault().language.equals("zh", ignoreCase = true) }
+                val isZh = remember { AppLocaleHelper.getLanguage(this@AppSessionActivity).startsWith("zh") }
 
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
                     AndroidView(
