@@ -260,6 +260,13 @@ int darwin_UIApplicationMain(int, char**, void*, void* delegate_name) {
         auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
         if (void* dcls = getCls ? getCls(cname) : nullptr) {
             void* del = objc_alloc_object(static_cast<ObjcClass*>(dcls));
+            if (del) {
+                if (void* init_imp = bir_objc_lookup_imp(del, "init")) {
+                    using InitFn = void* (*)(void*, const char*);
+                    void* inited = reinterpret_cast<InitFn>(init_imp)(del, "init");
+                    if (inited) del = inited;
+                }
+            }
             if (void* imp = bir_objc_lookup_imp(del, "application:didFinishLaunchingWithOptions:")) {
                 reinterpret_cast<int (*)(void*, const char*, void*, void*)>(imp)(
                     del, "application:didFinishLaunchingWithOptions:", g_shared_app, nullptr);

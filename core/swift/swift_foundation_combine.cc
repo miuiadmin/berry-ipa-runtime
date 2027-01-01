@@ -492,15 +492,38 @@ void init_nominal_descriptor(StructuralEntry& entry, const std::string& sym, siz
     write_u32(d, 128u, 0u);  // NumFields
 }
 
-void init_metadata_buffer(StructuralEntry& entry, const std::string& sym, size_t suffix_len) {
-    uint64_t kind = metadata_kind_from_symbol(sym, suffix_len);
-    write_u64(entry.metadata, 0, kind);
-    // Value witness table pointer 位于第 2 个 word（结构体/枚举元数据近似布局）
-    write_u64(entry.metadata, 8,
-              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.vwt)));
-    // 自指针 descriptor（便于部分运行时反射）
-    write_u64(entry.metadata, 16,
-              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.descriptor)));
+// ---- Swift ABI 值见证表桩：metadata[-1] 指向该表，slot 0x38=storeEnumTagSinglePayload ----
+void* sfc_vwt_copy_stub(void* dest, void*, const void*) { return dest; }
+void  sfc_vwt_destroy_stub(void*, const void*) {}
+uint32_t sfc_vwt_get_tag_stub(const void*, uint32_t, const void*) { return 0u; }
+void  sfc_vwt_store_tag_stub(void*, uint32_t, uint32_t, const void*) {}
+
+// 返回 metadata 地址点（Swift ABI：metadata[-1] = VWT 指针）
+uint8_t* init_metadata_buffer(StructuralEntry& entry, const std::string& sym, size_t suffix_len) {
+    const uint64_t kind = metadata_kind_from_symbol(sym, suffix_len);
+    uint8_t* m = entry.metadata + 8u;
+    // VWT 指针位于 metadata[-8]
+    write_u64(entry.metadata, 0, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.vwt)));
+    // metadata 地址点：kind, descriptor
+    write_u64(m, 0, kind);
+    write_u64(m, 8, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry.descriptor)));
+
+    uint8_t* v = entry.vwt;
+    std::memset(v, 0, sizeof(entry.vwt));
+    write_u64(v, 0x00u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_copy_stub)));
+    write_u64(v, 0x08u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_destroy_stub)));
+    write_u64(v, 0x10u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_copy_stub)));
+    write_u64(v, 0x18u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_copy_stub)));
+    write_u64(v, 0x20u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_copy_stub)));
+    write_u64(v, 0x28u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_copy_stub)));
+    write_u64(v, 0x30u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_get_tag_stub)));
+    write_u64(v, 0x38u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_store_tag_stub)));
+    const uint64_t sz = (kind == 0u) ? 8ull : 16ull;
+    write_u64(v, 0x40u, sz);
+    write_u64(v, 0x48u, sz);
+    write_u32(v, 0x50u, 7u);
+    write_u32(v, 0x54u, 0u);
+    return m;
 }
 
 void* resolve_structural(const std::string& sym) {
@@ -524,8 +547,8 @@ void* resolve_structural(const std::string& sym) {
     StructuralEntry* entry = get_or_create_entry_locked(sym);
     switch (kind) {
         case Kind::Ma: {
-            init_metadata_buffer(*entry, sym, suffix_len);
-            g_metadata_ptrs.insert(entry->metadata);
+            uint8_t* meta = init_metadata_buffer(*entry, sym, suffix_len);
+            g_metadata_ptrs.insert(meta);
             auto it = g_meta_slot_index.find(sym);
             size_t idx = 0u;
             if (it != g_meta_slot_index.end()) {
@@ -537,14 +560,14 @@ void* resolve_structural(const std::string& sym) {
                 // 槽位耗尽：复用 0 号槽（仍然返回稳定可调用 thunk）
                 idx = 0u;
             }
-            g_meta_thunk_slots[idx].metadata = entry->metadata;
+            g_meta_thunk_slots[idx].metadata = meta;
             return reinterpret_cast<void*>(g_meta_thunk_table[idx]);
         }
         case Kind::Mf:
         case Kind::Mm: {
-            init_metadata_buffer(*entry, sym, suffix_len);
-            g_metadata_ptrs.insert(entry->metadata);
-            return entry->metadata;
+            uint8_t* meta = init_metadata_buffer(*entry, sym, suffix_len);
+            g_metadata_ptrs.insert(meta);
+            return meta;
         }
         case Kind::Mn: {
             init_nominal_descriptor(*entry, sym, suffix_len);
@@ -552,8 +575,8 @@ void* resolve_structural(const std::string& sym) {
         }
         case Kind::Nominal: {
             init_nominal_descriptor(*entry, sym, suffix_len);
-            init_metadata_buffer(*entry, sym, suffix_len);
-            g_metadata_ptrs.insert(entry->metadata);
+            uint8_t* meta = init_metadata_buffer(*entry, sym, suffix_len);
+            g_metadata_ptrs.insert(meta);
             return entry->descriptor;
         }
         case Kind::Wv:

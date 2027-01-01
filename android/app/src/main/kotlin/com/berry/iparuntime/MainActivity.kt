@@ -222,7 +222,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.4"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.5"
         val defaultLabel = getString(R.string.default_space)
 
         setContent {

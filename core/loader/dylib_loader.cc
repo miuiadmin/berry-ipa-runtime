@@ -110,6 +110,66 @@ void run_macho_initializers(const std::vector<const Section64*>& all_sections, u
     bir_diag_log(BIR_DIAG_INFO, "init", "initializers finished count=%zu", init_idx);
 }
 
+uint64_t read_uleb_local(const uint8_t*& p, const uint8_t* end) {
+    uint64_t r = 0;
+    int shift = 0;
+    while (p < end) {
+        uint8_t b = *p++;
+        r |= uint64_t(b & 0x7fu) << shift;
+        if ((b & 0x80u) == 0) break;
+        shift += 7;
+        if (shift >= 64) break;
+    }
+    return r;
+}
+
+// 解析 LC_DYLD_INFO_ONLY.export / LC_DYLD_EXPORTS_TRIE 导出树（Swift/发布版框架的 Swift 符号常只在导出树里）
+void register_export_trie_symbols(
+    const uint8_t* bin, size_t ssz, uint32_t export_off, uint32_t export_size,
+    uint64_t image_base_vm, int64_t slide) {
+    if (!bin || export_size == 0 || export_off >= ssz || export_off + export_size > ssz) return;
+    const uint8_t* trie = bin + export_off;
+    const uint8_t* trie_end = trie + export_size;
+    struct Frame { uint32_t node_off; std::string prefix; };
+    std::vector<Frame> stack;
+    stack.push_back({0u, std::string()});
+    size_t added = 0;
+    while (!stack.empty()) {
+        Frame f = std::move(stack.back());
+        stack.pop_back();
+        if (f.node_off >= export_size) continue;
+        const uint8_t* p = trie + f.node_off;
+        uint64_t term_size = read_uleb_local(p, trie_end);
+        if (term_size > (uint64_t)(trie_end - p)) continue;
+        const uint8_t* term_end = p + (size_t)term_size;
+        if (term_size > 0 && !f.prefix.empty()) {
+            const uint8_t* tp = p;
+            uint64_t flags = read_uleb_local(tp, term_end);
+            if ((flags & 0x08u) == 0) { // 非 re-export
+                uint64_t val = read_uleb_local(tp, term_end);
+                std::string clean = f.prefix;
+                if (!clean.empty() && clean[0] == '_') clean.erase(0, 1);
+                void* addr = reinterpret_cast<void*>(static_cast<int64_t>(image_base_vm + val) + slide);
+                g_exported_syms[clean] = addr;
+                added++;
+            }
+        }
+        p = term_end;
+        if (p >= trie_end) continue;
+        uint8_t child_count = *p++;
+        for (uint8_t i = 0; i < child_count && p < trie_end; ++i) {
+            const char* edge = reinterpret_cast<const char*>(p);
+            while (p < trie_end && *p) p++;
+            if (p >= trie_end) break;
+            std::string label(edge, (size_t)(p - reinterpret_cast<const uint8_t*>(edge)));
+            p++;
+            uint64_t child_off = read_uleb_local(p, trie_end);
+            if (child_off < export_size) stack.push_back({(uint32_t)child_off, f.prefix + label});
+        }
+    }
+    bir_diag_log(BIR_DIAG_INFO, "dylib", "export trie registered=%zu", added);
+}
+
 bool load_bundled_dylib_recursive(
     const std::string& path, const std::string& exe_dir, const std::vector<std::string>& inherited_rpaths) {
     if (g_loaded_dylibs.count(path)) return true;
@@ -150,9 +210,13 @@ bool load_bundled_dylib_recursive(
     std::vector<std::string> rpaths = inherited_rpaths;
     std::vector<std::string> deps;
     std::vector<const SegmentCommand64*> segs;
+    std::vector<const SegmentCommand64*> dyld_segs;
     std::vector<const Section64*> all_sects;
     SymtabCommand symtab{};
     uint32_t chained_off = 0, chained_sz = 0;
+    uint32_t rebase_off = 0, rebase_sz = 0, bind_off = 0, bind_sz = 0;
+    uint32_t weak_bind_off = 0, weak_bind_sz = 0, lazy_bind_off = 0, lazy_bind_sz = 0;
+    uint32_t export_off = 0, export_sz = 0;
     uint64_t min_vm = UINT64_MAX, max_vm = 0, text_vm = 0;
 
     size_t pos = sizeof(MachHeader64);
@@ -168,8 +232,17 @@ bool load_bundled_dylib_recursive(
         } else if (lc->cmd == kLcSymtab) memcpy(&symtab, lc, sizeof(symtab));
         else if (lc->cmd == kLcDyldChainedFixup && lc->cmdsize >= 16) {
             memcpy(&chained_off, bin + pos + 8, 4); memcpy(&chained_sz, bin + pos + 12, 4);
+        } else if ((lc->cmd == kLcDyldInfoOnly || lc->cmd == 0x22u) && lc->cmdsize >= 48) {
+            memcpy(&rebase_off, bin + pos + 8, 4); memcpy(&rebase_sz, bin + pos + 12, 4);
+            memcpy(&bind_off, bin + pos + 16, 4); memcpy(&bind_sz, bin + pos + 20, 4);
+            memcpy(&weak_bind_off, bin + pos + 24, 4); memcpy(&weak_bind_sz, bin + pos + 28, 4);
+            memcpy(&lazy_bind_off, bin + pos + 32, 4); memcpy(&lazy_bind_sz, bin + pos + 36, 4);
+            memcpy(&export_off, bin + pos + 40, 4); memcpy(&export_sz, bin + pos + 44, 4);
+        } else if (lc->cmd == 0x80000033u /* LC_DYLD_EXPORTS_TRIE */ && lc->cmdsize >= 16) {
+            memcpy(&export_off, bin + pos + 8, 4); memcpy(&export_sz, bin + pos + 12, 4);
         } else if (lc->cmd == kLcSegment64) {
             auto* seg = reinterpret_cast<const SegmentCommand64*>(lc);
+            dyld_segs.push_back(seg);
             if (strcmp(seg->segname, "__PAGEZERO") != 0 && seg->vmsize > 0) {
                 if (seg->vmaddr < min_vm) min_vm = seg->vmaddr;
                 if (seg->vmaddr + seg->vmsize > max_vm) max_vm = seg->vmaddr + seg->vmsize;
@@ -182,8 +255,10 @@ bool load_bundled_dylib_recursive(
         pos += lc->cmdsize;
     }
 
-    bir_diag_log(BIR_DIAG_INFO, "dylib", "parsed path=%s segs=%zu deps=%zu rpaths=%zu syms=%u chained_sz=%u",
-                 path.c_str(), segs.size(), deps.size(), rpaths.size(), (unsigned)symtab.nsyms, chained_sz);
+    bir_diag_log(BIR_DIAG_INFO, "dylib",
+                 "parsed path=%s segs=%zu deps=%zu rpaths=%zu syms=%u chained_sz=%u rebase_sz=%u bind_sz=%u weak_sz=%u lazy_sz=%u",
+                 path.c_str(), segs.size(), deps.size(), rpaths.size(), (unsigned)symtab.nsyms,
+                 chained_sz, rebase_sz, bind_sz, weak_bind_sz, lazy_bind_sz);
 
     // 先递归加载同包内嵌依赖 dylib
     std::string ldir = dirname_of(path);
@@ -225,11 +300,34 @@ bool load_bundled_dylib_recursive(
     }
 
     register_exported_symbols(bin, ssz, symtab, slide);
+    if (export_sz > 0) {
+        register_export_trie_symbols(bin, ssz, export_off, export_sz, min_vm, slide);
+    }
     bir_diag_log(BIR_DIAG_INFO, "dylib", "exports registered path=%s", path.c_str());
+    if (rebase_sz > 0) {
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "rebases start path=%s size=%u", path.c_str(), rebase_sz);
+        apply_dyld_info_rebases(bin, ssz, rebase_off, rebase_sz, dyld_segs, slide);
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "rebases done path=%s", path.c_str());
+    }
     if (chained_sz > 0) {
         bir_diag_log(BIR_DIAG_INFO, "dylib", "fixups start path=%s chained_sz=%u", path.c_str(), chained_sz);
         apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide);
         bir_diag_log(BIR_DIAG_INFO, "dylib", "fixups done path=%s", path.c_str());
+    }
+    if (bind_sz > 0) {
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "binds start path=%s size=%u", path.c_str(), bind_sz);
+        apply_dyld_info_binds(bin, ssz, bind_off, bind_sz, dyld_segs, slide, false);
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "binds done path=%s", path.c_str());
+    }
+    if (weak_bind_sz > 0) {
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "weak binds start path=%s size=%u", path.c_str(), weak_bind_sz);
+        apply_dyld_info_binds(bin, ssz, weak_bind_off, weak_bind_sz, dyld_segs, slide, false);
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "weak binds done path=%s", path.c_str());
+    }
+    if (lazy_bind_sz > 0) {
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "lazy binds start path=%s size=%u", path.c_str(), lazy_bind_sz);
+        apply_dyld_info_binds(bin, ssz, lazy_bind_off, lazy_bind_sz, dyld_segs, slide, true);
+        bir_diag_log(BIR_DIAG_INFO, "dylib", "lazy binds done path=%s", path.c_str());
     }
     bir_diag_log(BIR_DIAG_INFO, "dylib", "objc sections start path=%s", path.c_str());
     register_macho_objc_sections(all_sects, slide);

@@ -29,6 +29,7 @@ set(BIR_CORE_SOURCES
     core/kernel/darwin_syscalls.cc
     core/kernel/darwin_signal_trap.cc
     core/kernel/darwin_libc_ext.cc
+    core/kernel/darwin_libc_fallback.cc
     core/kernel/darwin_stdio_stat.cc
     core/kernel/darwin_cxx_xml_iconv.cc
     core/kernel/darwin_net_kqueue.cc
@@ -95,8 +96,10 @@ target_include_directories(bir_core PUBLIC core/include)
 target_compile_options(bir_core PRIVATE -Wall -Wextra -fno-exceptions -fno-rtti)
 
 if(ANDROID)
-    target_link_libraries(bir_core PUBLIC aaudio)
+    target_link_libraries(bir_core PUBLIC aaudio m)
     target_link_options(bir_core INTERFACE -Wl,-z,max-page-size=16384)
+else()
+    target_link_libraries(bir_core PUBLIC m)
 endif()
 
 if(BIR_BUILD_CLI)

@@ -104,6 +104,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_darwin_symbol(s)) return p;
     if (void* p = bir_resolve_libc_ext_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_libc_ext_symbol(s)) return p;
+    if (void* p = bir_resolve_host_libc_symbol(s)) return p;
 
     const char* stub_missing = getenv("BIR_STUB_MISSING");
     if (stub_missing && strcmp(stub_missing, "1") == 0) {

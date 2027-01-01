@@ -79,6 +79,14 @@ void objc_init_runtime() {
 
 void* objc_get_class(const char* name) { return darwin_objc_getClass(name); }
 
+ObjcClass* objc_class_from_pointer(void* ptr) {
+    if (!ptr) return nullptr;
+    for (auto& kv : g_classes) {
+        if (kv.second == ptr) return kv.second;
+    }
+    return nullptr;
+}
+
 ObjcClass* objc_register_builtin_class(const char* name, ObjcClass* super, size_t extra) {
     auto it = g_classes.find(name);
     if (it != g_classes.end()) return it->second;

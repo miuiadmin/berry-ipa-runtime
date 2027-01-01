@@ -42,6 +42,7 @@ struct BirViewObj   {
 
 void objc_init_runtime();
 void* objc_get_class(const char* name);
+ObjcClass* objc_class_from_pointer(void* ptr);
 ObjcClass* objc_register_builtin_class(const char* name, ObjcClass* super, size_t extra = 0);
 void objc_add_instance_method(ObjcClass* cls, const char* sel, void* imp);
 void objc_add_class_method(ObjcClass* cls, const char* sel, void* imp);
@@ -145,6 +146,7 @@ void* bir_resolve_darwin_fs_symbol(const char* sym);
 void* bir_resolve_kqueue_net_symbol(const char* sym);
 int   bir_kqueue_close(int kq);
 void* bir_resolve_libc_ext_symbol(const char* sym);
+void* bir_resolve_host_libc_symbol(const char* sym);
 void* bir_resolve_syslibs_symbol(const char* sym);
 void* bir_resolve_mach_symbol(const char* sym);
 void* bir_resolve_dispatch_symbol(const char* sym);

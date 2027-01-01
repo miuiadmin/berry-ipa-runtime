@@ -3672,8 +3672,8 @@ int main() {
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.4\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.5\"");
     }
 
     // 75. M22 Full 75-Test Milestone Completeness Verification
@@ -3684,7 +3684,7 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0,
+              strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0,
               "M22 completeness gate verified");
     }
 
@@ -4023,7 +4023,7 @@ int main() {
 
     // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
               getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
               getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
               getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
@@ -4453,13 +4453,13 @@ int main() {
 
         void* proxyDict = copyProxy();
         CHECK(proxyDict != nullptr, "CFNetworkCopySystemProxySettings returned dictionary");
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.4\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.5\"");
     }
 
     // 85. v1.2.0 Full 85/85 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
               getCls("NSURLSessionWebSocketTask") &&
               getCls("NSURLSessionWebSocketMessage") &&
               getCls("CGImageSource") &&
@@ -4668,9 +4668,9 @@ int main() {
               "[[UIScreen mainScreen] scale] == 3.0");
     }
 
-    // 90. v0.1.1-beta.4 Full 90/90 C++20 iOS Wine Core Completeness Gate
+    // 90. v0.1.1-beta.5 Full 90/90 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_NETunnelProviderManager") != nullptr &&
               bir_resolve_symbol("_OBJC_METACLASS_$_NSObject") != nullptr &&
@@ -4686,7 +4686,7 @@ int main() {
               bir_resolve_symbol("__availability_version_check") != nullptr &&
               bir_resolve_symbol("_SecRandomCopyBytes") != nullptr &&
               bir_resolve_symbol("_NSCocoaErrorDomain") != nullptr,
-              "v0.1.1-beta.4 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.5 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
     }
 
     // 91. v1.4.0 SwiftUI -> UIKit Bridge (Text / Color / Image / Stack / Modifier / HostingController)
@@ -4774,8 +4774,8 @@ int main() {
         struct TestSwiftArrayPair { void* arrayObj; void* elemPtr; };
         struct TestMetaResponse { const void* value; size_t state; };
 
-        CHECK(bir::swift_stdlib_mangled_concrete_count() == 22,
-              "swift_stdlib_mangled_concrete_count() == 22");
+        CHECK(bir::swift_stdlib_mangled_concrete_count() == 24,
+              "swift_stdlib_mangled_concrete_count() == 24");
         CHECK(bir_resolve_symbol("_$sSS5countSivg") != nullptr &&
               bir_resolve_symbol("_$sSS7isEmptySbvg") != nullptr &&
               bir_resolve_symbol("_$sSS6appendyySSF") != nullptr &&
@@ -5199,10 +5199,10 @@ int main() {
               "stdlib protocol witness tables stable across repeated resolution");
     }
 
-    // 96. v0.1.1-beta.4 Full 96/96 C++20 iOS Wine Core Completeness Gate
+    // 96. v0.1.1-beta.5 Full 96/96 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0 &&
-              bir::swift_stdlib_mangled_concrete_count() == 22 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 24 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir::objc_get_class("_UIHostingView") != nullptr &&
               bir_resolve_symbol("_$s7SwiftUI5ColorVN") != nullptr &&
@@ -5227,7 +5227,7 @@ int main() {
               bir_resolve_symbol("_$s2os6LoggerV9subsystem8categoryACSS_SStcfC") != nullptr &&
               bir_resolve_symbol("_$sST") != nullptr &&
               bir_resolve_symbol("_$sSlSgWP") != nullptr,
-              "v0.1.1-beta.4 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.5 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
     }
 
     // 97. M27 Staged IPA Installer Progress (install_ipa_into_space_ex + IpaInstallProgressCallback)
@@ -5326,7 +5326,7 @@ int main() {
         (void)system(rm98.c_str());
     }
 
-    // 99. M27 Garbage IPA Rejected With ZIP_INVALID + v0.1.1-beta.4 Final 99/99 Completeness Gate
+    // 99. M27 Garbage IPA Rejected With ZIP_INVALID + v0.1.1-beta.5 Final 99/99 Completeness Gate
     {
         std::string base99 = "/tmp/bir_ipa_garbage_" + std::to_string(getpid());
         std::string ipa99 = base99 + ".ipa";
@@ -5351,14 +5351,14 @@ int main() {
         std::string rm99 = "rm -rf " + base99;
         (void)system(rm99.c_str());
 
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.4\"");
-        CHECK(bir::swift_stdlib_mangled_concrete_count() == 22 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.5\"");
+        CHECK(bir::swift_stdlib_mangled_concrete_count() == 24 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir_resolve_symbol("_$s7SwiftUI5ColorVN") != nullptr &&
               bir_resolve_symbol("_$sSSWV") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
-              "v0.1.1-beta.4 final completeness gate verified (99/99 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.5 final completeness gate verified (99/99 C++20 iOS Wine core unit tests)");
     }
 
 
@@ -5421,7 +5421,7 @@ int main() {
         (void)system(rm100.c_str());
     }
 
-    // 101. M27.2 Streaming Inflate + Fat Mach-O arm64 Slice + v0.1.1-beta.4 Final 101/101 Completeness Gate
+    // 101. M27.2 Streaming Inflate + Fat Mach-O arm64 Slice + v0.1.1-beta.5 Final 101/101 Completeness Gate
     {
         const uint8_t fixed_hello[] = {0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}; // deflate("Hello")
         struct StreamCap { std::string data; };
@@ -5462,15 +5462,15 @@ int main() {
         CHECK(tmi.ok && tmi.slice_offset == 0 && tmi.min_ios == "17.2",
               "inspect_macho_thin parses thin arm64 macho");
 
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0 &&
-              bir::swift_stdlib_mangled_concrete_count() == 22 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 24 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir_resolve_symbol("_$sSSWV") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
-              "v0.1.1-beta.4 final completeness gate verified (101/101 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.5 final completeness gate verified (101/101 C++20 iOS Wine core unit tests)");
     }
 
-    // 102. M28 Native Diagnostics Log + Tail + Session End + v0.1.1-beta.4 Final 102/102 Completeness Gate
+    // 102. M28 Native Diagnostics Log + Tail + Session End + v0.1.1-beta.5 Final 102/102 Completeness Gate
     {
         std::string diagLogPath = "/tmp/bir_diag_test_" + std::to_string(getpid()) + ".log";
         bir_diag_init(diagLogPath.c_str());
@@ -5497,16 +5497,16 @@ int main() {
               "bir_diag_session_end appends exit_code=0 line to tail");
         unlink(diagLogPath.c_str());
 
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0 &&
-              bir::swift_stdlib_mangled_concrete_count() == 22 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 24 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir_resolve_symbol("_$sSSWV") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
-              "v0.1.1-beta.4 final completeness gate verified (102/102 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.5 final completeness gate verified (102/102 C++20 iOS Wine core unit tests)");
     }
 
 
-    // 103. M28.1 Native Crash Handler + Module Mapping + v0.1.1-beta.4 Final 103/103 Completeness Gate
+    // 103. M28.1 Native Crash Handler + Module Mapping + v0.1.1-beta.5 Final 103/103 Completeness Gate
     {
         std::string base103 = "/tmp/bir_diag_crash_" + std::to_string(getpid());
         std::string log103 = base103 + ".log";
@@ -5539,14 +5539,231 @@ int main() {
         unlink(log103.c_str());
         unlink(crash103.c_str());
 
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.4") == 0 &&
-              bir::swift_stdlib_mangled_concrete_count() == 22 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 24 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir_resolve_symbol("_$sSSWV") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
-              "v0.1.1-beta.4 final completeness gate verified (103/103 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.5 final completeness gate verified (103/103 C++20 iOS Wine core unit tests)");
     }
 
-    printf("[bir_unit_tests] ALL 103 M27 v0.1.1-beta.4 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 104. M29.1 Swift 6 relative mangled metadata + class field offset vector + Foundation VWT + Array/Dictionary + host libc fallback
+    {
+        CHECK(bir_resolve_host_libc_symbol("time") != nullptr,
+              "host libc fallback resolves whitelisted time()");
+        CHECK(bir_resolve_host_libc_symbol("system") == nullptr,
+              "host libc fallback refuses non-whitelisted system()");
+
+        // 经典 LC_DYLD_INFO_ONLY rebase/bind（含 __PAGEZERO 段索引对齐 + lazy 流多条目）
+        {
+            alignas(16) std::vector<uint8_t> segData(64, 0);
+            uint64_t rawPtr = 0x1234ull;
+            memcpy(segData.data(), &rawPtr, 8);
+            bir::SegmentCommand64 pageZero{};
+            memset(pageZero.segname, 0, sizeof(pageZero.segname));
+            strcpy(pageZero.segname, "__PAGEZERO");
+            pageZero.vmaddr = 0; pageZero.vmsize = 0x100000000ull;
+            bir::SegmentCommand64 dataSeg{};
+            memset(dataSeg.segname, 0, sizeof(dataSeg.segname));
+            strcpy(dataSeg.segname, "__DATA");
+            const uint64_t fakeSlide = 0x200000000ull;
+            dataSeg.vmaddr = reinterpret_cast<uint64_t>(segData.data()) - fakeSlide;
+            dataSeg.vmsize = segData.size();
+            std::vector<const bir::SegmentCommand64*> dyldSegs{&pageZero, &dataSeg};
+
+            // rebase: SET_TYPE pointer, SET_SEGMENT 1 off=0, DO_REBASE 1, DONE
+            std::vector<uint8_t> rebaseStream{0x11, 0x21, 0x00, 0x51, 0x00};
+            bir::apply_dyld_info_rebases(rebaseStream.data(), rebaseStream.size(),
+                                         0, (uint32_t)rebaseStream.size(), dyldSegs,
+                                         (int64_t)fakeSlide);
+            uint64_t rebasedPtr = 0;
+            memcpy(&rebasedPtr, segData.data(), 8);
+            CHECK(rebasedPtr == rawPtr + fakeSlide,
+                  "dyld_info rebase respects __PAGEZERO segment index and adds slide");
+
+            // bind: SET_SYMBOL _OBJC_CLASS_$_UIView, SET_SEGMENT 1 off=8, DO_BIND, DONE
+            std::vector<uint8_t> bindStream;
+            bindStream.push_back(0x11);
+            bindStream.push_back(0x40);
+            const char* bindName = "_OBJC_CLASS_$_UIView";
+            bindStream.insert(bindStream.end(), bindName, bindName + strlen(bindName) + 1);
+            bindStream.push_back(0x51);
+            bindStream.push_back(0x71); bindStream.push_back(0x08);
+            bindStream.push_back(0x90);
+            bindStream.push_back(0x00);
+            bir::apply_dyld_info_binds(bindStream.data(), bindStream.size(),
+                                       0, (uint32_t)bindStream.size(), dyldSegs,
+                                       (int64_t)fakeSlide, false);
+            uint64_t boundPtr = 0;
+            memcpy(&boundPtr, segData.data() + 8, 8);
+            CHECK(boundPtr == reinterpret_cast<uint64_t>(bir_resolve_symbol(bindName)),
+                  "dyld_info bind resolves ObjC class symbol at segment index 1");
+
+            // lazy stream: two entries separated by DONE
+            std::vector<uint8_t> lazyStream;
+            lazyStream.push_back(0x40);
+            lazyStream.insert(lazyStream.end(), bindName, bindName + strlen(bindName) + 1);
+            lazyStream.push_back(0x71); lazyStream.push_back(0x10);
+            lazyStream.push_back(0x90); lazyStream.push_back(0x00);
+            lazyStream.push_back(0x40);
+            lazyStream.insert(lazyStream.end(), bindName, bindName + strlen(bindName) + 1);
+            lazyStream.push_back(0x71); lazyStream.push_back(0x18);
+            lazyStream.push_back(0x90); lazyStream.push_back(0x00);
+            bir::apply_dyld_info_binds(lazyStream.data(), lazyStream.size(),
+                                       0, (uint32_t)lazyStream.size(), dyldSegs,
+                                       (int64_t)fakeSlide, true);
+            uint64_t lazy0 = 0, lazy1 = 0;
+            memcpy(&lazy0, segData.data() + 16, 8);
+            memcpy(&lazy1, segData.data() + 24, 8);
+            CHECK(lazy0 == reinterpret_cast<uint64_t>(bir_resolve_symbol(bindName)) &&
+                  lazy1 == lazy0,
+                  "dyld_info lazy bind stream processes entries after DONE");
+        }
+
+        void* nsObjClass = bir::objc_get_class("NSObject");
+        CHECK(nsObjClass != nullptr &&
+              bir::objc_class_from_pointer(nsObjClass) == static_cast<bir::ObjcClass*>(nsObjClass),
+              "objc_class_from_pointer recognizes registered runtime class pointer");
+        CHECK(bir::objc_class_from_pointer(reinterpret_cast<void*>(0x1234)) == nullptr,
+              "objc_class_from_pointer rejects non-class pointer");
+
+        // Foundation URL metadata accessor must return Swift ABI metadata with VWT at metadata[-8]
+        struct MetaResp { const void* value; size_t state; };
+        void* urlMaSym = bir_resolve_symbol("_$s10Foundation3URLVMa");
+        CHECK(urlMaSym != nullptr, "Foundation URL metadata accessor resolved");
+        auto urlMaFn = reinterpret_cast<MetaResp (*)()>(urlMaSym);
+        MetaResp urlMeta = urlMaFn();
+        CHECK(urlMeta.value != nullptr && urlMeta.state == 0u,
+              "Foundation URL metadata accessor returns (metadata, complete)");
+        const void* urlVwt = *reinterpret_cast<const void* const*>(
+            static_cast<const uint8_t*>(urlMeta.value) - 8u);
+        CHECK(urlVwt != nullptr, "Foundation metadata[-8] points to ValueWitnessTable");
+        const void* urlStoreTag = *reinterpret_cast<const void* const*>(
+            static_cast<const uint8_t*>(urlVwt) + 0x38u);
+        CHECK(urlStoreTag != nullptr, "Foundation VWT slot 0x38 storeEnumTagSinglePayload populated");
+
+        // Swift.GetTypeByMangledNameInContext: plain Bool metadata + Swift 6 relative symbolic class metadata
+        using GetTypeFn = const void* (*)(const char*, size_t, const void*, const void* const*);
+        void* getTypeSym = bir_resolve_symbol("_swift_getTypeByMangledNameInContext");
+        CHECK(getTypeSym != nullptr, "swift_getTypeByMangledNameInContext resolved");
+        auto getTypeFn = reinterpret_cast<GetTypeFn>(getTypeSym);
+        const void* boolMeta = getTypeFn("Sb", 2u, nullptr, nullptr);
+        CHECK(boolMeta != nullptr, "plain mangled Bool metadata resolved");
+        const void* boolVwt = *reinterpret_cast<const void* const*>(
+            static_cast<const uint8_t*>(boolMeta) - 8u);
+        CHECK(boolVwt != nullptr, "Bool metadata[-8] VWT pointer valid");
+
+        alignas(16) uint8_t desc104[256] = {};
+        uint32_t flags104 = 0x800000d0u; // ContextDescriptorFlags: class (kind 0x10)
+        memcpy(desc104, &flags104, 4);
+        int32_t fieldsRel104 = 0x70; // desc+0x10+0x70 = desc+0x80
+        memcpy(desc104 + 0x10, &fieldsRel104, 4);
+        uint32_t numFields104 = 1, fovWords104 = 0x0c; // field offset vector at metadata+0x60
+        memcpy(desc104 + 0x24, &numFields104, 4);
+        memcpy(desc104 + 0x28, &fovWords104, 4);
+        // FieldDescriptor at desc+0x80
+        int32_t fdMtypeRel = 0, fdSuperRel = 0;
+        memcpy(desc104 + 0x80, &fdMtypeRel, 4);
+        memcpy(desc104 + 0x84, &fdSuperRel, 4);
+        uint16_t fdKind = 1, fdRecSize = 12;
+        memcpy(desc104 + 0x88, &fdKind, 2);
+        memcpy(desc104 + 0x8a, &fdRecSize, 2);
+        memcpy(desc104 + 0x8c, &numFields104, 4);
+        // Field record at desc+0x90: type "Sb" at desc+0xa0, name "v" at desc+0xa8
+        int32_t recFlags = 2, typeRel = 0x0c, nameRel = 0x10;
+        memcpy(desc104 + 0x90, &recFlags, 4);
+        memcpy(desc104 + 0x94, &typeRel, 4);
+        memcpy(desc104 + 0x98, &nameRel, 4);
+        memcpy(desc104 + 0xa0, "Sb", 3);
+        memcpy(desc104 + 0xa8, "v", 2);
+
+        const void* descSlot = desc104;
+        uint8_t relName[16] = {};
+        relName[0] = 0x02; // Swift 6 symbolic reference tag
+        int32_t relOff = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&descSlot) -
+                                               reinterpret_cast<uintptr_t>(relName + 1));
+        memcpy(relName + 1, &relOff, 4);
+        memcpy(relName + 5, "ySbG", 4);
+        const void* clsMeta = getTypeFn(reinterpret_cast<const char*>(relName), 9u, nullptr, nullptr);
+        CHECK(clsMeta != nullptr, "relative symbolic mangled class metadata resolved");
+        CHECK(getTypeFn(reinterpret_cast<const char*>(relName), 9u, nullptr, nullptr) == clsMeta,
+              "relative symbolic class metadata cached");
+        const void* clsVwt = *reinterpret_cast<const void* const*>(
+            static_cast<const uint8_t*>(clsMeta) - 8u);
+        CHECK(clsVwt != nullptr, "synthesized class metadata[-8] VWT valid");
+        const void* genArg = *reinterpret_cast<const void* const*>(
+            static_cast<const uint8_t*>(clsMeta) + 0x50u);
+        CHECK(genArg == boolMeta, "generic arg metadata stored at class metadata+0x50");
+        uint64_t fieldOff = *reinterpret_cast<const uint64_t*>(
+            static_cast<const uint8_t*>(clsMeta) + 0x60u);
+        CHECK(fieldOff == 0x10u, "class field offset vector populated at metadata+0x60");
+
+        struct AllocPair { void* array; void* ptr; };
+        void* allocSym = bir_resolve_symbol("_$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ");
+        CHECK(allocSym != nullptr, "Array._allocateUninitialized resolved");
+        auto allocFn = reinterpret_cast<AllocPair (*)(int64_t, const void*)>(allocSym);
+        AllocPair emptyArr = allocFn(0, nullptr);
+        CHECK(emptyArr.array != nullptr && emptyArr.ptr == nullptr,
+              "Array._allocateUninitialized(0) returns empty array singleton");
+        AllocPair arr4 = allocFn(4, boolMeta);
+        CHECK(arr4.array != nullptr && arr4.ptr != nullptr,
+              "Array._allocateUninitialized(4) allocates storage and buffer");
+        void* arrCountSym = bir_resolve_symbol("_$sSa5countSivg");
+        CHECK(arrCountSym != nullptr, "Array.count resolved");
+        auto arrCountFn = reinterpret_cast<int64_t (*)(const void*)>(arrCountSym);
+        CHECK(arrCountFn(arr4.array) == 4, "Array._allocateUninitialized sets count");
+
+        void* dictLitSym = bir_resolve_symbol("_$sSD17dictionaryLiteralSDyxq_Gx_q_td_tcfC");
+        CHECK(dictLitSym != nullptr, "Dictionary.init(dictionaryLiteral:) resolved");
+        auto dictLitFn = reinterpret_cast<void* (*)(void*, void*, void*, void*, void*, void*)>(dictLitSym);
+        CHECK(dictLitFn(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr) != nullptr,
+              "Dictionary.init(dictionaryLiteral:) returns empty dictionary singleton");
+    }
+
+    // 105. M29.2 Crash module smallest-range mapping + v0.1.1-beta.5 Final 105/105 Completeness Gate
+    {
+        std::string base105 = "/tmp/bir_diag_overlap_" + std::to_string(getpid());
+        std::string log105 = base105 + ".log";
+        std::string crash105 = log105 + ".crash";
+        pid_t pid = fork();
+        CHECK(pid >= 0, "fork for overlapping module mapping test");
+        if (pid == 0) {
+            bir_diag_init(log105.c_str());
+            bir_diag_install_crash_handlers();
+            uintptr_t fnAddr = reinterpret_cast<uintptr_t>(&diag_crash_probe_fn);
+            uintptr_t innerBase = fnAddr & ~uintptr_t(0xfff);
+            bir_diag_register_module(reinterpret_cast<const void*>(innerBase - 0x1000), 0x9000, "outer-module");
+            bir_diag_register_module(reinterpret_cast<const void*>(innerBase), 0x4000, "inner-module");
+            if (!bir_diag_is_module_address(reinterpret_cast<const void*>(fnAddr))) _exit(2);
+            diag_crash_probe_fn();
+            _exit(0);
+        }
+        int status105 = 0;
+        CHECK(waitpid(pid, &status105, 0) == pid, "waitpid overlap crash child");
+        CHECK(WIFEXITED(status105) && WEXITSTATUS(status105) == 139,
+              "overlap crash child exits 128+SIGSEGV");
+        std::ifstream cf(crash105);
+        CHECK(cf.good(), "overlap crash report created");
+        std::string content((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        const size_t pcpos = content.find("pc_module: ");
+        CHECK(pcpos != std::string::npos, "overlap crash report has pc_module");
+        const size_t lineEnd = content.find('\n', pcpos);
+        const std::string pcLine = content.substr(pcpos, lineEnd - pcpos);
+        CHECK(pcLine.find("inner-module") != std::string::npos,
+              "crash module lookup chooses smallest containing module");
+        unlink(log105.c_str());
+        unlink(crash105.c_str());
+
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.5") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 24 &&
+              bir::objc_get_class("UIHostingController") != nullptr &&
+              bir_resolve_symbol("_$sSSWV") != nullptr &&
+              bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr &&
+              bir_resolve_symbol("_$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ") != nullptr &&
+              bir_resolve_symbol("_$sSD17dictionaryLiteralSDyxq_Gx_q_td_tcfC") != nullptr,
+              "v0.1.1-beta.5 final completeness gate verified (105/105 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 105 M29 v0.1.1-beta.5 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

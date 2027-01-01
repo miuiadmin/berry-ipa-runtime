@@ -2,6 +2,7 @@
 // 覆盖空集合单例锚点、_swift_FORCE_LOAD_$_* 链接锚点、Box/Error/Array 值见证、
 // 计数缩放 ARC / Weak / Unowned、泛型/不透明/关联/函数/元组 Metadata、动态类型转换、
 // 单/多负载 Enum 布局与标签编解码、KeyPath、Continuation/Coroutine/Task 并发运行时与 CSPRNG。
+#include "bir/diag.h"
 #include "bir/objc.h"
 
 #include <fcntl.h>
@@ -154,8 +155,13 @@ struct alignas(16) SwiftFullMetadata {
     const void*                   generic_arg0;
     uint32_t                      flags;
     uint32_t                      reserved;
+    // Swift ABI 扩展区：metadata 地址点 = 结构内 0x08，故 abi_extra[0] = metadata+0x20。
+    // 泛型实参元数据在 metadata+0x50（abi_extra+0x30）；字段偏移向量位置由类描述符给出。
+    uint8_t                       abi_extra[0x100];
     SwiftValueWitnessTable        owned_vwt;
 };
+static_assert(offsetof(SwiftFullMetadata, abi_extra) == 0x28u,
+              "abi_extra must start at metadata + 0x20");
 
 struct alignas(16) SwiftMetatypeMetadataRecord {
     const SwiftValueWitnessTable* value_witnesses;
@@ -450,6 +456,7 @@ SwiftFullMetadata* alloc_managed_full_metadata(uintptr_t kind,
     full->kind            = kind;
     full->descriptor      = descriptor;
     full->generic_arg0    = arg0;
+    *reinterpret_cast<const void**>(full->abi_extra + 0x30u) = arg0;
     return full;
 }
 
@@ -485,6 +492,16 @@ void ensure_empty_singletons_initialized() {
         g_empty_set_singleton.header.refcount.store(kImmortalRefcount, std::memory_order_release);
         memset(g_empty_set_singleton.zero_payload, 0, sizeof(g_empty_set_singleton.zero_payload));
     });
+}
+
+void* empty_array_storage_addr() {
+    ensure_empty_singletons_initialized();
+    return &g_empty_array_storage;
+}
+
+void* empty_dictionary_storage_addr() {
+    ensure_empty_singletons_initialized();
+    return &g_empty_dictionary_singleton;
 }
 
 // ============================================================================
@@ -1460,8 +1477,155 @@ const void* rt_swift_getTypeByMangledNameInContext(const char* type_name_start,
     if (!type_name_start || type_name_length == 0u || type_name_length > 65536u) {
         return builtin_singleton_metadata(0u);
     }
-    const std::string mangled(type_name_start, type_name_length);
     const void* arg0 = generic_args ? generic_args[0] : nullptr;
+
+    // Swift 6 相对封装名（__swift5_typeref 中的 symbolic reference）：
+    // [0x02][int32 相对偏移 -> GOT 槽（值为类型描述符指针）][余下为标准 mangling 后缀，如 ySbG]
+    if (type_name_length >= 5 && static_cast<unsigned char>(type_name_start[0]) == 0x02u) {
+        int32_t rel = 0;
+        memcpy(&rel, type_name_start + 1, sizeof(rel));
+        const uint8_t* cell_addr = reinterpret_cast<const uint8_t*>(type_name_start) + 1 + rel;
+        const void* target = nullptr;
+        memcpy(&target, cell_addr, sizeof(target));
+        const char* suffix = type_name_start + 5;
+        const size_t suffix_len = type_name_length - 5u;
+
+        const void* generic0 = arg0;
+        if (!generic0 && suffix_len >= 3u && suffix[0] == 'y' && suffix[suffix_len - 1u] == 'G') {
+            const char* arg_start = suffix + 1;
+            const size_t arg_len = suffix_len - 2u;
+            generic0 = rt_swift_getTypeByMangledNameInContext(
+                arg_start, arg_len, context, nullptr);
+        }
+
+        uint32_t desc_flags = 0u;
+        if (target) memcpy(&desc_flags, target, sizeof(desc_flags));
+        uintptr_t kind = kMetadataKindStruct;
+        const uint32_t desc_kind = desc_flags & 0x1Fu;
+        if (desc_kind == 0x10u) kind = kMetadataKindClass;
+        else if (desc_kind == 0x12u) kind = kMetadataKindEnum;
+        else if (desc_kind == 0x11u) kind = kMetadataKindStruct;
+
+        std::string cache_key("rel:");
+        append_raw_u64(cache_key, reinterpret_cast<uintptr_t>(target));
+        append_raw_u64(cache_key, reinterpret_cast<uintptr_t>(generic0));
+        append_raw_u64(cache_key, static_cast<uint64_t>(kind));
+        {
+            std::lock_guard<std::mutex> lk(g_full_meta_mu);
+            auto it = g_mangled_type_cache.find(cache_key);
+            if (it != g_mangled_type_cache.end()) return it->second;
+        }
+        SwiftFullMetadata* full = alloc_managed_full_metadata(
+            kind, target, generic0, sizeof(void*), sizeof(void*),
+            static_cast<uint32_t>(alignof(void*) - 1u), 0x100u);
+        if (!full) return builtin_singleton_metadata(0u);
+
+        // 解析字段类型布局：tag 0x01/0x02 为相对/间接类型描述符引用，其余为内联 mangling。
+        auto field_type_layout = [&](const char* type_ptr, size_t& out_size, size_t& out_align) {
+            out_size = sizeof(void*);
+            out_align = alignof(void*);
+            if (!type_ptr) return;
+            const uint8_t* tp = reinterpret_cast<const uint8_t*>(type_ptr);
+            const uint8_t tag = tp[0];
+            if (tag == 0x01u || tag == 0x02u) {
+                int32_t rel = 0;
+                memcpy(&rel, tp + 1, sizeof(rel));
+                const uint8_t* slot = tp + 1 + rel;
+                const void* fdesc = nullptr;
+                if (tag == 0x01u) {
+                    fdesc = slot;
+                } else {
+                    memcpy(&fdesc, slot, sizeof(fdesc));
+                }
+                if (!fdesc) return;
+                uint32_t fflags = 0u;
+                memcpy(&fflags, fdesc, sizeof(fflags));
+                const uint32_t fkind = fflags & 0x1Fu;
+                const int32_t name_rel = *reinterpret_cast<const int32_t*>(
+                    static_cast<const uint8_t*>(fdesc) + 8);
+                const char* fname = reinterpret_cast<const char*>(
+                    static_cast<const uint8_t*>(fdesc) + 8) + name_rel;
+                if (fkind == 0x11u) { // struct
+                    if (fname && strstr(fname, "opaque_pthread_mutex_t")) {
+                        out_size = 64u; out_align = 8u;
+                    } else if (fname && strstr(fname, "opaque_pthread_cond_t")) {
+                        out_size = 48u; out_align = 8u;
+                    } else {
+                        out_size = sizeof(void*); out_align = alignof(void*);
+                    }
+                } else if (fkind == 0x03u) { // protocol existential
+                    out_size = 40u; out_align = 8u;
+                } else {
+                    out_size = sizeof(void*); out_align = alignof(void*);
+                }
+                return;
+            }
+            if (strcmp(type_ptr, "Sb") == 0 || strcmp(type_ptr, "s4BoolV") == 0) {
+                out_size = 1u; out_align = 1u; return;
+            }
+            if (strstr(type_ptr, "yyyyc") || strcmp(type_ptr, "yycSg") == 0) {
+                out_size = 16u; out_align = 8u; return;
+            }
+            if (strcmp(type_ptr, "xSg") == 0 || strcmp(type_ptr, "SbSg") == 0) {
+                // Optional<T>：T 为 Bool 时走单字节额外居民，否则按 T 大小+对齐估算
+                size_t arg_size = sizeof(void*);
+                if (generic0 && reinterpret_cast<uintptr_t>(generic0) >= 0x10000u) {
+                    const void* const* gm = static_cast<const void* const*>(generic0);
+                    const void* vwt = gm[-1];
+                    if (vwt && reinterpret_cast<uintptr_t>(vwt) >= 0x10000u) {
+                        const SwiftTypeLayout* lay = reinterpret_cast<const SwiftTypeLayout*>(
+                            static_cast<const uint8_t*>(vwt) + 0x40u);
+                        if (lay->size > 0u && lay->size <= 4096u) arg_size = lay->size;
+                    }
+                }
+                out_size = arg_size;
+                out_align = (arg_size <= 1u) ? 1u : 8u;
+                return;
+            }
+        };
+
+        // 按类描述符的字段偏移向量位置写入每字段偏移（Swift 对象头 16 字节起）。
+        if (target) {
+            const uint8_t* desc = static_cast<const uint8_t*>(target);
+            uint32_t num_fields = 0u, field_off_words = 0u;
+            memcpy(&num_fields, desc + 0x24, sizeof(num_fields));
+            memcpy(&field_off_words, desc + 0x28, sizeof(field_off_words));
+            int32_t fields_rel = 0;
+            memcpy(&fields_rel, desc + 0x10, sizeof(fields_rel));
+            const uint8_t* fields = desc + 0x10 + fields_rel;
+            uint16_t rec_size = 0u;
+            memcpy(&rec_size, fields + 10, sizeof(rec_size));
+            if (rec_size >= 12u && num_fields > 0u && num_fields <= 24u &&
+                field_off_words >= 10u) {
+                size_t offset = sizeof(void*) * 2u;
+                for (uint32_t i = 0u; i < num_fields; ++i) {
+                    const uint8_t* rec = fields + 16u + static_cast<size_t>(i) * rec_size;
+                    int32_t type_rel = 0;
+                    memcpy(&type_rel, rec + 4, sizeof(type_rel));
+                    const char* type_name = reinterpret_cast<const char*>(rec + 4) + type_rel;
+                    size_t f_size = sizeof(void*), f_align = alignof(void*);
+                    field_type_layout(type_name, f_size, f_align);
+                    offset = (offset + f_align - 1u) & ~(f_align - 1u);
+                    const size_t meta_off = static_cast<size_t>(field_off_words) * sizeof(void*) +
+                                            static_cast<size_t>(i) * sizeof(void*);
+                    if (meta_off >= 0x20u && meta_off + sizeof(void*) <= 0x20u + sizeof(full->abi_extra)) {
+                        uint64_t val = static_cast<uint64_t>(offset);
+                        memcpy(full->abi_extra + (meta_off - 0x20u), &val, sizeof(val));
+                    }
+                    offset += f_size;
+                }
+            }
+        }
+        const void* addr_point = &full->kind;
+        {
+            std::lock_guard<std::mutex> lk(g_full_meta_mu);
+            g_mangled_type_cache[cache_key] = addr_point;
+            g_managed_metadata.insert(addr_point);
+        }
+        return addr_point;
+    }
+
+    const std::string mangled(type_name_start, type_name_length);
 
     std::string cache_key = mangled;
     cache_key.push_back('\0');
@@ -2434,6 +2598,14 @@ void rt_swift_stdlib_random(void* buf, intptr_t nbytes) {
 // ============================================================================
 // 统一符号解析入口（支持可选前导 '_' / '__'）
 // ============================================================================
+
+extern "C" void* bir_swift_empty_array_storage() {
+    return bir::empty_array_storage_addr();
+}
+
+extern "C" void* bir_swift_empty_dictionary_storage() {
+    return bir::empty_dictionary_storage_addr();
+}
 
 extern "C" void* bir_resolve_swift_full_symbol(const char* sym) {
     if (!sym || sym[0] == '\0') return nullptr;

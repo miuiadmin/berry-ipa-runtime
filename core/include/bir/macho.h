@@ -75,10 +75,18 @@ bool apply_chained_fixups(
     uint8_t* image_base, uint64_t text_vm, int64_t slide,
     size_t* out_rebased = nullptr, size_t* out_bound = nullptr);
 
+// 经典 LC_DYLD_INFO_ONLY 的 rebase 字节码（指针内部重定位 +slide，兼容 iOS 12–14 旧式 dylib/主程序）
+void apply_dyld_info_rebases(
+    const uint8_t* bin, size_t slice_sz,
+    uint32_t rebase_off, uint32_t rebase_size,
+    const std::vector<const SegmentCommand64*>& segs, int64_t slide);
+
+// 经典 LC_DYLD_INFO_ONLY 的 bind / weak_bind / lazy_bind 字节码；lazy_stream=true 时遇 DONE 继续处理下一条目
 void apply_dyld_info_binds(
     const uint8_t* bin, size_t slice_sz,
     uint32_t bind_off, uint32_t bind_size,
-    const std::vector<const SegmentCommand64*>& segs, int64_t slide);
+    const std::vector<const SegmentCommand64*>& segs, int64_t slide,
+    bool lazy_stream = false);
 
 void register_macho_objc_sections(
     const std::vector<const Section64*>& all_sections, int64_t slide);

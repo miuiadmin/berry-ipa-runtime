@@ -458,8 +458,11 @@ struct alignas(16) SwiftFullMetadata {
     const void*                   generic_arg0;
     uint32_t                      flags;
     uint32_t                      reserved;
+    uint8_t                       abi_extra[0x100];
     SwiftValueWitnessTable        owned_vwt;
 };
+static_assert(offsetof(SwiftFullMetadata, abi_extra) == 0x28u,
+              "abi_extra must start at metadata + 0x20");
 
 struct SwiftWitnessTableRecord {
     static constexpr size_t kSlotCount = 32u;
@@ -640,6 +643,7 @@ SwiftMetadataResponse rt_swift_getGenericMetadata(size_t,
     full->kind            = kMetadataKindStruct;
     full->descriptor      = description;
     full->generic_arg0    = arg0;
+    *reinterpret_cast<const void**>(full->abi_extra + 0x30u) = arg0;
 
     const void* addr_point = &full->kind;
     g_generic_metadata[key] = full;

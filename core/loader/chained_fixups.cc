@@ -1,5 +1,6 @@
 // Apple LC_DYLD_CHAINED_FIXUPS (iOS 13.4+ / Xcode 12+ 默认格式) 与 LC_DYLD_INFO_ONLY 解析器：
 // 支持 arm64 (DYLD_CHAINED_PTR_64 / 64_OFFSET) 与 arm64e (去 PAC 指针认证位) 的 rebase + bind！
+#include "bir/diag.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
 
@@ -245,11 +246,81 @@ bool apply_chained_fixups(
     return true;
 }
 
-// 兼容 iOS 12–14 经典 LC_DYLD_INFO_ONLY 字节码（BIND / LAZY_BIND）
+// 经典 LC_DYLD_INFO_ONLY REBASE 字节码（iOS 12–14 旧式二进制内部指针重定位）
+void apply_dyld_info_rebases(
+    const uint8_t* bin, size_t slice_sz,
+    uint32_t rebase_off, uint32_t rebase_size,
+    const std::vector<const SegmentCommand64*>& segs, int64_t slide) {
+    if (!bin || rebase_size == 0 || rebase_off + rebase_size > slice_sz) return;
+    const uint8_t* p = bin + rebase_off;
+    const uint8_t* end = p + rebase_size;
+
+    uint32_t seg_idx = 0;
+    uint64_t seg_off = 0;
+    uint32_t rebase_type = 1; // 1 = pointer
+    size_t done = 0;
+
+    auto do_rebase = [&]() {
+        if (seg_idx < segs.size() && rebase_type == 1) {
+            auto* slot = reinterpret_cast<uint64_t*>(static_cast<int64_t>(segs[seg_idx]->vmaddr + seg_off) + slide);
+            uint64_t v = *slot;
+            if (v != 0) *slot = v + (uint64_t)slide;
+        }
+        done++;
+    };
+
+    while (p < end) {
+        uint8_t byte = *p++;
+        uint8_t op = byte & 0xF0u;
+        uint8_t imm = byte & 0x0Fu;
+        switch (op) {
+            case 0x00 /* REBASE_OPCODE_DONE */:
+                bir_diag_log(BIR_DIAG_INFO, "dyld_info", "rebases applied count=%zu", done);
+                return;
+            case 0x10 /* SET_TYPE_IMM */:
+                rebase_type = imm;
+                break;
+            case 0x20 /* SET_SEGMENT_AND_OFFSET_ULEB */:
+                seg_idx = imm;
+                seg_off = read_uleb128(p, end);
+                break;
+            case 0x30 /* ADD_ADDR_ULEB */:
+                seg_off += read_uleb128(p, end);
+                break;
+            case 0x40 /* ADD_ADDR_IMM_SCALED */:
+                seg_off += (uint64_t)imm * 8u;
+                break;
+            case 0x50 /* DO_REBASE_IMM_TIMES */:
+                for (uint32_t i = 0; i < imm; i++) { do_rebase(); seg_off += 8u; }
+                break;
+            case 0x60 /* DO_REBASE_ULEB_TIMES */: {
+                uint64_t cnt = read_uleb128(p, end);
+                for (uint64_t i = 0; i < cnt; i++) { do_rebase(); seg_off += 8u; }
+                break;
+            }
+            case 0x70 /* DO_REBASE_ADD_ADDR_ULEB */:
+                do_rebase();
+                seg_off += 8u + read_uleb128(p, end);
+                break;
+            case 0x80 /* DO_REBASE_ULEB_TIMES_SKIPPING_ULEB */: {
+                uint64_t cnt = read_uleb128(p, end);
+                uint64_t skip = read_uleb128(p, end);
+                for (uint64_t i = 0; i < cnt; i++) { do_rebase(); seg_off += 8u + skip; }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    bir_diag_log(BIR_DIAG_INFO, "dyld_info", "rebases applied count=%zu", done);
+}
+
+// 兼容 iOS 12–14 经典 LC_DYLD_INFO_ONLY 字节码（BIND / WEAK_BIND / LAZY_BIND）
 void apply_dyld_info_binds(
     const uint8_t* bin, size_t slice_sz,
     uint32_t bind_off, uint32_t bind_size,
-    const std::vector<const SegmentCommand64*>& segs, int64_t slide) {
+    const std::vector<const SegmentCommand64*>& segs, int64_t slide,
+    bool lazy_stream) {
     if (!bin || bind_size == 0 || bind_off + bind_size > slice_sz) return;
     const uint8_t* p = bin + bind_off;
     const uint8_t* end = p + bind_size;
@@ -258,13 +329,18 @@ void apply_dyld_info_binds(
     uint64_t seg_off = 0;
     int64_t addend = 0;
     const char* sym_name = nullptr;
+    size_t bound = 0, unresolved = 0;
 
     auto do_bind = [&]() {
         if (seg_idx < segs.size() && sym_name) {
             void* target = bir_resolve_symbol(sym_name);
             auto* slot = reinterpret_cast<uint64_t*>(static_cast<int64_t>(segs[seg_idx]->vmaddr + seg_off) + slide);
-            if (target) *slot = reinterpret_cast<uint64_t>(target) + (uint64_t)addend;
-            else fprintf(stderr, "[bir:dyld_info] unresolved: %s\n", sym_name);
+            if (target) { *slot = reinterpret_cast<uint64_t>(target) + (uint64_t)addend; bound++; }
+            else {
+                unresolved++;
+                fprintf(stderr, "[bir:dyld_info] unresolved: %s\n", sym_name);
+                bir_diag_log(BIR_DIAG_WARN, "dyld_info", "unresolved: %s", sym_name);
+            }
         }
     };
 
@@ -273,7 +349,15 @@ void apply_dyld_info_binds(
         uint8_t imm = *p & 0x0Fu;
         p++;
         switch (op) {
-            case 0x00 /* DONE */: return;
+            case 0x00 /* DONE */:
+                if (lazy_stream) {
+                    sym_name = nullptr;
+                    addend = 0;
+                    break;
+                }
+                bir_diag_log(BIR_DIAG_INFO, "dyld_info", "binds applied bound=%zu unresolved=%zu lazy=%d",
+                             bound, unresolved, lazy_stream ? 1 : 0);
+                return;
             case 0x10 /* SET_DYLIB_ORDINAL_IMM */: break;
             case 0x20 /* SET_DYLIB_ORDINAL_ULEB */: (void)read_uleb128(p, end); break;
             case 0x30 /* SET_DYLIB_SPECIAL_IMM */: break;
@@ -301,6 +385,8 @@ void apply_dyld_info_binds(
             default: break;
         }
     }
+    bir_diag_log(BIR_DIAG_INFO, "dyld_info", "binds applied bound=%zu unresolved=%zu lazy=%d",
+                 bound, unresolved, lazy_stream ? 1 : 0);
 }
 
 } // namespace bir

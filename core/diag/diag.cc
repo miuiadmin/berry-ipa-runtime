@@ -34,7 +34,7 @@ constexpr size_t kMaxMemTail = 128 * 1024;   // 内存环形尾部上限
 constexpr size_t kKeepMemTail = 64 * 1024;   // 超限后保留的最后字节数
 constexpr size_t kCrashLogTailBytes = 8192;  // 崩溃报告附带日志尾部字节数
 constexpr size_t kCrashAltStackBytes = 64 * 1024;
-constexpr size_t kCrashReportCap = 8192;
+constexpr size_t kCrashReportCap = 16384;
 constexpr size_t kMaxModules = 64;
 constexpr size_t kMaxModuleName = 192;
 
@@ -162,21 +162,87 @@ void cb_append_kv_hex(CrashBuf* b, const char* key, unsigned long long v) {
     cb_append_ch(b, '\n');
 }
 
-void cb_append_module(CrashBuf* b, const char* key, unsigned long long addr) {
-    cb_append_str(b, key);
-    cb_append_str(b, ": ");
+const DiagModuleEntry* find_best_module(unsigned long long addr) {
+    const DiagModuleEntry* best = nullptr;
+    uintptr_t best_len = UINTPTR_MAX;
     const int cnt = g_module_count.load(std::memory_order_acquire);
     for (int i = 0; i < cnt && i < (int)kMaxModules; ++i) {
         const DiagModuleEntry& m = g_modules[i];
-        if (m.end > m.start && addr >= (unsigned long long)m.start && addr < (unsigned long long)m.end) {
-            cb_append_str(b, m.name);
-            cb_append_str(b, "+0x");
-            cb_append_hex_plain(b, addr - (unsigned long long)m.start);
-            cb_append_ch(b, '\n');
-            return;
+        if (m.end > m.start && addr >= (unsigned long long)m.start &&
+            addr < (unsigned long long)m.end) {
+            const uintptr_t len = m.end - m.start;
+            if (!best || len < best_len) {
+                best = &m;
+                best_len = len;
+            }
         }
     }
+    return best;
+}
+
+void cb_append_module(CrashBuf* b, const char* key, unsigned long long addr) {
+    cb_append_str(b, key);
+    cb_append_str(b, ": ");
+    if (const DiagModuleEntry* m = find_best_module(addr)) {
+        cb_append_str(b, m->name);
+        cb_append_str(b, "+0x");
+        cb_append_hex_plain(b, addr - (unsigned long long)m->start);
+        cb_append_ch(b, '\n');
+        return;
+    }
     cb_append_str(b, "<unmapped>\n");
+}
+
+void cb_append_symbolic(CrashBuf* b, unsigned long long addr, const char* lead) {
+    cb_append_str(b, lead);
+    cb_append_str(b, "0x");
+    cb_append_hex_plain(b, addr);
+    if (const DiagModuleEntry* m = find_best_module(addr)) {
+        cb_append_str(b, " ");
+        cb_append_str(b, m->name);
+        cb_append_str(b, "+0x");
+        cb_append_hex_plain(b, addr - (unsigned long long)m->start);
+    }
+    cb_append_ch(b, '\n');
+}
+
+void cb_append_stack(CrashBuf* b, unsigned long long sp, unsigned long long fp) {
+    if (!sp) return;
+    cb_append_str(b, "=== stack backtrace (conservative) ===\n");
+    // 1. 帧指针链：fp -> [saved fp, lr]
+    unsigned long long cur_fp = fp;
+    for (int depth = 0; depth < 24; ++depth) {
+        if (!cur_fp || (cur_fp & 7ULL) != 0) break;
+        if (cur_fp < sp || cur_fp > sp + (1ULL << 20)) break;
+        const unsigned long long* frame = reinterpret_cast<const unsigned long long*>(cur_fp);
+        unsigned long long saved_fp = frame[0];
+        unsigned long long lr = frame[1];
+        if (!lr) break;
+        cb_append_str(b, "  fp#");
+        cb_append_u64(b, (unsigned long long)depth);
+        cb_append_str(b, " lr=");
+        cb_append_symbolic(b, lr, "");
+        if (saved_fp <= cur_fp) break;
+        cur_fp = saved_fp;
+    }
+    // 2. 原始栈扫描：列出落在已登记模块内的返回地址
+    const unsigned long long* scan = reinterpret_cast<const unsigned long long*>(sp);
+    int shown = 0;
+    for (int i = 0; i < 192 && shown < 40; ++i) {
+        unsigned long long v = scan[i];
+        const int cnt = g_module_count.load(std::memory_order_acquire);
+        for (int mi = 0; mi < cnt && mi < (int)kMaxModules; ++mi) {
+            const DiagModuleEntry& m = g_modules[mi];
+            if (m.end > m.start && v >= (unsigned long long)m.start && v < (unsigned long long)m.end) {
+                cb_append_str(b, "  sp+0x");
+                cb_append_hex_plain(b, (unsigned long long)i * 8ULL);
+                cb_append_str(b, " -> ");
+                cb_append_symbolic(b, v, "");
+                shown++;
+                break;
+            }
+        }
+    }
 }
 
 const char* signal_name(int sig) {
@@ -223,9 +289,12 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
     cb_append_ch(&w, '\n');
     cb_append_kv_hex(&w, "si_addr", info ? (unsigned long long)(uintptr_t)info->si_addr : 0ULL);
 
+    unsigned long long crash_sp = 0, crash_fp = 0;
 #if defined(__aarch64__) && !defined(__APPLE__)
     if (uctx) {
         const ucontext_t* uc = (const ucontext_t*)uctx;
+        crash_sp = (unsigned long long)uc->uc_mcontext.sp;
+        crash_fp = (unsigned long long)uc->uc_mcontext.regs[29];
         const unsigned long long crash_pc = (unsigned long long)uc->uc_mcontext.pc;
         const unsigned long long crash_lr = (unsigned long long)uc->uc_mcontext.regs[30];
         cb_append_kv_hex(&w, "fault_address", (unsigned long long)(uintptr_t)uc->uc_mcontext.fault_address);
@@ -258,6 +327,8 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
 #elif defined(__aarch64__) && defined(__APPLE__)
     if (uctx) {
         const ucontext_t* uc = (const ucontext_t*)uctx;
+        crash_sp = (unsigned long long)uc->uc_mcontext->__ss.__sp;
+        crash_fp = (unsigned long long)uc->uc_mcontext->__ss.__fp;
         const unsigned long long crash_pc = (unsigned long long)uc->uc_mcontext->__ss.__pc;
         const unsigned long long crash_lr = (unsigned long long)uc->uc_mcontext->__ss.__lr;
         cb_append_kv_hex(&w, "fault_address", info ? (unsigned long long)(uintptr_t)info->si_addr : 0ULL);
@@ -290,6 +361,8 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
 #elif defined(__x86_64__) && defined(__linux__)
     if (uctx) {
         const ucontext_t* uc = (const ucontext_t*)uctx;
+        crash_sp = (unsigned long long)uc->uc_mcontext.gregs[REG_RSP];
+        crash_fp = (unsigned long long)uc->uc_mcontext.gregs[REG_RBP];
         const unsigned long long crash_pc = (unsigned long long)uc->uc_mcontext.gregs[REG_RIP];
         cb_append_kv_hex(&w, "pc", crash_pc);
         cb_append_kv_hex(&w, "sp", (unsigned long long)uc->uc_mcontext.gregs[REG_RSP]);
@@ -302,6 +375,7 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
     (void)uctx;
     cb_append_str(&w, "registers unavailable on this platform\n");
 #endif
+    if (crash_sp) cb_append_stack(&w, crash_sp, crash_fp);
 
     const char* lp = g_diag_log_path;
     if (lp && lp[0] != '\0') {
@@ -507,6 +581,17 @@ void bir_diag_register_module(const void* start, size_t size, const char* name) 
     m.start = st;
     m.end = en;
     if (is_new) g_module_count.store(cnt + 1, std::memory_order_release);
+}
+
+int bir_diag_is_module_address(const void* addr) {
+    if (!addr) return 0;
+    const uintptr_t a = (uintptr_t)addr;
+    const int cnt = g_module_count.load(std::memory_order_acquire);
+    for (int i = 0; i < cnt && i < (int)kMaxModules; ++i) {
+        const DiagModuleEntry& m = g_modules[i];
+        if (m.end > m.start && a >= m.start && a < m.end) return 1;
+    }
+    return 0;
 }
 
 void bir_diag_install_crash_handlers(void) {

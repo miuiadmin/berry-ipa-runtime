@@ -1,6 +1,7 @@
 // Real Apple Objective-C 2.0 Mach-O 元数据节装载器：
 // 解析 Xcode 编译出的 __objc_selrefs / __objc_classlist / __objc_catlist / __cfstring，
 // 同时支持经典指针 method_t 与 iOS 14+ 小型相对偏移 method_t (flag 0x80000000)！
+#include "bir/diag.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
 
@@ -106,8 +107,19 @@ void load_method_list(ObjcClass* target, const void* raw_list, bool is_class_met
 
 ObjcClass* resolve_or_create_apple_class(const AppleClass64* ac) {
     if (!ac) return nullptr;
+    if (!bir_diag_is_module_address(ac)) {
+        bir_diag_log(BIR_DIAG_WARN, "objc", "class ptr outside mapped module: ac=0x%llx",
+                     (unsigned long long)(uintptr_t)ac);
+        return nullptr;
+    }
     auto* ro = reinterpret_cast<const AppleClassRo64*>(ac->data_bits & ~7ull);
-    if (!ro || !ro->name) return nullptr;
+    if (!ro || !bir_diag_is_module_address(ro)) {
+        bir_diag_log(BIR_DIAG_WARN, "objc", "invalid class data ptr ac=0x%llx data_bits=0x%llx ro=0x%llx",
+                     (unsigned long long)(uintptr_t)ac, (unsigned long long)ac->data_bits,
+                     (unsigned long long)(uintptr_t)ro);
+        return nullptr;
+    }
+    if (!ro->name) return nullptr;
 
     auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
     ObjcClass* super_cls = nullptr;
@@ -151,9 +163,11 @@ void register_macho_objc_sections(const std::vector<const Section64*>& all_secti
         if (!sect_is(s, "__objc_selrefs") || s->size < 8) continue;
         auto* slots = reinterpret_cast<const char**>(static_cast<int64_t>(s->addr) + slide);
         size_t n = (size_t)(s->size / 8u);
+        bir_diag_log(BIR_DIAG_INFO, "objc", "selrefs begin count=%zu", n);
         for (size_t i = 0; i < n; i++) {
             if (slots[i] && regSel) slots[i] = regSel(slots[i]);
         }
+        bir_diag_log(BIR_DIAG_INFO, "objc", "selrefs done count=%zu", n);
     }
 
     // 2. 注册 __objc_classlist 中的全部 Objective-C 类与方法
@@ -161,9 +175,11 @@ void register_macho_objc_sections(const std::vector<const Section64*>& all_secti
         if (!sect_is(s, "__objc_classlist") || s->size < 8) continue;
         auto* list = reinterpret_cast<AppleClass64* const*>(static_cast<int64_t>(s->addr) + slide);
         size_t n = (size_t)(s->size / 8u);
+        bir_diag_log(BIR_DIAG_INFO, "objc", "classlist begin count=%zu", n);
         for (size_t i = 0; i < n; i++) {
             resolve_or_create_apple_class(list[i]);
         }
+        bir_diag_log(BIR_DIAG_INFO, "objc", "classlist done count=%zu", n);
     }
 
     // 3. 应用 __objc_catlist Objective-C Category 扩展方法
@@ -171,14 +187,27 @@ void register_macho_objc_sections(const std::vector<const Section64*>& all_secti
         if (!sect_is(s, "__objc_catlist") || s->size < 8) continue;
         auto* list = reinterpret_cast<AppleCategory64* const*>(static_cast<int64_t>(s->addr) + slide);
         size_t n = (size_t)(s->size / 8u);
+        bir_diag_log(BIR_DIAG_INFO, "objc", "catlist begin count=%zu", n);
         for (size_t i = 0; i < n; i++) {
             const AppleCategory64* cat = list[i];
-            if (!cat || !cat->cls) continue;
-            ObjcClass* target = resolve_or_create_apple_class(cat->cls);
+            if (!cat || !bir_diag_is_module_address(cat)) continue;
+            if (!cat->cls) continue;
+            ObjcClass* target = nullptr;
+            if (bir_diag_is_module_address(cat->cls)) {
+                target = resolve_or_create_apple_class(cat->cls);
+            } else {
+                // 目标类位于其他框架或内置运行时，cls 是已绑定/解析出的 ObjcClass*（堆对象）
+                target = objc_class_from_pointer(cat->cls);
+                if (!target) {
+                    bir_diag_log(BIR_DIAG_WARN, "objc", "category unresolved class ptr=0x%llx",
+                                 (unsigned long long)(uintptr_t)cat->cls);
+                }
+            }
             if (!target) continue;
             load_method_list(target, cat->instanceMethods, false);
             load_method_list(target, cat->classMethods, true);
         }
+        bir_diag_log(BIR_DIAG_INFO, "objc", "catlist done count=%zu", n);
     }
 
     // 4. 修补 __cfstring (@"...") 常量字符串，使其 isa 指向活的 NSConstantString/NSString 类
@@ -188,9 +217,11 @@ void register_macho_objc_sections(const std::vector<const Section64*>& all_secti
         if (!sect_is(s, "__cfstring") || s->size < sizeof(AppleCFConstantString64)) continue;
         auto* strs = reinterpret_cast<AppleCFConstantString64*>(static_cast<int64_t>(s->addr) + slide);
         size_t n = (size_t)(s->size / sizeof(AppleCFConstantString64));
+        bir_diag_log(BIR_DIAG_INFO, "objc", "cfstring begin count=%zu", n);
         for (size_t i = 0; i < n; i++) {
             strs[i].isa = const_str_cls;
         }
+        bir_diag_log(BIR_DIAG_INFO, "objc", "cfstring done count=%zu", n);
     }
 }
 

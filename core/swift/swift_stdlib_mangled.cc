@@ -141,8 +141,11 @@ struct alignas(16) SwiftMangledFullMetadata {
     const void*            generic_arg0;
     uint32_t               flags;
     uint32_t               reserved;
+    uint8_t                abi_extra[0x100];
     SwiftMangledVWT        owned_vwt;
 };
+static_assert(offsetof(SwiftMangledFullMetadata, abi_extra) == 0x28u,
+              "abi_extra must start at metadata + 0x20");
 
 // 64 字节 Nominal Type Descriptor 记录：首个 64 位字为类型类别（struct=0x200 / enum=0x201）
 struct alignas(16) SwiftMangledNominalDescriptor {
@@ -893,6 +896,64 @@ void mangled_array_append(void** self_slot, uint64_t element_word) {
     *self_slot = mem;
 }
 
+struct SwiftArrayUninitResult {
+    void* array;
+    void* pointer;
+};
+
+extern "C" void* bir_swift_empty_array_storage();
+extern "C" void* bir_swift_empty_dictionary_storage();
+
+// Swift.Array._allocateUninitialized(_ count: Int) -> ([Element], UnsafeMutablePointer<Element>)
+// 返回二元组（x0=数组值，x1=元素缓冲区指针）；count==0 返回空数组单例。
+SwiftArrayUninitResult mangled_array_allocate_uninitialized(int64_t count,
+                                                           const void* element_type) {
+    if (count < 0 || static_cast<uint64_t>(count) > kMaxSafeArrayElements) {
+        return {bir_swift_empty_array_storage(), nullptr};
+    }
+    if (count == 0) {
+        return {bir_swift_empty_array_storage(), nullptr};
+    }
+    size_t stride = sizeof(uint64_t);
+    size_t align_mask = alignof(void*) - 1u;
+    if (element_type && reinterpret_cast<uintptr_t>(element_type) >= 0x10000u) {
+        const void* const* meta = static_cast<const void* const*>(element_type);
+        const void* vwt_ptr = meta[-1]; // metadata[-1] = ValueWitnessTable*
+        if (vwt_ptr && reinterpret_cast<uintptr_t>(vwt_ptr) >= 0x10000u) {
+            const SwiftMangledTypeLayout* layout =
+                reinterpret_cast<const SwiftMangledTypeLayout*>(static_cast<const uint8_t*>(vwt_ptr) + 0x40u);
+            if (layout->stride > 0u && layout->stride <= 4096u) stride = layout->stride;
+            if (layout->size > stride) stride = layout->size;
+            align_mask = layout->flags & 0xFFu;
+            if (align_mask > 63u) align_mask = alignof(void*) - 1u;
+        }
+    }
+    const size_t elem_align = align_mask + 1u;
+    const size_t data_offset =
+        (sizeof(SwiftArrayStorage) + elem_align - 1u) & ~(elem_align - 1u);
+    const size_t total_bytes = data_offset + static_cast<size_t>(count) * stride;
+    void* mem = nullptr;
+    if (posix_memalign(&mem, kSwiftMinAlign, total_bytes) != 0 || !mem) {
+        return {bir_swift_empty_array_storage(), nullptr};
+    }
+    memset(mem, 0, total_bytes);
+    auto* st = static_cast<SwiftArrayStorage*>(mem);
+    st->header.metadata = array_storage_metadata();
+    st->header.refcount.store(1, std::memory_order_relaxed);
+    st->magic = kSwiftArrayMagic;
+    st->count = static_cast<uint64_t>(count);
+    st->capacity = static_cast<uint64_t>(count);
+    st->element_type = element_type;
+    st->element_stride = stride;
+    return {mem, static_cast<uint8_t*>(mem) + data_offset};
+}
+
+// Swift.Dictionary.init(dictionaryLiteral: (Key, Value)...)
+// 当前运行时未建立非空 Dictionary 存储：空字面量返回空字典单例，其余同样返回空单例。
+void* mangled_dict_dictionary_literal(void*, void*, void*, void*, void*, void*) {
+    return bir_swift_empty_dictionary_storage();
+}
+
 // ---- Swift.Dictionary / Swift.Set ----
 // 当前运行时未建立自有 Dictionary/Set 非空存储：空单例（payload 全零）、null 与
 // 未知外部存储均按安全语义返回 0 计数 / isEmpty=true。
@@ -1191,7 +1252,11 @@ const ConcreteEntry kConcreteTable[] = {
     {"$sSa10startIndexSivg", reinterpret_cast<void*>(&mangled_array_start_index)},
     {"$sSa8endIndexSivg",    reinterpret_cast<void*>(&mangled_array_end_index)},
     {"$sSa6appendyyxF",      reinterpret_cast<void*>(&mangled_array_append)},
+    {"$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ",
+                             reinterpret_cast<void*>(&mangled_array_allocate_uninitialized)},
     // Swift.Dictionary / Swift.Set
+    {"$sSD17dictionaryLiteralSDyxq_Gx_q_td_tcfC",
+                             reinterpret_cast<void*>(&mangled_dict_dictionary_literal)},
     {"$sSD5countSivg",       reinterpret_cast<void*>(&mangled_dictionary_count)},
     {"$sSD7isEmptySbvg",     reinterpret_cast<void*>(&mangled_dictionary_is_empty)},
     {"$sSh5countSivg",       reinterpret_cast<void*>(&mangled_set_count)},

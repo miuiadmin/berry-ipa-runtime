@@ -97,7 +97,7 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.4"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.5"
         val gpuName = if (BirNative.loaded) {
             runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Clean-room")
         } else {
