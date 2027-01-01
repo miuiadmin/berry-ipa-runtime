@@ -20,5 +20,5 @@ extern "C" int bir_check_dyld_shared_cache_header(
 }
 
 extern "C" const char* bir_runtime_version(void) {
-    return "1.2.0-ios-wine";
+    return "1.3.0-ios-wine";
 }

@@ -31,16 +31,19 @@ set(BIR_CORE_SOURCES
     core/kernel/darwin_stdio_stat.cc
     core/kernel/darwin_cxx_xml_iconv.cc
     core/kernel/darwin_net_kqueue.cc
+    core/kernel/darwin_compilerrt_consts.cc
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
     core/objc/objc_runtime_ext.cc
+    core/objc/objc_arc_regs.cc
     core/objc/objc_exceptions.cc
     core/objc/objc_sections.cc
     core/objc/blocks.cc
     core/swift/swift_runtime.cc
     core/swift/swift_stdlib_ext.cc
     core/swift/swift_collections_bridge.cc
+    core/swift/swift_runtime_full.cc
     core/frameworks/corefoundation.cc
     core/frameworks/cf_ext_transforms.cc
     core/frameworks/foundation.cc

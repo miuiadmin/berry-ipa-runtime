@@ -3662,8 +3662,8 @@ int main() {
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.2.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.3.0-ios-wine\"");
     }
 
     // 75. M22 Full 75-Test Milestone Completeness Verification
@@ -3674,7 +3674,7 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0,
+              strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0,
               "M22 completeness gate verified");
     }
 
@@ -4013,7 +4013,7 @@ int main() {
 
     // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0 &&
               getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
               getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
               getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
@@ -4443,13 +4443,13 @@ int main() {
 
         void* proxyDict = copyProxy();
         CHECK(proxyDict != nullptr, "CFNetworkCopySystemProxySettings returned dictionary");
-        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.2.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.3.0-ios-wine\"");
     }
 
     // 85. v1.2.0 Full 85/85 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0 &&
               getCls("NSURLSessionWebSocketTask") &&
               getCls("NSURLSessionWebSocketMessage") &&
               getCls("CGImageSource") &&
@@ -4466,6 +4466,219 @@ int main() {
               "v1.2.0 completeness gate verified (85/85 C++20 iOS Wine core unit tests)");
     }
 
-    printf("[bir_unit_tests] ALL 85 M24 v1.2.0 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 86. _OBJC_CLASS_$_* / _OBJC_METACLASS_$_* / ARM64 _objc_retain/release_xN / __objc_empty_cache / AutoreleasePool
+    {
+        void* uiViewSym = bir_resolve_symbol("_OBJC_CLASS_$_UIView");
+        void* neMgrSym  = bir_resolve_symbol("_OBJC_CLASS_$_NETunnelProviderManager");
+        void* nsMetaSym = bir_resolve_symbol("_OBJC_METACLASS_$_NSObject");
+        auto  retX19    = reinterpret_cast<void* (*)(void*)>(bir_resolve_symbol("_objc_retain_x19"));
+        auto  relX20    = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_objc_release_x20"));
+        void* emptyCache = bir_resolve_symbol("__objc_empty_cache");
+        auto  poolPush  = reinterpret_cast<void* (*)()>(bir_resolve_symbol("__objc_autoreleasePoolPush"));
+        auto  poolPop   = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("__objc_autoreleasePoolPop"));
+
+        CHECK(uiViewSym != nullptr && uiViewSym == getCls("UIView"),
+              "_OBJC_CLASS_$_UIView resolved directly to registered UIView ObjcClass*");
+        CHECK(neMgrSym != nullptr && neMgrSym == getCls("NETunnelProviderManager"),
+              "_OBJC_CLASS_$_NETunnelProviderManager resolved to registered NetworkExtension class");
+        CHECK(nsMetaSym != nullptr && nsMetaSym != getCls("NSObject"),
+              "_OBJC_METACLASS_$_NSObject resolved to live metaclass proxy");
+        CHECK(retX19 != nullptr && relX20 != nullptr && emptyCache != nullptr &&
+              poolPush != nullptr && poolPop != nullptr,
+              "ARM64 _objc_retain_x19 / _objc_release_x20 / __objc_empty_cache / __objc_autoreleasePoolPush/Pop resolved");
+
+        void* poolToken = poolPush();
+        CHECK(poolToken != nullptr, "__objc_autoreleasePoolPush returned non-null pool token");
+        auto* probeObj = static_cast<bir::ObjcObject*>(bir::objc_alloc_object(static_cast<bir::ObjcClass*>(getCls("NSObject"))));
+        CHECK(probeObj != nullptr && probeObj->refcount == 1, "Allocated NSObject probe with refcount == 1");
+#if defined(BIR_ARCH_ARM64)
+        void* retRes = nullptr;
+        __asm__ volatile(
+            "stp x19, x20, [sp, #-16]!\n"
+            "mov x16, %[fn]\n"
+            "mov x19, %[obj]\n"
+            "blr x16\n"
+            "ldp x19, x20, [sp], #16\n"
+            "mov %[res], x0\n"
+            : [res] "=&r"(retRes)
+            : [obj] "r"(probeObj), [fn] "r"(retX19)
+            : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+              "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+              "x16", "x17", "x30", "cc", "memory"
+        );
+        CHECK(retRes == probeObj && probeObj->refcount == 2,
+              "_objc_retain_x19 retained object via real ARM64 x19 ABI (refcount 1 -> 2)");
+        __asm__ volatile(
+            "stp x19, x20, [sp, #-16]!\n"
+            "mov x16, %[fn]\n"
+            "mov x20, %[obj]\n"
+            "blr x16\n"
+            "ldp x19, x20, [sp], #16\n"
+            :
+            : [obj] "r"(probeObj), [fn] "r"(relX20)
+            : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+              "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+              "x16", "x17", "x30", "cc", "memory"
+        );
+        CHECK(probeObj->refcount == 1,
+              "_objc_release_x20 released object via real ARM64 x20 ABI (refcount 2 -> 1)");
+        __asm__ volatile(
+            "stp x19, x20, [sp, #-16]!\n"
+            "mov x16, %[fn]\n"
+            "mov x20, %[obj]\n"
+            "blr x16\n"
+            "ldp x19, x20, [sp], #16\n"
+            :
+            : [obj] "r"(probeObj), [fn] "r"(relX20)
+            : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+              "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+              "x16", "x17", "x30", "cc", "memory"
+        );
+#else
+        CHECK(retX19(probeObj) == probeObj && probeObj->refcount == 2,
+              "_objc_retain_x19 retained object (refcount 1 -> 2)");
+        relX20(probeObj);
+        CHECK(probeObj->refcount == 1, "_objc_release_x20 released object (refcount 2 -> 1)");
+        relX20(probeObj);
+#endif
+        poolPop(poolToken);
+    }
+
+    // 87. Swift 5/6 Extended Runtime ABI (swift_allocBox, swift_stdlib_random, uniqueness, empty singletons, FORCE_LOAD)
+    {
+        struct TestSwiftBoxPair { void* object; void* buffer; };
+        auto allocBox  = reinterpret_cast<TestSwiftBoxPair (*)(const void*)>(bir_resolve_symbol("_swift_allocBox"));
+        auto swRetain  = reinterpret_cast<void* (*)(void*)>(bir_resolve_symbol("_swift_retain"));
+        auto swRelease = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_swift_release"));
+        auto isUnique  = reinterpret_cast<bool (*)(const void*)>(
+            bir_resolve_symbol("_swift_isUniquelyReferencedNonObjC_nonNull"));
+        auto swRandom  = reinterpret_cast<void (*)(void*, intptr_t)>(bir_resolve_symbol("_swift_stdlib_random"));
+        void* emptyArr = bir_resolve_symbol("__swiftEmptyArrayStorage");
+        void* forceUi  = bir_resolve_symbol("__swift_FORCE_LOAD_$_swiftUIKit");
+
+        CHECK(allocBox && swRetain && swRelease && isUnique && swRandom && emptyArr && forceUi,
+              "Swift 5/6 extended runtime symbols resolved via dyld");
+
+        TestSwiftBoxPair box = allocBox(nullptr);
+        CHECK(box.object != nullptr && box.buffer != nullptr, "swift_allocBox returned live heap object and value buffer");
+        CHECK(isUnique(box.object), "Newly allocated Swift box is uniquely referenced (refcount == 1)");
+        swRetain(box.object);
+        CHECK(!isUnique(box.object), "Retained Swift box is no longer uniquely referenced (refcount == 2)");
+        swRelease(box.object);
+        CHECK(isUnique(box.object), "Released Swift box returned to unique reference (refcount == 1)");
+        swRelease(box.object);
+
+        uint8_t rnd[32]{};
+        swRandom(rnd, static_cast<intptr_t>(sizeof(rnd)));
+        bool anyNonZero = false;
+        for (uint8_t b : rnd) if (b != 0u) { anyNonZero = true; break; }
+        CHECK(anyNonZero, "swift_stdlib_random populated 32-byte CSPRNG buffer");
+    }
+
+    // 88. Apple Compiler-RT & Framework Constants (___udivti3, __availability_version_check, SecRandomCopyBytes, CGRect, NSCocoaErrorDomain)
+    {
+        using u128_t = unsigned __int128;
+        struct TestCGRect88 { double x; double y; double w; double h; };
+        auto udivti3   = reinterpret_cast<u128_t (*)(u128_t, u128_t)>(bir_resolve_symbol("___udivti3"));
+        auto availChk  = reinterpret_cast<int32_t (*)(uint32_t, const void*)>(
+            bir_resolve_symbol("__availability_version_check"));
+        auto secRand   = reinterpret_cast<int32_t (*)(void*, size_t, void*)>(
+            bir_resolve_symbol("_SecRandomCopyBytes"));
+        auto cgWidth   = reinterpret_cast<double (*)(TestCGRect88)>(bir_resolve_symbol("_CGRectGetWidth"));
+        auto cgHeight  = reinterpret_cast<double (*)(TestCGRect88)>(bir_resolve_symbol("_CGRectGetHeight"));
+        auto cgEqual   = reinterpret_cast<bool (*)(TestCGRect88, TestCGRect88)>(
+            bir_resolve_symbol("_CGRectEqualToRect"));
+        auto* cocoaErrDomainPtr = static_cast<void**>(bir_resolve_symbol("_NSCocoaErrorDomain"));
+
+        CHECK(udivti3 && availChk && secRand && cgWidth && cgHeight && cgEqual &&
+              cocoaErrDomainPtr && *cocoaErrDomainPtr,
+              "Compiler-RT, CGRect geometry & NSCocoaErrorDomain extern constant resolved");
+
+        const u128_t bigNum = (static_cast<u128_t>(1) << 80) + 123456789ull;
+        const u128_t bigDiv = 1000000007ull;
+        CHECK(udivti3(bigNum, bigDiv) == (bigNum / bigDiv),
+              "___udivti3 computed exact 128-bit unsigned quotient");
+        CHECK(availChk(0u, nullptr) == 1, "__availability_version_check returned 1 (available)");
+
+        uint8_t secBuf[32]{};
+        CHECK(secRand(nullptr, sizeof(secBuf), secBuf) == 0, "SecRandomCopyBytes returned errSecSuccess (0)");
+        bool secNonZero = false;
+        for (uint8_t b : secBuf) if (b != 0u) { secNonZero = true; break; }
+        CHECK(secNonZero, "SecRandomCopyBytes populated 32 random bytes from /dev/urandom");
+
+        const TestCGRect88 rNeg{100.0, 200.0, -40.0, -60.0};
+        const TestCGRect88 rStd{60.0, 140.0, 40.0, 60.0};
+        CHECK(std::fabs(cgWidth(rNeg) - 40.0) < 1e-9 &&
+              std::fabs(cgHeight(rNeg) - 60.0) < 1e-9 &&
+              cgEqual(rNeg, rStd),
+              "CGRectGetWidth / CGRectGetHeight / CGRectEqualToRect matched Apple standardized geometry semantics");
+
+        const char* domainStr = bir::nsstring_to_cstr(*cocoaErrDomainPtr);
+        CHECK(domainStr && strcmp(domainStr, "NSCocoaErrorDomain") == 0,
+              "*NSCocoaErrorDomain dereferenced to live Foundation NSString \"NSCocoaErrorDomain\"");
+    }
+
+    // 89. NetworkExtension NETunnelProviderManager +loadAllFromPreferencesWithCompletionHandler: Block & UIScreen +mainScreen (-scale == 3.0)
+    {
+        void* neMgrCls = getCls("NETunnelProviderManager");
+        CHECK(neMgrCls != nullptr, "NETunnelProviderManager class registered");
+        auto loadAllImp = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(neMgrCls, "loadAllFromPreferencesWithCompletionHandler:"));
+        CHECK(loadAllImp != nullptr, "NETunnelProviderManager +loadAllFromPreferencesWithCompletionHandler: registered");
+
+        struct LoadAllCaptureBlock {
+            void* isa;
+            int32_t flags;
+            int32_t reserved;
+            void (*invoke)(void*, void*, void*);
+            int invoked;
+            void* managers;
+            void* error;
+        };
+        LoadAllCaptureBlock blk{};
+        blk.isa = bir_resolve_symbol("_NSConcreteGlobalBlock");
+        blk.flags = (1 << 28);
+        blk.invoke = [](void* raw, void* managers, void* err) {
+            auto* self = static_cast<LoadAllCaptureBlock*>(raw);
+            self->invoked++;
+            self->managers = managers;
+            self->error = err;
+        };
+        loadAllImp(neMgrCls, "loadAllFromPreferencesWithCompletionHandler:", &blk);
+        CHECK(blk.invoked == 1 && blk.managers != nullptr && blk.error == nullptr,
+              "NETunnelProviderManager +loadAllFromPreferencesWithCompletionHandler: invoked Apple Block with (NSArray*, nil)");
+
+        void* scrCls = getCls("UIScreen");
+        auto mainScrImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(scrCls, "mainScreen"));
+        CHECK(scrCls != nullptr && mainScrImp != nullptr, "UIScreen +mainScreen registered");
+        void* mainScr = mainScrImp(scrCls, "mainScreen");
+        CHECK(mainScr != nullptr, "UIScreen +mainScreen returned singleton instance");
+        auto scaleImp = reinterpret_cast<double (*)(void*, const char*)>(bir_objc_lookup_imp(mainScr, "scale"));
+        CHECK(scaleImp != nullptr && std::fabs(scaleImp(mainScr, "scale") - 3.0) < 1e-9,
+              "[[UIScreen mainScreen] scale] == 3.0");
+    }
+
+    // 90. v1.3.0 Full 90/90 C++20 iOS Wine Core Completeness Gate
+    {
+        CHECK(strcmp(bir_runtime_version(), "1.3.0-ios-wine") == 0 &&
+              bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr &&
+              bir_resolve_symbol("_OBJC_CLASS_$_NETunnelProviderManager") != nullptr &&
+              bir_resolve_symbol("_OBJC_METACLASS_$_NSObject") != nullptr &&
+              bir_resolve_symbol("_objc_retain_x19") != nullptr &&
+              bir_resolve_symbol("_objc_release_x20") != nullptr &&
+              bir_resolve_symbol("__objc_empty_cache") != nullptr &&
+              bir_resolve_symbol("__objc_autoreleasePoolPush") != nullptr &&
+              bir_resolve_symbol("_swift_allocBox") != nullptr &&
+              bir_resolve_symbol("_swift_stdlib_random") != nullptr &&
+              bir_resolve_symbol("__swiftEmptyArrayStorage") != nullptr &&
+              bir_resolve_symbol("__swift_FORCE_LOAD_$_swiftUIKit") != nullptr &&
+              bir_resolve_symbol("___udivti3") != nullptr &&
+              bir_resolve_symbol("__availability_version_check") != nullptr &&
+              bir_resolve_symbol("_SecRandomCopyBytes") != nullptr &&
+              bir_resolve_symbol("_NSCocoaErrorDomain") != nullptr,
+              "v1.3.0 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 90 M25 v1.3.0 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

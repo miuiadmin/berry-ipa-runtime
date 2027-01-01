@@ -41,6 +41,7 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_uikit_containers_classes();
     bir::register_uikit_autolayout_classes();
     bir::register_commercial_kit_classes();
+    bir::register_commercial_objc_classes();
     bir::register_websocket_and_cfnet_classes();
     bir::register_imageio_uiimage_ext();
 }
@@ -52,6 +53,8 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_loaded_dylib_symbol(s)) return p;
     if (void* p = bir_resolve_dyld_symbol(s)) return p;
     if (void* p = bir_resolve_tlv_symbol(s)) return p;
+    // 优先命中 _OBJC_CLASS_$_* / _OBJC_METACLASS_$_* / ARM64 _objc_retain/release_xN 等高频符号
+    if (void* p = bir_resolve_objc_class_and_arc_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_objc_symbol(s)) return p;
     if (void* p = bir_resolve_objc_ext_symbol(s)) return p;
     if (void* p = bir_resolve_objc_exc_symbol(s)) return p;
@@ -59,6 +62,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_swift_symbol(s)) return p;
     if (void* p = bir_resolve_swift_ext_symbol(s)) return p;
     if (void* p = bir_resolve_swift_stdlib_symbol(darwin_sym)) return p;
+    if (void* p = bir_resolve_swift_full_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_mach_symbol(s)) return p;
     if (void* p = bir_resolve_kqueue_net_symbol(s)) return p;
     if (void* p = bir_resolve_dispatch_symbol(s)) return p;
@@ -80,6 +84,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_sysconfig_symbol(s)) return p;
     if (void* p = bir_resolve_compression_crypto_symbol(s)) return p;
     if (void* p = bir_resolve_sqlite_symbol(s)) return p;
+    if (void* p = bir_resolve_compilerrt_and_consts_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_syslibs_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_syslibs_symbol(s)) return p;
     if (void* p = bir_resolve_darwin_fs_symbol(s)) return p;

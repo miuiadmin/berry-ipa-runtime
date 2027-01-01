@@ -1,7 +1,8 @@
 // 纯 C++20 静态 Mach-O / .ipa 符号覆盖率审计器（用于 `bir audit`）：
 // 解析 ARM64/ARM64e 切片中的 LC_DYLD_CHAINED_FIXUPS（格式 1/2/3）、
-// LC_SYMTAB 未定义外部符号及 LC_DYLD_INFO_ONLY 绑定字节码，并在关闭 BIR_STUB_MISSING 的情况下
-// 逐一探测 bir_resolve_symbol，输出完整的符号解析覆盖率报告。
+// LC_SYMTAB 未定义外部符号及 LC_DYLD_INFO_ONLY 绑定字节码；对 .ipa 自动扫描
+// Payload/<App>.app/Frameworks/ 内嵌框架与 dylib 的 LC_SYMTAB / LC_DYLD_EXPORTS_TRIE 导出表，
+// 在关闭 BIR_STUB_MISSING 的情况下逐一探测 bir_resolve_symbol 与内嵌导出符号，输出完整覆盖率报告。
 #include "bir/ipa.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
@@ -36,10 +37,15 @@ double MachOAuditReport::coverage_percent() const {
 namespace {
 
 constexpr uint32_t kLcDyldInfo           = 0x00000022u;
+constexpr uint32_t kLcDyldExportsTrie    = 0x80000033u;
 constexpr uint32_t kLcVersionMinIphoneOS = 0x00000025u;
 constexpr uint32_t kLcLazyLoadDylib      = 0x00000020u;
 constexpr uint32_t kLcReexportDylib      = 0x8000001Fu;
 constexpr uint32_t kLcLoadUpwardDylib    = 0x80000023u;
+
+constexpr size_t kMaxExportTrieDepth     = 64u;
+constexpr size_t kMaxExportTrieVisits    = 2000000u;
+constexpr size_t kMaxExportSymLen        = 16384u;
 
 struct AuditChainedFixupsHeader {
     uint32_t fixups_version;
@@ -58,6 +64,13 @@ struct AuditDyldInfoCommand {
     uint32_t weak_bind_off, weak_bind_size;
     uint32_t lazy_bind_off, lazy_bind_size;
     uint32_t export_off, export_size;
+};
+
+struct AuditBreakdown {
+    size_t runtime_resolved = 0;
+    size_t bundled_resolved = 0;
+    size_t bundled_frameworks_scanned = 0;
+    size_t bundled_export_count = 0;
 };
 
 struct ScopedDisableStubMissing {
@@ -255,6 +268,126 @@ void collect_symtab_symbols(const uint8_t* bin,
     }
 }
 
+void collect_symtab_exports(const uint8_t* bin,
+                            size_t slice_sz,
+                            const SymtabCommand& symtab,
+                            std::unordered_set<std::string>& out_exports) {
+    if (!bin || symtab.nsyms == 0u || symtab.strsize == 0u) {
+        return;
+    }
+    if (symtab.symoff > slice_sz || symtab.stroff > slice_sz) {
+        return;
+    }
+    const size_t max_syms = (slice_sz - symtab.symoff) / sizeof(Nlist64);
+    const size_t nsyms = (static_cast<size_t>(symtab.nsyms) < max_syms)
+        ? static_cast<size_t>(symtab.nsyms)
+        : max_syms;
+    const size_t str_avail = (static_cast<size_t>(symtab.strsize) <= slice_sz - symtab.stroff)
+        ? static_cast<size_t>(symtab.strsize)
+        : (slice_sz - symtab.stroff);
+
+    const uint8_t* sym_base = bin + symtab.symoff;
+    const char* strtab = reinterpret_cast<const char*>(bin + symtab.stroff);
+
+    for (size_t i = 0; i < nsyms; ++i) {
+        Nlist64 nl{};
+        memcpy(&nl, sym_base + i * sizeof(Nlist64), sizeof(nl));
+
+        // 仅提取已定义的外部导出符号：N_EXT (0x01) && (n_type & 0x0E) == N_SECT (0x0E) && !(n_type & N_STAB 0xE0)
+        if ((nl.n_type & 0xE0u) != 0u) {
+            continue;
+        }
+        if ((nl.n_type & 0x01u) == 0u || (nl.n_type & 0x0Eu) != 0x0Eu) {
+            continue;
+        }
+        if (nl.n_strx >= str_avail) {
+            continue;
+        }
+        const size_t len = strnlen(strtab + nl.n_strx, str_avail - nl.n_strx);
+        if (len > 0u) {
+            out_exports.emplace(strtab + nl.n_strx, len);
+        }
+    }
+}
+
+void walk_export_trie_node(const uint8_t* trie,
+                           size_t trie_sz,
+                           size_t node_off,
+                           size_t depth,
+                           size_t& visits,
+                           std::string& prefix,
+                           std::unordered_set<std::string>& out_exports) {
+    if (node_off >= trie_sz || depth > kMaxExportTrieDepth || visits >= kMaxExportTrieVisits) {
+        return;
+    }
+    ++visits;
+
+    const uint8_t* p = trie + node_off;
+    const uint8_t* const end = trie + trie_sz;
+
+    const uint64_t terminal_sz = read_uleb128(p, end);
+    if (terminal_sz > static_cast<uint64_t>(end - p)) {
+        return;
+    }
+    if (terminal_sz != 0u && !prefix.empty()) {
+        out_exports.insert(prefix);
+    }
+    p += static_cast<size_t>(terminal_sz);
+    if (p >= end) {
+        return;
+    }
+
+    const uint8_t child_count = *p++;
+    if (depth >= kMaxExportTrieDepth) {
+        return;
+    }
+
+    const size_t saved_len = prefix.size();
+    for (uint8_t i = 0; i < child_count && p < end; ++i) {
+        const uint8_t* edge_start = p;
+        while (p < end && *p != 0u) {
+            ++p;
+        }
+        if (p >= end) {
+            break;
+        }
+        const size_t edge_len = static_cast<size_t>(p - edge_start);
+        ++p; // 跳过边标签结尾的 '\0'
+        if (p >= end) {
+            break;
+        }
+        const uint64_t child_off = read_uleb128(p, end);
+        if (edge_len == 0u || child_off >= trie_sz || child_off == node_off) {
+            continue;
+        }
+        if (saved_len + edge_len > kMaxExportSymLen) {
+            continue;
+        }
+        prefix.append(reinterpret_cast<const char*>(edge_start), edge_len);
+        walk_export_trie_node(trie, trie_sz, static_cast<size_t>(child_off),
+                              depth + 1u, visits, prefix, out_exports);
+        prefix.resize(saved_len);
+    }
+}
+
+void collect_export_trie_symbols(const uint8_t* bin,
+                                 size_t slice_sz,
+                                 uint32_t export_off,
+                                 uint32_t export_size,
+                                 std::unordered_set<std::string>& out_exports) {
+    if (!bin || export_size == 0u || export_off >= slice_sz) {
+        return;
+    }
+    const size_t avail = slice_sz - export_off;
+    const size_t trie_sz = (static_cast<size_t>(export_size) <= avail)
+        ? static_cast<size_t>(export_size)
+        : avail;
+    std::string prefix;
+    prefix.reserve(256u);
+    size_t visits = 0u;
+    walk_export_trie_node(bin + export_off, trie_sz, 0u, 0u, visits, prefix, out_exports);
+}
+
 void collect_dyld_info_bind_stream(const uint8_t* bin,
                                    size_t slice_sz,
                                    uint32_t bind_off,
@@ -368,6 +501,89 @@ bool is_zip_magic(const uint8_t* data, size_t size) {
             (data[2] == 0x05u && data[3] == 0x06u));
 }
 
+bool has_macho_or_fat_magic(const uint8_t* data, size_t size) {
+    if (!data || size < sizeof(MachHeader64)) {
+        return false;
+    }
+    uint32_t magic = 0;
+    memcpy(&magic, data, sizeof(magic));
+    const bool is_fat = (data[0] == 0xCAu && data[1] == 0xFEu &&
+                         data[2] == 0xBAu && data[3] == 0xBEu);
+    return magic == kMachMagic64 || is_fat;
+}
+
+char ascii_tolower(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool has_suffix_ci(const std::string& s, const char* suffix) {
+    const size_t slen = strlen(suffix);
+    if (s.size() < slen) {
+        return false;
+    }
+    const size_t base = s.size() - slen;
+    for (size_t i = 0; i < slen; ++i) {
+        if (ascii_tolower(s[base + i]) != ascii_tolower(suffix[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool has_non_macho_resource_ext(const std::string& filename) {
+    static const char* const kSkipExts[] = {
+        ".plist", ".car", ".nib", ".storyboardc", ".strings", ".stringsdict",
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".icns", ".ico",
+        ".json", ".xml", ".txt", ".md", ".html", ".css", ".js", ".yaml", ".yml",
+        ".ttf", ".otf", ".woff", ".woff2", ".xcprivacy", ".metallib",
+        ".mom", ".omo", ".db", ".sqlite", ".sqlite3",
+        ".cer", ".crt", ".der", ".pem", ".p12", ".mobileprovision", ".entitlements",
+        ".h", ".hpp", ".modulemap", ".swiftmodule", ".swiftdoc", ".swiftinterface",
+        ".swiftsourceinfo", ".tbd", ".zip", ".gz", ".bz2", ".xz", ".tar",
+        ".mp3", ".mp4", ".wav", ".m4a", ".aac", ".caf",
+        ".a", ".o", ".pb", ".proto", ".cfg", ".ini", ".conf", ".log", ".rtf", ".csv", ".dat"
+    };
+    for (const char* ext : kSkipExts) {
+        if (has_suffix_ci(filename, ext)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_framework_versions_dir(const std::string& parent) {
+    const size_t last_slash = parent.rfind('/');
+    if (last_slash == std::string::npos || last_slash + 1u >= parent.size()) {
+        return false;
+    }
+    const std::string before_ver = parent.substr(0u, last_slash);
+    return has_suffix_ci(before_ver, ".framework/Versions");
+}
+
+bool is_bundled_macho_candidate(const std::string& rel) {
+    if (rel.empty() || rel.back() == '/') {
+        return false;
+    }
+    const size_t slash = rel.rfind('/');
+    const std::string basename = (slash == std::string::npos) ? rel : rel.substr(slash + 1u);
+    const std::string parent = (slash == std::string::npos) ? std::string() : rel.substr(0u, slash);
+    if (basename.empty() || basename[0] == '.') {
+        return false;
+    }
+    if (has_suffix_ci(basename, ".dylib")) {
+        return true;
+    }
+    if (basename == "PkgInfo" || basename == "CodeResources" ||
+        basename == "LICENSE" || basename == "README" || basename == "NOTICE" ||
+        has_non_macho_resource_ext(basename)) {
+        return false;
+    }
+    if (has_suffix_ci(parent, ".framework") || is_framework_versions_dir(parent)) {
+        return true;
+    }
+    return false;
+}
+
 bool read_file_all(const std::string& path, std::vector<uint8_t>& out, std::string& err) {
     const int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) {
@@ -426,14 +642,23 @@ bool extract_zip_entry(const std::vector<uint8_t>& zip_bytes,
         return true;
     }
     if (entry.method == 8u) {
-        return inflate_raw_deflate(src, static_cast<size_t>(entry.comp_size), out);
+        constexpr size_t kDefaultMaxOut = 128u << 20;
+        constexpr size_t kHardMaxOut = 512u << 20;
+        size_t max_out = kDefaultMaxOut;
+        if (entry.uncomp_size > max_out) {
+            max_out = (entry.uncomp_size <= kHardMaxOut)
+                ? static_cast<size_t>(entry.uncomp_size)
+                : kHardMaxOut;
+        }
+        return inflate_raw_deflate(src, static_cast<size_t>(entry.comp_size), out, max_out);
     }
     return false;
 }
 
-} // namespace
-
-MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
+MachOAuditReport audit_macho_bytes_impl(const uint8_t* data,
+                                        size_t size,
+                                        const std::unordered_set<std::string>* bundled_exports,
+                                        AuditBreakdown* breakdown) {
     MachOAuditReport report{};
     if (!data || size == 0u) {
         report.error = "empty Mach-O buffer";
@@ -467,6 +692,10 @@ MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
     uint32_t chained_off = 0;
     uint32_t chained_sz = 0;
 
+    bool has_exports_trie = false;
+    uint32_t exports_trie_off = 0;
+    uint32_t exports_trie_sz = 0;
+
     bool has_symtab = false;
     SymtabCommand symtab{};
 
@@ -487,6 +716,10 @@ MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
             memcpy(&chained_off, bin + pos + 8u, sizeof(chained_off));
             memcpy(&chained_sz, bin + pos + 12u, sizeof(chained_sz));
             has_chained = true;
+        } else if (lc.cmd == kLcDyldExportsTrie && lc.cmdsize >= 16u) {
+            memcpy(&exports_trie_off, bin + pos + 8u, sizeof(exports_trie_off));
+            memcpy(&exports_trie_sz, bin + pos + 12u, sizeof(exports_trie_sz));
+            has_exports_trie = true;
         } else if (lc.cmd == kLcSymtab && lc.cmdsize >= sizeof(SymtabCommand)) {
             memcpy(&symtab, bin + pos, sizeof(symtab));
             has_symtab = true;
@@ -527,6 +760,12 @@ MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
     if (has_symtab) {
         collect_symtab_symbols(bin, slice_sz, symtab, local_exports, seen_imports, all_imports);
     }
+    if (has_exports_trie && exports_trie_sz > 0u) {
+        collect_export_trie_symbols(bin, slice_sz, exports_trie_off, exports_trie_sz, local_exports);
+    }
+    if (has_dyld_info && dyld_info.export_size > 0u) {
+        collect_export_trie_symbols(bin, slice_sz, dyld_info.export_off, dyld_info.export_size, local_exports);
+    }
 
     // 3. 提取 LC_DYLD_INFO_ONLY / LC_DYLD_INFO 常规 / 弱 / 延迟绑定字节码中的导入符号
     if (has_dyld_info) {
@@ -544,7 +783,7 @@ MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
         }
     }
 
-    // 4. 在显式禁用 BIR_STUB_MISSING 的保护下探测真实符号覆盖率
+    // 4. 在显式禁用 BIR_STUB_MISSING 的保护下探测真实符号覆盖率（含内嵌框架导出符号）
     {
         ScopedDisableStubMissing guard;
         for (const auto& sym : all_imports) {
@@ -553,6 +792,15 @@ MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
             }
             if (bir_resolve_symbol(sym.c_str()) != nullptr) {
                 report.resolved_symbols.push_back(sym);
+                if (breakdown) {
+                    ++breakdown->runtime_resolved;
+                }
+            } else if (bundled_exports != nullptr &&
+                       bundled_exports->find(sym) != bundled_exports->end()) {
+                report.resolved_symbols.push_back(sym);
+                if (breakdown) {
+                    ++breakdown->bundled_resolved;
+                }
             } else {
                 report.missing_symbols.push_back(sym);
             }
@@ -565,7 +813,112 @@ MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
     return report;
 }
 
-MachOAuditReport audit_file_path(const std::string& path) {
+} // namespace
+
+bool collect_macho_exported_symbols(const uint8_t* data,
+                                    size_t size,
+                                    std::unordered_set<std::string>& out_exports) {
+    if (!data || size < sizeof(MachHeader64)) {
+        return false;
+    }
+    const MachOInspection mi = inspect_macho(data, size);
+    if (!mi.ok ||
+        mi.slice_offset > size ||
+        mi.slice_size > size - mi.slice_offset ||
+        mi.slice_size < sizeof(MachHeader64)) {
+        return false;
+    }
+
+    const uint8_t* bin = data + mi.slice_offset;
+    const size_t slice_sz = static_cast<size_t>(mi.slice_size);
+
+    MachHeader64 hdr{};
+    memcpy(&hdr, bin, sizeof(hdr));
+
+    size_t pos = sizeof(MachHeader64);
+    for (uint32_t i = 0; i < hdr.ncmds && pos + sizeof(LoadCommand) <= slice_sz; ++i) {
+        LoadCommand lc{};
+        memcpy(&lc, bin + pos, sizeof(lc));
+        if (lc.cmdsize < sizeof(LoadCommand) || lc.cmdsize > slice_sz - pos) {
+            break;
+        }
+
+        if (lc.cmd == kLcSymtab && lc.cmdsize >= sizeof(SymtabCommand)) {
+            SymtabCommand symtab{};
+            memcpy(&symtab, bin + pos, sizeof(symtab));
+            collect_symtab_exports(bin, slice_sz, symtab, out_exports);
+        } else if (lc.cmd == kLcDyldExportsTrie && lc.cmdsize >= 16u) {
+            uint32_t dataoff = 0;
+            uint32_t datasize = 0;
+            memcpy(&dataoff, bin + pos + 8u, sizeof(dataoff));
+            memcpy(&datasize, bin + pos + 12u, sizeof(datasize));
+            if (datasize > 0u) {
+                collect_export_trie_symbols(bin, slice_sz, dataoff, datasize, out_exports);
+            }
+        } else if ((lc.cmd == kLcDyldInfoOnly || lc.cmd == kLcDyldInfo) &&
+                   lc.cmdsize >= sizeof(AuditDyldInfoCommand)) {
+            AuditDyldInfoCommand dyld_info{};
+            memcpy(&dyld_info, bin + pos, sizeof(dyld_info));
+            if (dyld_info.export_size > 0u) {
+                collect_export_trie_symbols(bin, slice_sz, dyld_info.export_off, dyld_info.export_size, out_exports);
+            }
+        }
+
+        pos += lc.cmdsize;
+    }
+    return true;
+}
+
+namespace {
+
+void scan_ipa_bundled_frameworks(const std::vector<uint8_t>& raw,
+                                 const std::vector<ZipEntryInfo>& entries,
+                                 const std::string& app_prefix,
+                                 std::unordered_set<std::string>& out_exports,
+                                 size_t& out_frameworks_scanned) {
+    const std::string fw_prefix = app_prefix + "Frameworks/";
+    std::vector<uint8_t> fw_buf;
+
+    for (const auto& entry : entries) {
+        if (entry.name.size() <= fw_prefix.size() ||
+            entry.name.rfind(fw_prefix, 0) != 0) {
+            continue;
+        }
+        if (entry.name.back() == '/') {
+            continue;
+        }
+        if (entry.comp_size == 0u ||
+            (entry.uncomp_size > 0u && entry.uncomp_size < sizeof(MachHeader64))) {
+            continue;
+        }
+        const std::string rel = entry.name.substr(fw_prefix.size());
+        if (!is_bundled_macho_candidate(rel)) {
+            continue;
+        }
+
+        if (entry.method == 0u) {
+            if (entry.data_offset > raw.size() ||
+                entry.comp_size > raw.size() - entry.data_offset) {
+                continue;
+            }
+            const uint8_t* ptr = raw.data() + entry.data_offset;
+            const size_t len = static_cast<size_t>(entry.comp_size);
+            if (has_macho_or_fat_magic(ptr, len) &&
+                collect_macho_exported_symbols(ptr, len, out_exports)) {
+                ++out_frameworks_scanned;
+            }
+        } else if (entry.method == 8u) {
+            fw_buf.clear();
+            if (extract_zip_entry(raw, entry, fw_buf) &&
+                has_macho_or_fat_magic(fw_buf.data(), fw_buf.size()) &&
+                collect_macho_exported_symbols(fw_buf.data(), fw_buf.size(), out_exports)) {
+                ++out_frameworks_scanned;
+            }
+        }
+    }
+}
+
+MachOAuditReport audit_file_path_impl(const std::string& path, AuditBreakdown* breakdown) {
     MachOAuditReport report{};
     if (path.empty()) {
         report.error = "empty file path";
@@ -661,7 +1014,16 @@ MachOAuditReport audit_file_path(const std::string& path) {
             return report;
         }
 
-        report = audit_macho_bytes(exe_bytes.data(), exe_bytes.size());
+        std::unordered_set<std::string> bundled_exports;
+        size_t scanned_frameworks = 0;
+        scan_ipa_bundled_frameworks(raw, entries, app_prefix, bundled_exports, scanned_frameworks);
+        if (breakdown) {
+            breakdown->bundled_frameworks_scanned = scanned_frameworks;
+            breakdown->bundled_export_count = bundled_exports.size();
+        }
+
+        report = audit_macho_bytes_impl(exe_bytes.data(), exe_bytes.size(),
+                                        &bundled_exports, breakdown);
         if (report.ok && report.min_ios.empty()) {
             const std::string plist_min_ios = plist.get_string("MinimumOSVersion", "");
             if (!plist_min_ios.empty()) {
@@ -671,11 +1033,22 @@ MachOAuditReport audit_file_path(const std::string& path) {
         return report;
     }
 
-    return audit_macho_bytes(raw.data(), raw.size());
+    return audit_macho_bytes_impl(raw.data(), raw.size(), nullptr, breakdown);
+}
+
+} // namespace
+
+MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size) {
+    return audit_macho_bytes_impl(data, size, nullptr, nullptr);
+}
+
+MachOAuditReport audit_file_path(const std::string& path) {
+    return audit_file_path_impl(path, nullptr);
 }
 
 int print_audit_report(const std::string& path) {
-    const MachOAuditReport report = audit_file_path(path);
+    AuditBreakdown breakdown{};
+    const MachOAuditReport report = audit_file_path_impl(path, &breakdown);
     if (!report.ok) {
         fprintf(stderr, "bir audit: '%s': %s\n", path.c_str(), report.error.c_str());
         return 1;
@@ -690,6 +1063,11 @@ int print_audit_report(const std::string& path) {
     printf("Architecture:       %s\n", report.arch.empty() ? "(unknown)" : report.arch.c_str());
     printf("Min iOS:            %s\n", report.min_ios.empty() ? "(unknown)" : report.min_ios.c_str());
     printf("FairPlay Encrypted: %s\n", report.is_encrypted ? "yes" : "no");
+    if (breakdown.bundled_frameworks_scanned > 0u) {
+        printf("Bundled Frameworks: %zu (%zu exported symbols)\n",
+               breakdown.bundled_frameworks_scanned,
+               breakdown.bundled_export_count);
+    }
     printf("Linked Dylibs (%zu):\n", report.linked_dylibs.size());
     if (report.linked_dylibs.empty()) {
         printf("  (none)\n");
@@ -698,7 +1076,8 @@ int print_audit_report(const std::string& path) {
             printf("  %s\n", dylib.c_str());
         }
     }
-    printf("Coverage: %.1f%% (%zu/%zu symbols resolved)\n", pct, resolved_cnt, total_cnt);
+    printf("Coverage: %.1f%% (%zu/%zu symbols resolved: %zu Berry runtime, %zu bundled frameworks)\n",
+           pct, resolved_cnt, total_cnt, breakdown.runtime_resolved, breakdown.bundled_resolved);
     printf("Missing Symbols (%zu):\n", missing_cnt);
     if (report.missing_symbols.empty()) {
         printf("  (none)\n");
