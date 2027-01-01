@@ -1,6 +1,7 @@
 // 纯 C++20 单元测试（零 JVM）：覆盖 bplist00 / XML Plist、CgBI PNG、ARM64 Mach-O & FairPlay、
 // dyld_shared_cache 校验、Darwin sysctl / Mach / GCD、ObjC 2.0、Metal 与 CoreGraphics 2D 绘制。
 #include "bir/cgbi.h"
+#include "bir/diag.h"
 #include "bir/darwin.h"
 #include "bir/ipa.h"
 #include "bir/macho.h"
@@ -3662,8 +3663,8 @@ int main() {
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.2\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.3\"");
     }
 
     // 75. M22 Full 75-Test Milestone Completeness Verification
@@ -3674,7 +3675,7 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
+              strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0,
               "M22 completeness gate verified");
     }
 
@@ -4013,7 +4014,7 @@ int main() {
 
     // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0 &&
               getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
               getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
               getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
@@ -4443,13 +4444,13 @@ int main() {
 
         void* proxyDict = copyProxy();
         CHECK(proxyDict != nullptr, "CFNetworkCopySystemProxySettings returned dictionary");
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.2\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.3\"");
     }
 
     // 85. v1.2.0 Full 85/85 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0 &&
               getCls("NSURLSessionWebSocketTask") &&
               getCls("NSURLSessionWebSocketMessage") &&
               getCls("CGImageSource") &&
@@ -4658,9 +4659,9 @@ int main() {
               "[[UIScreen mainScreen] scale] == 3.0");
     }
 
-    // 90. v0.1.1-beta.2 Full 90/90 C++20 iOS Wine Core Completeness Gate
+    // 90. v0.1.1-beta.3 Full 90/90 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0 &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_NETunnelProviderManager") != nullptr &&
               bir_resolve_symbol("_OBJC_METACLASS_$_NSObject") != nullptr &&
@@ -4676,7 +4677,7 @@ int main() {
               bir_resolve_symbol("__availability_version_check") != nullptr &&
               bir_resolve_symbol("_SecRandomCopyBytes") != nullptr &&
               bir_resolve_symbol("_NSCocoaErrorDomain") != nullptr,
-              "v0.1.1-beta.2 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.3 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
     }
 
     // 91. v1.4.0 SwiftUI -> UIKit Bridge (Text / Color / Image / Stack / Modifier / HostingController)
@@ -5189,9 +5190,9 @@ int main() {
               "stdlib protocol witness tables stable across repeated resolution");
     }
 
-    // 96. v0.1.1-beta.2 Full 96/96 C++20 iOS Wine Core Completeness Gate
+    // 96. v0.1.1-beta.3 Full 96/96 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0 &&
               bir::swift_stdlib_mangled_concrete_count() == 22 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir::objc_get_class("_UIHostingView") != nullptr &&
@@ -5217,7 +5218,7 @@ int main() {
               bir_resolve_symbol("_$s2os6LoggerV9subsystem8categoryACSS_SStcfC") != nullptr &&
               bir_resolve_symbol("_$sST") != nullptr &&
               bir_resolve_symbol("_$sSlSgWP") != nullptr,
-              "v0.1.1-beta.2 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.3 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
     }
 
     // 97. M27 Staged IPA Installer Progress (install_ipa_into_space_ex + IpaInstallProgressCallback)
@@ -5316,7 +5317,7 @@ int main() {
         (void)system(rm98.c_str());
     }
 
-    // 99. M27 Garbage IPA Rejected With ZIP_INVALID + v0.1.1-beta.2 Final 99/99 Completeness Gate
+    // 99. M27 Garbage IPA Rejected With ZIP_INVALID + v0.1.1-beta.3 Final 99/99 Completeness Gate
     {
         std::string base99 = "/tmp/bir_ipa_garbage_" + std::to_string(getpid());
         std::string ipa99 = base99 + ".ipa";
@@ -5341,14 +5342,14 @@ int main() {
         std::string rm99 = "rm -rf " + base99;
         (void)system(rm99.c_str());
 
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0,
-              "bir_runtime_version() == \"0.1.1-beta.2\"");
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0,
+              "bir_runtime_version() == \"0.1.1-beta.3\"");
         CHECK(bir::swift_stdlib_mangled_concrete_count() == 22 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir_resolve_symbol("_$s7SwiftUI5ColorVN") != nullptr &&
               bir_resolve_symbol("_$sSSWV") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
-              "v0.1.1-beta.2 final completeness gate verified (99/99 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.3 final completeness gate verified (99/99 C++20 iOS Wine core unit tests)");
     }
 
 
@@ -5411,7 +5412,7 @@ int main() {
         (void)system(rm100.c_str());
     }
 
-    // 101. M27.2 Streaming Inflate + Fat Mach-O arm64 Slice + v0.1.1-beta.2 Final 101/101 Completeness Gate
+    // 101. M27.2 Streaming Inflate + Fat Mach-O arm64 Slice + v0.1.1-beta.3 Final 101/101 Completeness Gate
     {
         const uint8_t fixed_hello[] = {0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}; // deflate("Hello")
         struct StreamCap { std::string data; };
@@ -5452,14 +5453,49 @@ int main() {
         CHECK(tmi.ok && tmi.slice_offset == 0 && tmi.min_ios == "17.2",
               "inspect_macho_thin parses thin arm64 macho");
 
-        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.2") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0 &&
               bir::swift_stdlib_mangled_concrete_count() == 22 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir_resolve_symbol("_$sSSWV") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
-              "v0.1.1-beta.2 final completeness gate verified (101/101 C++20 iOS Wine core unit tests)");
+              "v0.1.1-beta.3 final completeness gate verified (101/101 C++20 iOS Wine core unit tests)");
     }
 
-    printf("[bir_unit_tests] ALL 101 M27 v0.1.1-beta.2 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 102. M28 Native Diagnostics Log + Tail + Session End + v0.1.1-beta.3 Final 102/102 Completeness Gate
+    {
+        std::string diagLogPath = "/tmp/bir_diag_test_" + std::to_string(getpid()) + ".log";
+        bir_diag_init(diagLogPath.c_str());
+        bir_diag_log(BIR_DIAG_INFO, "test", "hello diag %d", 42);
+        char buf[4096];
+        size_t n = bir_diag_tail(buf, sizeof buf);
+        CHECK(n > 0 && strstr(buf, "hello diag 42") && strstr(buf, "[test]"),
+              "bir_diag_tail returns formatted line with [test] tag");
+        std::string diagFileContent;
+        {
+            FILE* f = fopen(diagLogPath.c_str(), "rb");
+            CHECK(f != nullptr, "bir_diag_init creates the log file");
+            char rbuf[4096];
+            size_t rn = fread(rbuf, 1, sizeof(rbuf) - 1, f);
+            fclose(f);
+            rbuf[rn] = '\0';
+            diagFileContent.assign(rbuf, rn);
+        }
+        CHECK(diagFileContent.find("hello diag 42") != std::string::npos,
+              "diag log file contains formatted message");
+        CHECK(bir_diag_log_path() != nullptr, "bir_diag_log_path returns non-null path");
+        bir_diag_session_end(0);
+        CHECK(bir_diag_tail(buf, sizeof buf) > 0 && strstr(buf, "exit_code=0"),
+              "bir_diag_session_end appends exit_code=0 line to tail");
+        unlink(diagLogPath.c_str());
+
+        CHECK(strcmp(bir_runtime_version(), "0.1.1-beta.3") == 0 &&
+              bir::swift_stdlib_mangled_concrete_count() == 22 &&
+              bir::objc_get_class("UIHostingController") != nullptr &&
+              bir_resolve_symbol("_$sSSWV") != nullptr &&
+              bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
+              "v0.1.1-beta.3 final completeness gate verified (102/102 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 102 M27 v0.1.1-beta.3 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

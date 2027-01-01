@@ -100,4 +100,46 @@
     <string name="update_open_in_browser">在瀏覽器中開啟</string>
     <string name="import_error_icon">應用圖示擷取失敗（圖示檔案損壞或無法寫入）</string>
     <string name="import_error_io">寫入虛擬空間失敗（儲存空間不足或權限問題）</string>
+
+    <!-- 診斷與回饋 -->
+    <string name="section_diag">診斷與回饋</string>
+    <string name="diag_open">開啟診斷與回饋</string>
+    <string name="diag_settings_desc">檢視執行日誌與崩潰紀錄，複製摘要、儲存或分享診斷包</string>
+    <string name="diag_title">診斷與回饋</string>
+    <string name="diag_status_title">目前狀態</string>
+    <string name="diag_status_ok">執行正常</string>
+    <string name="diag_status_failed">上次啟動失敗</string>
+    <string name="diag_status_crashed">上次異常結束（崩潰）</string>
+    <string name="diag_status_unknown">狀態未知</string>
+    <string name="diag_no_crash">暫無崩潰紀錄</string>
+    <string name="diag_device_title">裝置與版本</string>
+    <string name="diag_copy_summary">複製診斷摘要</string>
+    <string name="diag_copied">已複製到剪貼簿</string>
+    <string name="diag_save_zip">儲存診斷包到手機…</string>
+    <string name="diag_share_zip">分享診斷包</string>
+    <string name="diag_zip_saved">診斷包已儲存</string>
+    <string name="diag_zip_failed">匯出診斷包失敗</string>
+    <string name="diag_issue_btn">在 GitHub 提交 Issue</string>
+    <string name="diag_clear">清除診斷日誌</string>
+    <string name="diag_clear_confirm">確定清除所有本機診斷日誌與崩潰紀錄？</string>
+    <string name="diag_clear_done">診斷日誌已清除</string>
+    <string name="diag_cancel">取消</string>
+    <string name="diag_confirm">確定</string>
+    <string name="diag_log_title">最近工作階段日誌</string>
+    <string name="diag_crash_title">崩潰紀錄</string>
+    <string name="diag_copy_logs">複製日誌</string>
+    <string name="diag_refresh">重新整理</string>
+    <string name="diag_empty_logs">暫無日誌</string>
+    <string name="diag_no_crash_banner">上次執行異常，點擊查看診斷</string>
+    <string name="diag_view">查看</string>
+    <string name="diag_prev_session">上一工作階段日誌</string>
+    <string name="diag_bundle_share_title">分享診斷包</string>
+    <string name="diag_report_title">Berry IPA Runtime 診斷回饋</string>
+    <string name="session_failed_title">應用程式啟動失敗</string>
+    <string name="session_failed_desc">執行階段傳回錯誤。可以檢視診斷日誌、複製摘要或匯出回饋包傳給開發者。</string>
+    <string name="session_error_code">傳回碼：%1$d</string>
+    <string name="session_view_diag">檢視診斷與回饋</string>
+    <string name="session_copy_summary">複製診斷摘要</string>
+    <string name="session_retry">重試</string>
+    <string name="session_back">返回虛擬空間</string>
 </resources>

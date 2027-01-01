@@ -1,6 +1,7 @@
 // 极薄 Android NDK JNI 桥（libbir_android.so）：
 // 将 Android SurfaceView / MotionEvent / AAudio 与 .ipa 导入操作桥接到纯 C++20 iOS Wine 核心（core/）
 #include "bir/display.h"
+#include "bir/diag.h"
 #include "bir/ipa.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
@@ -23,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "bir_android", __VA_ARGS__)
 
@@ -201,10 +203,14 @@ JNIEXPORT jint JNICALL Java_com_berry_iparuntime_BirNative_runMachO(
     const char* p = env->GetStringUTFChars(jPath, nullptr);
     const char* sp = env->GetStringUTFChars(jSpace, nullptr);
     const char* dd = env->GetStringUTFChars(jDataDir, nullptr);
+    bir_diag_log(BIR_DIAG_INFO, "session", "runMachO start path=%s space=%s",
+                 p ? p : "", sp ? sp : "");
     BirRuntimeConfig cfg{sp, p, dd, ""};
     bir_runtime_init(&cfg);
     char* av[2] = {const_cast<char*>(p), nullptr};
     int rc = bir_runtime_exec_macho(p, 1, av);
+    bir_diag_log(BIR_DIAG_INFO, "session", "runMachO returned rc=%d", rc);
+    bir_diag_session_end(rc);
     env->ReleaseStringUTFChars(jPath, p);
     env->ReleaseStringUTFChars(jSpace, sp);
     env->ReleaseStringUTFChars(jDataDir, dd);
@@ -237,11 +243,21 @@ JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_installIpaTracked(
     const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
     const char* s = env->GetStringUTFChars(jSpace, nullptr);
     const char* p = env->GetStringUTFChars(jIpaPath, nullptr);
+    bir_diag_log(BIR_DIAG_INFO, "import", "install start space=%s ipa=%s",
+                 s ? s : "default", p ? p : "");
     bir::InstalledIpaMeta meta{};
     std::string err, err_code;
     bool ok = bir::install_ipa_into_space_ex(
         b ? b : "", s ? s : "default", p ? p : "", meta, err, err_code,
         install_progress_cb, nullptr);
+    if (ok) {
+        bir_diag_log(BIR_DIAG_INFO, "import", "install done result=OK bundle_id=%s version=%s label=%s",
+                     meta.bundle_id.c_str(), meta.version.c_str(), meta.label.c_str());
+    } else {
+        bir_diag_log(BIR_DIAG_ERROR, "import", "install failed result=ERR err_code=%s detail=%s",
+                     err_code.empty() ? "UNKNOWN" : err_code.c_str(),
+                     err.empty() ? "(none)" : err.c_str());
+    }
     if (b) env->ReleaseStringUTFChars(jBaseDir, b);
     if (s) env->ReleaseStringUTFChars(jSpace, s);
     if (p) env->ReleaseStringUTFChars(jIpaPath, p);
@@ -383,6 +399,35 @@ JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_auditMachO(
                       std::to_string(resolved) + "|" + std::to_string(total) + "|" +
                       missing_csv;
     return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_diagInit(
+    JNIEnv* env, jclass, jstring jPath) {
+    const char* p = jPath ? env->GetStringUTFChars(jPath, nullptr) : nullptr;
+    std::string path = p ? p : "";
+    if (p) env->ReleaseStringUTFChars(jPath, p);
+    bir_diag_init(path.c_str());
+    bir_diag_install_crash_handlers();
+    bir_diag_log(BIR_DIAG_INFO, "jni", "diagInit path=%s", path.c_str());
+}
+
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_diagLog(
+    JNIEnv* env, jclass, jint level, jstring jTag, jstring jMsg) {
+    const char* t = jTag ? env->GetStringUTFChars(jTag, nullptr) : nullptr;
+    const char* m = jMsg ? env->GetStringUTFChars(jMsg, nullptr) : nullptr;
+    bir_diag_log((int)level, t ? t : "jni", "%s", m ? m : "");
+    if (t) env->ReleaseStringUTFChars(jTag, t);
+    if (m) env->ReleaseStringUTFChars(jMsg, m);
+}
+
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_diagTail(
+    JNIEnv* env, jclass, jint jMax) {
+    int n = (int)jMax;
+    if (n < 1024) n = 1024;
+    if (n > (1 << 20)) n = (1 << 20);
+    std::vector<char> buf((size_t)n, '\0');
+    (void)bir_diag_tail(buf.data(), buf.size());
+    return env->NewStringUTF(buf.data());
 }
 
 } // extern "C"

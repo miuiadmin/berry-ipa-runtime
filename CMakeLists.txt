@@ -24,6 +24,7 @@ set(BIR_CORE_SOURCES
     core/loader/dyld_resolver.cc
     core/loader/macho_stubs_arm64.cc
     core/loader/macho_tlv_arm64.cc
+    core/diag/diag.cc
     core/kernel/darwin_bsd.cc
     core/kernel/darwin_syscalls.cc
     core/kernel/darwin_signal_trap.cc

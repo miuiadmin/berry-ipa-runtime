@@ -101,4 +101,46 @@
     <string name="update_open_in_browser">在浏览器中打开</string>
     <string name="import_error_icon">应用图标提取失败（图标文件损坏或无法写入）</string>
     <string name="import_error_io">写入虚拟空间失败（存储空间不足或权限问题）</string>
+
+    <!-- 诊断与反馈 -->
+    <string name="section_diag">诊断与反馈</string>
+    <string name="diag_open">打开诊断与反馈</string>
+    <string name="diag_settings_desc">查看运行日志与崩溃记录，复制摘要、保存或分享诊断包</string>
+    <string name="diag_title">诊断与反馈</string>
+    <string name="diag_status_title">当前状态</string>
+    <string name="diag_status_ok">运行正常</string>
+    <string name="diag_status_failed">上次启动失败</string>
+    <string name="diag_status_crashed">上次异常退出（崩溃）</string>
+    <string name="diag_status_unknown">状态未知</string>
+    <string name="diag_no_crash">暂无崩溃记录</string>
+    <string name="diag_device_title">设备与版本</string>
+    <string name="diag_copy_summary">复制诊断摘要</string>
+    <string name="diag_copied">已复制到剪贴板</string>
+    <string name="diag_save_zip">保存诊断包到手机…</string>
+    <string name="diag_share_zip">分享诊断包</string>
+    <string name="diag_zip_saved">诊断包已保存</string>
+    <string name="diag_zip_failed">导出诊断包失败</string>
+    <string name="diag_issue_btn">在 GitHub 提交 Issue</string>
+    <string name="diag_clear">清空诊断日志</string>
+    <string name="diag_clear_confirm">确定清空所有本地诊断日志与崩溃记录？</string>
+    <string name="diag_clear_done">诊断日志已清空</string>
+    <string name="diag_cancel">取消</string>
+    <string name="diag_confirm">确定</string>
+    <string name="diag_log_title">最近会话日志</string>
+    <string name="diag_crash_title">崩溃记录</string>
+    <string name="diag_copy_logs">复制日志</string>
+    <string name="diag_refresh">刷新</string>
+    <string name="diag_empty_logs">暂无日志</string>
+    <string name="diag_no_crash_banner">上次运行异常，点击查看诊断</string>
+    <string name="diag_view">查看</string>
+    <string name="diag_prev_session">上一会话日志</string>
+    <string name="diag_bundle_share_title">分享诊断包</string>
+    <string name="diag_report_title">Berry IPA Runtime 诊断反馈</string>
+    <string name="session_failed_title">应用启动失败</string>
+    <string name="session_failed_desc">运行时返回错误。可以查看诊断日志、复制摘要或导出反馈包发给开发者。</string>
+    <string name="session_error_code">返回码：%1$d</string>
+    <string name="session_view_diag">查看诊断与反馈</string>
+    <string name="session_copy_summary">复制诊断摘要</string>
+    <string name="session_retry">重试</string>
+    <string name="session_back">返回虚拟空间</string>
 </resources>

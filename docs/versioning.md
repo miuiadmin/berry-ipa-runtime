@@ -2,7 +2,7 @@
 
 ## 1. Version Scheme (SemVer 2.0.0: `MAJOR.MINOR.PATCH[-beta.N]`)
 
-- **Single source of truth**: repository root [`VERSION`](../VERSION) (current: `0.1.1-beta.2`).
+- **Single source of truth**: repository root [`VERSION`](../VERSION) (current: `0.1.1-beta.3`).
 - 遵循 [Semantic Versioning 2.0.0](https://semver.org/)：
   - `MAJOR`：正式 1.0 之前保持 `0`（半成品阶段）。
   - `MINOR`：有新增功能 / 里程碑时 +1（`0.1.x` → `0.2.0-beta.1`）。
@@ -14,7 +14,7 @@
   - `versionName` 原样等于 `VERSION`；
   - `versionCode = major*1_000_000_000 + minor*10_000_000 + patch*10_000 + (beta.N 的 N；稳定版为 9999)`，与版本名独立且严格单调（例：`0.1.1-beta.1` → `10,010,001`；`0.1.1` → `10,019,999`；`0.1.1-beta.10` → `10,010,010`），始终高于历史版本码（`v0.1.0000-beta` 为 `2,000,000`，旧 `1.4.0` 为 `10400`）。
 - `bir_runtime_version()` in `core/ipa/ipa_bundle.cc` must return the exact same string; CI (`ci.yml`) and `release.yml` fail if `VERSION` and `bir_runtime_version()` diverge, and the Android job additionally checks the packaged APK `versionName` via `aapt2`.
-- `tests/test_core_unit.cc` asserts `bir_runtime_version() == "0.1.1-beta.2"` in the completeness gates.
+- `tests/test_core_unit.cc` asserts `bir_runtime_version() == "0.1.1-beta.3"` in the completeness gates.
 - 应用内更新 `UpdateChecker.isNewer` 按 SemVer 2.0.0 §11 完整比较（数字字段数值比较、稳定版 > 预发布、`beta.N` 中 N 数值比较，而非字符串比较）。
 - Git tag: `v<VERSION>` (e.g. `v0.1.1-beta.1`). The Release workflow fails if the pushed tag does not equal `v` + `VERSION`.
 
@@ -64,7 +64,7 @@
 ## 4. Release Checklist
 
 1. `VERSION`, `core/ipa/ipa_bundle.cc`, `tests/test_core_unit.cc` all carry the same version string.
-2. Local host verification (macOS): compile all `core/**/*.cc` + `tests/test_core_unit.cc` with `-std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti`, run the binary and confirm the `ALL 101 M27 v0.1.1-beta.2 ... PASSED!` line; `bir --version` prints `0.1.1-beta.2`.
+2. Local host verification (macOS): compile all `core/**/*.cc` + `tests/test_core_unit.cc` with `-std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti`, run the binary and confirm the `ALL 102 M27 v0.1.1-beta.3 ... PASSED!` line; `bir --version` prints `0.1.1-beta.3`.
 3. Push to `main`, wait for CI run to finish **3/3 green** (`core-cpp-tests`, `runtime-arm64`, `android-shell-apk`).
 4. `git tag -a v<version> -m "..." && git push origin v<version>`.
 5. Wait for the `Release` workflow to complete and confirm with `gh release view v<version>`.

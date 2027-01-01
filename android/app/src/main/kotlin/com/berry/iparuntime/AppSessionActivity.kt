@@ -1,11 +1,13 @@
 package com.berry.iparuntime
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,14 +27,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -43,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,8 +67,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.berry.iparuntime.ui.AppLocaleHelper
@@ -68,6 +80,9 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlinx.coroutines.launch
+
+/** 会话启动 / 运行失败时的错误快照（退出码 + 日志尾部）。 */
+private data class SessionError(val exitCode: Int)
 
 /** 全屏沉浸式 iOS 应用会话窗口：Edge-to-Edge SurfaceView + 实时 Mach-O 启动、触摸回传与首帧淡出。 */
 class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
@@ -82,6 +97,9 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
     private var baseFrames = 0L
     private var vsyncActive = false
     private var sensorBridge: SensorBridge? = null
+    private var sessionError by mutableStateOf<SessionError?>(null)
+    private var errorLog by mutableStateOf("")
+    private var userRequestedExit = false
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocaleHelper.wrapContext(newBase))
@@ -106,11 +124,40 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
             baseFrames = BirNative.presentedFrames()
         }
 
-        if (BirNative.loaded && machoPath.isNotBlank() && File(machoPath).isFile) {
+        if (!BirNative.loaded || machoPath.isBlank() || !File(machoPath).isFile) {
+            Diagnostics.log(
+                "session",
+                "launch aborted: nativeLoaded=" + BirNative.loaded + ", machoPath=" + machoPath,
+            )
+            Diagnostics.endLaunch(-1, label, machoPath)
+            sessionError = SessionError(-1)
+            errorLog = runCatching { Diagnostics.sessionLogTail(this, 8000) }.getOrDefault("").takeLast(6000)
+        } else if (BirNative.loaded) {
             val dataDir = File(filesDir, "spaces/$spaceId/root/var/mobile/Containers/Data/Application").apply { mkdirs() }
+            Diagnostics.beginLaunch(label, machoPath)
             runner.execute {
-                BirNative.runMachO(machoPath, spaceId, dataDir.absolutePath)
-                runOnUiThread { if (!isFinishing) finish() }
+                val rc = try {
+                    BirNative.runMachO(machoPath, spaceId, dataDir.absolutePath)
+                } catch (t: Throwable) {
+                    Diagnostics.log("session", "runMachO threw " + t.javaClass.name + ": " + t.message)
+                    -1002
+                }
+                Diagnostics.endLaunch(rc, label, machoPath)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (userRequestedExit) {
+                        finish()
+                        return@runOnUiThread
+                    }
+                    if (rc == 0) {
+                        finish()
+                    } else {
+                        errorLog = runCatching {
+                            Diagnostics.sessionLogTail(this@AppSessionActivity, 8000)
+                        }.getOrDefault("").takeLast(6000)
+                        sessionError = SessionError(rc)
+                    }
+                }
             }
         }
 
@@ -156,7 +203,7 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
                             }
                         },
                     )
-                    AnimatedVisibility(visible = !ready, exit = fadeOut()) {
+                    AnimatedVisibility(visible = !ready && sessionError == null, exit = fadeOut()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -205,6 +252,35 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
                         )
                     }
 
+                    // 启动失败 / 运行异常的全屏 M3 Tonal 错误遮罩（隐藏加载遮罩）
+                    sessionError?.let { err ->
+                        SessionErrorOverlay(
+                            exitCode = err.exitCode,
+                            errorLog = errorLog,
+                            onViewDiagnostics = {
+                                startActivity(Intent(this@AppSessionActivity, DiagnosticsActivity::class.java))
+                            },
+                            onCopySummary = {
+                                runCatching {
+                                    Diagnostics.copyToClipboard(
+                                        this@AppSessionActivity,
+                                        Diagnostics.summaryText(this@AppSessionActivity),
+                                    )
+                                }
+                                Toast.makeText(
+                                    this@AppSessionActivity,
+                                    R.string.diag_copied,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
+                            onRetry = {
+                                finish()
+                                startActivity(intent)
+                            },
+                            onBack = { finish() },
+                        )
+                    }
+
                     if (showKeyboardSheet) {
                         SoftKeyboardSheet(
                             isZh = isZh,
@@ -242,12 +318,119 @@ class AppSessionActivity : ComponentActivity(), Choreographer.FrameCallback {
     override fun onDestroy() {
         sensorBridge?.stop()
         vsyncActive = false
+        userRequestedExit = true
         if (BirNative.loaded) {
             BirNative.requestQuit()
             BirNative.attachSurface(null)
         }
         runner.shutdownNow()
         super.onDestroy()
+    }
+}
+
+@Composable
+private fun SessionErrorOverlay(
+    exitCode: Int,
+    errorLog: String,
+    onViewDiagnostics: () -> Unit,
+    onCopySummary: () -> Unit,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val logText = if (errorLog.isBlank()) stringResource(R.string.diag_empty_logs) else errorLog
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(56.dp),
+            )
+            Text(
+                text = stringResource(R.string.session_failed_title),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.session_failed_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.session_error_code, exitCode),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        text = logText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Button(
+                onClick = onViewDiagnostics,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Icon(Icons.Rounded.BugReport, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.session_view_diag), fontWeight = FontWeight.Medium)
+            }
+            FilledTonalButton(
+                onClick = onCopySummary,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text(stringResource(R.string.session_copy_summary), fontWeight = FontWeight.Medium)
+            }
+            FilledTonalButton(
+                onClick = onRetry,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text(stringResource(R.string.session_retry), fontWeight = FontWeight.Medium)
+            }
+            TextButton(onClick = onBack) {
+                Text(stringResource(R.string.session_back))
+            }
+        }
     }
 }
 

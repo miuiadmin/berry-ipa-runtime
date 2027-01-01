@@ -2,4 +2,6 @@
 <paths>
     <!-- 应用内更新下载目录：Context.filesDir/updates（见 UpdateActivity.apkFileFor） -->
     <files-path name="updates" path="updates/" />
+    <!-- 诊断包导出目录：Context.cacheDir/diag-share（见 Diagnostics.buildZip / shareZip） -->
+    <cache-path name="diag" path="diag-share/" />
 </paths>

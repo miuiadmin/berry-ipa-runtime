@@ -181,7 +181,16 @@ class ImportActivity : ComponentActivity() {
         val ipaUriStr = intent.getStringExtra(EXTRA_IPA_URI)?.takeIf { it.isNotBlank() }
         val displayNameExtra = intent.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
 
+        Diagnostics.log(
+            "import",
+            "startImport: space=" + spaceId +
+                ", name=" + (displayNameExtra ?: "app.ipa") +
+                ", hasUri=" + (ipaUriStr != null) +
+                ", hasPath=" + (ipaPathExtra != null),
+        )
+
         if (ipaPathExtra == null && ipaUriStr == null) {
+            Diagnostics.log("import", "startImport failed: missing ipa source (READ_FAILED)")
             ui = ImportUiState(
                 phase = ImportPhase.ERROR,
                 fileName = displayNameExtra ?: "app.ipa",
@@ -215,6 +224,7 @@ class ImportActivity : ComponentActivity() {
             if (ipaPathExtra != null) {
                 val f = File(ipaPathExtra)
                 if (!f.isFile) {
+                    Diagnostics.log("import", "failed: code=READ_FAILED stage=0 detail=path not a file: " + ipaPathExtra)
                     updateUi(seq) {
                         it.copy(
                             phase = ImportPhase.ERROR,
@@ -240,6 +250,7 @@ class ImportActivity : ComponentActivity() {
                 }
             } else {
                 if (ipaUriStr == null) {
+                    Diagnostics.log("import", "failed: code=READ_FAILED stage=0 detail=missing uri and path")
                     updateUi(seq) {
                         it.copy(
                             phase = ImportPhase.ERROR,
@@ -309,6 +320,10 @@ class ImportActivity : ComponentActivity() {
             }
         } catch (t: Throwable) {
             if (destroyed || seq != runSeq) return
+            Diagnostics.log(
+                "import",
+                "copy failed: " + t.javaClass.name + ": " + (t.message ?: "") + " (name=" + localName + ")",
+            )
             updateUi(seq) {
                 it.copy(
                     phase = ImportPhase.ERROR,
@@ -392,6 +407,14 @@ class ImportActivity : ComponentActivity() {
                 machoPath = p.getOrElse(6) { "" },
                 iconPath = p.getOrElse(7) { "" },
             )
+            Diagnostics.log(
+                "import",
+                "success: bundle=" + info.bundleId +
+                    ", label=" + info.label +
+                    ", version=" + info.version +
+                    ", minIos=" + info.minIos +
+                    ", arch=" + info.arch,
+            )
             runOnUiThread {
                 if (!destroyed && seq == runSeq && !isFinishing) setResult(RESULT_OK)
             }
@@ -422,6 +445,10 @@ class ImportActivity : ComponentActivity() {
             val snapStage = finalStageSnap?.let { parseProgress(it)?.stage }
             val failStage = (snapStage ?: errorCodeToStage(code) ?: lastStage.get())
                 .coerceIn(0, STEP_COUNT - 1)
+            Diagnostics.log(
+                "import",
+                "failed: code=" + code + ", stage=" + failStage + ", detail=" + detail,
+            )
             updateUi(seq) {
                 it.copy(
                     phase = ImportPhase.ERROR,

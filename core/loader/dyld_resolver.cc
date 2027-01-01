@@ -1,6 +1,7 @@
 // dyld 符号总路由表：按 Wine 模块分层依次解析 ObjC / Darwin BSD / Mach / GCD / Foundation / UIKit / Metal
 #include "bir/objc.h"
 #include "bir/runtime.h"
+#include "bir/diag.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,11 @@ void set_runtime_config(const BirRuntimeConfig* cfg);
 }
 
 extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
+    bir_diag_log(BIR_DIAG_INFO, "runtime", "init start version=%s space=%s bundle=%s data=%s",
+                 bir_runtime_version(),
+                 (cfg && cfg->space_id) ? cfg->space_id : "(default)",
+                 (cfg && cfg->bundle_dir) ? cfg->bundle_dir : "(none)",
+                 (cfg && cfg->data_dir) ? cfg->data_dir : "(none)");
     bir::set_runtime_config(cfg);
     bir::objc_init_runtime();
     bir::register_foundation_classes();
@@ -46,6 +52,7 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_imageio_uiimage_ext();
     bir::register_swiftui_bridge_classes();
     bir::register_swift_foundation_combine_classes();
+    bir_diag_log(BIR_DIAG_INFO, "runtime", "init done");
 }
 
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {

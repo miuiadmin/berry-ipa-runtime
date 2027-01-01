@@ -100,4 +100,46 @@
     <string name="update_open_in_browser">Open in Browser</string>
     <string name="import_error_icon">Failed to extract the app icon (corrupted icon file or cannot write).</string>
     <string name="import_error_io">Failed to write into the virtual space (storage full or permission denied).</string>
+
+    <!-- Diagnostics &amp; Feedback -->
+    <string name="section_diag">Diagnostics &amp; Feedback</string>
+    <string name="diag_open">Open Diagnostics</string>
+    <string name="diag_settings_desc">View logs &amp; crash records; copy summary, save or share a diagnostics bundle</string>
+    <string name="diag_title">Diagnostics &amp; Feedback</string>
+    <string name="diag_status_title">Current Status</string>
+    <string name="diag_status_ok">OK</string>
+    <string name="diag_status_failed">Last launch failed</string>
+    <string name="diag_status_crashed">Last run crashed</string>
+    <string name="diag_status_unknown">Unknown status</string>
+    <string name="diag_no_crash">No crash records</string>
+    <string name="diag_device_title">Device &amp; Version</string>
+    <string name="diag_copy_summary">Copy Summary</string>
+    <string name="diag_copied">Copied to clipboard</string>
+    <string name="diag_save_zip">Save Diagnostics Bundle…</string>
+    <string name="diag_share_zip">Share Bundle</string>
+    <string name="diag_zip_saved">Diagnostics bundle saved</string>
+    <string name="diag_zip_failed">Failed to export diagnostics bundle</string>
+    <string name="diag_issue_btn">Open GitHub Issue</string>
+    <string name="diag_clear">Clear Diagnostics</string>
+    <string name="diag_clear_confirm">Clear all local diagnostics logs and crash records?</string>
+    <string name="diag_clear_done">Diagnostics cleared</string>
+    <string name="diag_cancel">Cancel</string>
+    <string name="diag_confirm">Confirm</string>
+    <string name="diag_log_title">Session Log</string>
+    <string name="diag_crash_title">Crash Record</string>
+    <string name="diag_copy_logs">Copy Logs</string>
+    <string name="diag_refresh">Refresh</string>
+    <string name="diag_empty_logs">No logs yet</string>
+    <string name="diag_no_crash_banner">Last run ended abnormally. Tap to view diagnostics.</string>
+    <string name="diag_view">View</string>
+    <string name="diag_prev_session">Previous session</string>
+    <string name="diag_bundle_share_title">Share diagnostics bundle</string>
+    <string name="diag_report_title">Berry IPA Runtime Diagnostics Report</string>
+    <string name="session_failed_title">App Launch Failed</string>
+    <string name="session_failed_desc">The runtime returned an error. View diagnostics, copy the summary, or export a bundle to send to the developer.</string>
+    <string name="session_error_code">Exit code: %1$d</string>
+    <string name="session_view_diag">View Diagnostics</string>
+    <string name="session_copy_summary">Copy Summary</string>
+    <string name="session_retry">Retry</string>
+    <string name="session_back">Back to Virtual Space</string>
 </resources>

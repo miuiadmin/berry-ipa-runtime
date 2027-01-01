@@ -3,6 +3,7 @@
 #include "bir/darwin.h"
 #include "bir/macho.h"
 #include "bir/objc.h"
+#include "bir/diag.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -234,6 +235,7 @@ uintptr_t invoke_missing_stub(size_t idx) {
     if (!slot.logged.exchange(true, std::memory_order_acq_rel)) {
         (void)g_stub_used.load(std::memory_order_acquire);
         fprintf(stderr, "[bir:stub] FIXME unimplemented Darwin symbol: %s\n", slot.name);
+        bir_diag_log(BIR_DIAG_WARN, "stub", "unimplemented Darwin symbol: %s", slot.name);
     }
     return 0;
 }
@@ -242,6 +244,7 @@ uintptr_t overflow_stub_fn() {
     g_overflow_calls.fetch_add(1u, std::memory_order_relaxed);
     if (!g_overflow_logged.exchange(true, std::memory_order_acq_rel)) {
         fprintf(stderr, "[bir:stub] FIXME unimplemented Darwin symbol: <stub pool exhausted>\n");
+        bir_diag_log(BIR_DIAG_WARN, "stub", "unimplemented Darwin symbol: <stub pool exhausted>");
     }
     return 0;
 }

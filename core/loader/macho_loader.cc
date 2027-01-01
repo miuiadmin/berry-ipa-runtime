@@ -1,6 +1,7 @@
 // 真实 ARM64 Mach-O 64-bit / Fat 内存装载器与 dyld __got / __la_symbol_ptr 绑定器
 #include "bir/macho.h"
 #include "bir/objc.h"
+#include "bir/diag.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -25,18 +26,49 @@ static int darwin_prot_to_linux(uint32_t p) {
 }
 
 int run_macho_file(const char* path, int app_argc, char** app_argv) {
+    bir_diag_log(BIR_DIAG_INFO, "launch", "run_macho_file path=%s", path ? path : "(null)");
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { fprintf(stderr, "[bir] open(%s) failed: %s\n", path, strerror(errno)); return 10; }
+    if (fd < 0) {
+        fprintf(stderr, "[bir] open(%s) failed: %s\n", path, strerror(errno));
+        bir_diag_log(BIR_DIAG_ERROR, "loader", "open failed path=%s errno=%d (%s) rc=10",
+                     path ? path : "(null)", errno, strerror(errno));
+        return 10;
+    }
     struct stat st{};
-    if (fstat(fd, &st) != 0 || st.st_size < 32) { close(fd); return 11; }
+    if (fstat(fd, &st) != 0 || st.st_size < 32) {
+        bir_diag_log(BIR_DIAG_ERROR, "loader", "fstat failed or image too small path=%s errno=%d rc=11",
+                     path ? path : "(null)", errno);
+        close(fd);
+        return 11;
+    }
     std::vector<uint8_t> raw((size_t)st.st_size);
-    if (read(fd, raw.data(), raw.size()) != (ssize_t)raw.size()) { close(fd); return 12; }
+    if (read(fd, raw.data(), raw.size()) != (ssize_t)raw.size()) {
+        bir_diag_log(BIR_DIAG_ERROR, "loader", "read failed path=%s size=%lld errno=%d rc=12",
+                     path ? path : "(null)", (long long)st.st_size, errno);
+        close(fd);
+        return 12;
+    }
     close(fd);
 
     MachOInspection info = inspect_macho(raw.data(), raw.size());
-    if (!info.ok) { fprintf(stderr, "[bir] %s\n", info.error.c_str()); return 14; }
+    if (!info.ok) {
+        fprintf(stderr, "[bir] %s\n", info.error.c_str());
+        bir_diag_log(BIR_DIAG_ERROR, "loader", "macho parse failed path=%s reason=%s rc=14",
+                     path ? path : "(null)", info.error.empty() ? "unknown" : info.error.c_str());
+        return 14;
+    }
+    bir_diag_log(BIR_DIAG_INFO, "loader",
+                 "arch=%s slice_offset=%llu slice_size=%llu entry=0x%llx min_ios=%s encrypted=%d",
+                 info.is_arm64e ? "arm64e" : "arm64",
+                 (unsigned long long)info.slice_offset,
+                 (unsigned long long)info.slice_size,
+                 (unsigned long long)info.entry_offset,
+                 info.min_ios.empty() ? "?" : info.min_ios.c_str(),
+                 info.is_encrypted ? 1 : 0);
     if (info.is_encrypted) {
         fprintf(stderr, "[bir] FairPlay encrypted Mach-O (cryptid != 0); supply decrypted .ipa\n");
+        bir_diag_log(BIR_DIAG_ERROR, "loader", "fairplay encrypted mach-o (cryptid != 0) path=%s rc=15",
+                     path ? path : "(null)");
         return 15;
     }
 
@@ -102,9 +134,15 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
         pos += lc->cmdsize;
     }
 
-    if (info.entry_offset == 0 || min_vm >= max_vm) { fprintf(stderr, "[bir] missing LC_MAIN\n"); return 16; }
+    if (info.entry_offset == 0 || min_vm >= max_vm) {
+        fprintf(stderr, "[bir] missing LC_MAIN\n");
+        bir_diag_log(BIR_DIAG_ERROR, "loader", "missing LC_MAIN or empty vm range entry_offset=%llu rc=16",
+                     (unsigned long long)info.entry_offset);
+        return 16;
+    }
 
     // 2b. 在主二进制 GOT / Chained Fixups 绑定前，递归装载随包内嵌的非系统 @rpath/@executable_path dylib
+    size_t bundled_deps_loaded = 0;
     {
         std::string exe_path_str(path);
         size_t slash = exe_path_str.find_last_of('/');
@@ -113,17 +151,22 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
             if (dep.compare(0, 8, "/System/") == 0 || dep.compare(0, 9, "/usr/lib/") == 0) continue;
             for (const auto& cand : expand_rpath_candidates(dep, exe_dir, exe_dir, rpaths)) {
                 if (access(cand.c_str(), R_OK) == 0) {
-                    load_bundled_dylib_recursive(cand, exe_dir, rpaths);
+                    if (load_bundled_dylib_recursive(cand, exe_dir, rpaths)) ++bundled_deps_loaded;
                     break;
                 }
             }
         }
     }
+    bir_diag_log(BIR_DIAG_INFO, "loader", "bundled dylib preload scan done deps=%zu",
+                 bundled_deps_loaded);
 
     size_t page_sz = (size_t)sysconf(_SC_PAGESIZE);
     size_t map_len = ((size_t)(max_vm - min_vm) + page_sz - 1) & ~(page_sz - 1);
     void* base = mmap(nullptr, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED) return 17;
+    if (base == MAP_FAILED) {
+        bir_diag_log(BIR_DIAG_ERROR, "loader", "mmap failed len=%zu errno=%d rc=17", map_len, errno);
+        return 17;
+    }
     int64_t slide = reinterpret_cast<int64_t>(base) - static_cast<int64_t>(min_vm);
 
     for (const auto* seg : segs) {
@@ -152,17 +195,24 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
                 const char* nm = strtab + sx;
                 void* target = bir_resolve_symbol(nm);
                 if (target) slots[k] = target;
-                else fprintf(stderr, "[bir] unresolved symbol: %s\n", nm);
+                else {
+                    fprintf(stderr, "[bir] unresolved symbol: %s\n", nm);
+                    bir_diag_log(BIR_DIAG_WARN, "loader", "unresolved symbol: %s", nm);
+                }
             }
         }
     }
 
     // 3b. 现代 Xcode LC_DYLD_CHAINED_FIXUPS（含 arm64e 去 PAC）与经典 LC_DYLD_INFO_ONLY 绑定
+    size_t chained_rebased = 0, chained_bound = 0;
     if (chained_sz > 0) {
-        apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide);
+        apply_chained_fixups(bin, ssz, chained_off, chained_sz, static_cast<uint8_t*>(base), text_vm, slide,
+                             &chained_rebased, &chained_bound);
     }
     if (dyld_bind_sz > 0) apply_dyld_info_binds(bin, ssz, dyld_bind_off, dyld_bind_sz, segs, slide);
     if (dyld_lazy_sz > 0) apply_dyld_info_binds(bin, ssz, dyld_lazy_off, dyld_lazy_sz, segs, slide);
+    bir_diag_log(BIR_DIAG_INFO, "loader", "fixups chained=%zu binds=%u lazy=%u",
+                 chained_rebased + chained_bound, dyld_bind_sz, dyld_lazy_sz);
 
     // 3c. 自动注册 Mach-O 内的 Objective-C 2.0 元数据节（__objc_selrefs / __objc_classlist / __objc_catlist / __cfstring）
     register_macho_objc_sections(all_sects, slide);
@@ -182,11 +232,16 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
     }
 
     // 4b. 执行主二进制 __mod_init_func / __init_offsets 静态构造器，再进入 LC_MAIN
+    bir_diag_log(BIR_DIAG_INFO, "loader", "running mod initializers sections=%zu", all_sects.size());
     run_macho_initializers(all_sects, text_vm, slide);
+    bir_diag_log(BIR_DIAG_INFO, "loader", "initializers done");
 
     using MainFn = int (*)(int, char**);
+    bir_diag_log(BIR_DIAG_INFO, "loader", "entering LC_MAIN entry=0x%llx",
+                 (unsigned long long)(text_vm + info.entry_offset));
     auto entry = reinterpret_cast<MainFn>(static_cast<int64_t>(text_vm + info.entry_offset) + slide);
     int rc = entry(app_argc, app_argv);
+    bir_diag_log(BIR_DIAG_INFO, "loader", "LC_MAIN returned rc=%d", rc);
     munmap(base, map_len);
     return rc;
 }

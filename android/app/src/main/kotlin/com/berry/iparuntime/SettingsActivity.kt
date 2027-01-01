@@ -79,6 +79,16 @@ class SettingsActivity : ComponentActivity() {
         const val EXTRA_SPACE_ID = "space_id"
     }
 
+    private var diagStatusKind by mutableStateOf("")
+
+    private fun currentDiagKind(): String =
+        runCatching { Diagnostics.currentStatus(this).kind }.getOrDefault("")
+
+    override fun onResume() {
+        super.onResume()
+        diagStatusKind = currentDiagKind()
+    }
+
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocaleHelper.wrapContext(newBase))
     }
@@ -87,7 +97,7 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.2"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.3"
         val gpuName = if (BirNative.loaded) {
             runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Clean-room")
         } else {
@@ -97,6 +107,7 @@ class SettingsActivity : ComponentActivity() {
         val initialStub = AppLocaleHelper.getStubMissing(this)
         val appVersion = UpdateChecker.currentVersion(this)
         val initialAutoCheck = UpdateChecker.isAutoCheckEnabled(this)
+        diagStatusKind = currentDiagKind()
 
         setContent {
             BerryMaterialTheme {
@@ -107,6 +118,10 @@ class SettingsActivity : ComponentActivity() {
                     currentLanguage = currentLang,
                     initialStubMissing = initialStub,
                     initialAutoCheck = initialAutoCheck,
+                    diagStatusKind = diagStatusKind,
+                    onOpenDiagnostics = {
+                        startActivity(Intent(this, DiagnosticsActivity::class.java))
+                    },
                     onSelectLanguage = { tag ->
                         if (tag != AppLocaleHelper.getLanguage(this)) {
                             AppLocaleHelper.setLanguage(this, tag)
@@ -140,6 +155,8 @@ private fun FullScreenSettings(
     currentLanguage: String,
     initialStubMissing: Boolean,
     initialAutoCheck: Boolean,
+    diagStatusKind: String,
+    onOpenDiagnostics: () -> Unit,
     onSelectLanguage: (String) -> Unit,
     onToggleStubMissing: (Boolean) -> Unit,
     onToggleAutoCheck: (Boolean) -> Unit,
@@ -395,7 +412,66 @@ private fun FullScreenSettings(
                 }
             }
 
-            // 分组 5：关于（使用 Berry 3 浏览器同款纯白底深蓝线稿莓果图标）
+            // 分组 5：诊断与反馈
+            item {
+                val diagStatusLine = when (diagStatusKind) {
+                    "ok" -> stringResource(R.string.diag_status_ok)
+                    "failed" -> stringResource(R.string.diag_status_failed)
+                    "native_crash", "java_crash", "unclean" -> stringResource(R.string.diag_status_crashed)
+                    else -> stringResource(R.string.diag_status_unknown)
+                }
+                SectionHeader(stringResource(R.string.section_diag))
+                Spacer(Modifier.height(8.dp))
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.BugReport,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.diag_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = stringResource(R.string.diag_settings_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Text(
+                            text = diagStatusLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenDiagnostics,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.BugReport, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.diag_open))
+                        }
+                    }
+                }
+            }
+
+            // 分组 6：关于（使用 Berry 3 浏览器同款纯白底深蓝线稿莓果图标）
             item {
                 SectionHeader(stringResource(R.string.section_about))
                 Spacer(Modifier.height(8.dp))

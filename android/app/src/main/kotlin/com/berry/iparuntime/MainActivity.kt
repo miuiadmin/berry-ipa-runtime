@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -107,6 +108,9 @@ object BirNative {
     @JvmStatic external fun clearAppData(baseDir: String, spaceId: String, bundleId: String): Boolean
     @JvmStatic external fun uninstallApp(baseDir: String, spaceId: String, bundleId: String): Boolean
     @JvmStatic external fun auditMachO(path: String): String
+    @JvmStatic external fun diagInit(logPath: String)
+    @JvmStatic external fun diagLog(level: Int, tag: String, message: String)
+    @JvmStatic external fun diagTail(maxBytes: Int): String
 }
 
 data class SpaceUiItem(val id: String, val name: String)
@@ -130,6 +134,7 @@ class MainActivity : ComponentActivity() {
     private var activeSpaceIdState by mutableStateOf("default")
     private var appsState by mutableStateOf<List<AppUiItem>>(emptyList())
     private var pendingUpdate by mutableStateOf<UpdateInfo?>(null)
+    private var diagIssuePending by mutableStateOf(false)
     private var appliedLanguage: String = AppLocaleHelper.LANG_ZH_CN
 
     private val pickIpa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -196,6 +201,8 @@ class MainActivity : ComponentActivity() {
         if (BirNative.loaded) {
             BirNative.setStubMissing(AppLocaleHelper.getStubMissing(this))
         }
+        diagIssuePending = runCatching { Diagnostics.hasPendingIssue(this) }.getOrDefault(false)
+        runCatching { Diagnostics.log("main", "MainActivity created") }
         reloadApps(activeSpaceIdState)
 
         // 处理外部应用 / 文件管理器以 ACTION_VIEW 打开的 .ipa
@@ -215,7 +222,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.2"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.1.1-beta.3"
         val defaultLabel = getString(R.string.default_space)
 
         setContent {
@@ -225,6 +232,12 @@ class MainActivity : ComponentActivity() {
                     initialSpaces = remember(defaultLabel) { listOf(SpaceUiItem("default", defaultLabel)) },
                     apps = appsState,
                     updateInfo = pendingUpdate,
+                    diagBanner = diagIssuePending,
+                    onOpenDiagnostics = {
+                        runCatching { Diagnostics.acknowledgeIssue(this) }
+                        diagIssuePending = false
+                        startActivity(Intent(this, DiagnosticsActivity::class.java))
+                    },
                     onOpenUpdate = {
                         startActivity(Intent(this, UpdateActivity::class.java))
                     },
@@ -269,8 +282,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // 从全屏导入页 / 设置页返回时刷新应用网格
+        // 从全屏导入页 / 设置页 / 诊断页返回时刷新应用网格与异常提示状态
         reloadApps(activeSpaceIdState)
+        diagIssuePending = runCatching { Diagnostics.hasPendingIssue(this) }.getOrDefault(false)
     }
 
     override fun onDestroy() {
@@ -286,6 +300,8 @@ private fun SpaceHomeScreen(
     initialSpaces: List<SpaceUiItem>,
     apps: List<AppUiItem>,
     updateInfo: UpdateInfo?,
+    diagBanner: Boolean,
+    onOpenDiagnostics: () -> Unit,
     onOpenUpdate: () -> Unit,
     onSpaceChanged: (String) -> Unit,
     onImportIpa: () -> Unit,
@@ -341,6 +357,50 @@ private fun SpaceHomeScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
+            // 上次运行异常时的 M3 Tonal 诊断提示卡片
+            if (diagBanner) {
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(R.string.diag_no_crash_banner),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = onOpenDiagnostics,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.diag_view),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
             // 发现新版本时的 M3 Tonal 更新提示横幅
             if (updateInfo != null) {
                 Card(
