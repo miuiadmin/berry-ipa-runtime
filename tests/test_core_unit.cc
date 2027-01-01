@@ -3662,8 +3662,8 @@ int main() {
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.4.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "0.0.1000-beta") == 0,
+              "bir_runtime_version() == \"0.0.1000-beta\"");
     }
 
     // 75. M22 Full 75-Test Milestone Completeness Verification
@@ -3674,7 +3674,7 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0,
+              strcmp(bir_runtime_version(), "0.0.1000-beta") == 0,
               "M22 completeness gate verified");
     }
 
@@ -4013,7 +4013,7 @@ int main() {
 
     // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.0.1000-beta") == 0 &&
               getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
               getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
               getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
@@ -4443,13 +4443,13 @@ int main() {
 
         void* proxyDict = copyProxy();
         CHECK(proxyDict != nullptr, "CFNetworkCopySystemProxySettings returned dictionary");
-        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.4.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "0.0.1000-beta") == 0,
+              "bir_runtime_version() == \"0.0.1000-beta\"");
     }
 
     // 85. v1.2.0 Full 85/85 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.0.1000-beta") == 0 &&
               getCls("NSURLSessionWebSocketTask") &&
               getCls("NSURLSessionWebSocketMessage") &&
               getCls("CGImageSource") &&
@@ -4658,9 +4658,9 @@ int main() {
               "[[UIScreen mainScreen] scale] == 3.0");
     }
 
-    // 90. v1.4.0 Full 90/90 C++20 iOS Wine Core Completeness Gate
+    // 90. v0.0.1000-beta Full 90/90 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.0.1000-beta") == 0 &&
               bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr &&
               bir_resolve_symbol("_OBJC_CLASS_$_NETunnelProviderManager") != nullptr &&
               bir_resolve_symbol("_OBJC_METACLASS_$_NSObject") != nullptr &&
@@ -4676,7 +4676,7 @@ int main() {
               bir_resolve_symbol("__availability_version_check") != nullptr &&
               bir_resolve_symbol("_SecRandomCopyBytes") != nullptr &&
               bir_resolve_symbol("_NSCocoaErrorDomain") != nullptr,
-              "v1.4.0 completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
+              "v0.0.1000-beta completeness gate verified (90/90 C++20 iOS Wine core unit tests)");
     }
 
     // 91. v1.4.0 SwiftUI -> UIKit Bridge (Text / Color / Image / Stack / Modifier / HostingController)
@@ -5189,9 +5189,9 @@ int main() {
               "stdlib protocol witness tables stable across repeated resolution");
     }
 
-    // 96. v1.4.0 Full 96/96 C++20 iOS Wine Core Completeness Gate
+    // 96. v0.0.1000-beta Full 96/96 C++20 iOS Wine Core Completeness Gate
     {
-        CHECK(strcmp(bir_runtime_version(), "1.4.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "0.0.1000-beta") == 0 &&
               bir::swift_stdlib_mangled_concrete_count() == 22 &&
               bir::objc_get_class("UIHostingController") != nullptr &&
               bir::objc_get_class("_UIHostingView") != nullptr &&
@@ -5217,9 +5217,140 @@ int main() {
               bir_resolve_symbol("_$s2os6LoggerV9subsystem8categoryACSS_SStcfC") != nullptr &&
               bir_resolve_symbol("_$sST") != nullptr &&
               bir_resolve_symbol("_$sSlSgWP") != nullptr,
-              "v1.4.0 completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
+              "v0.0.1000-beta completeness gate verified (96/96 C++20 iOS Wine core unit tests)");
     }
 
-    printf("[bir_unit_tests] ALL 96 M26 v1.4.0 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 97. M27 Staged IPA Installer Progress (install_ipa_into_space_ex + IpaInstallProgressCallback)
+    {
+        struct ProgressCtx { std::vector<bir::IpaInstallProgress> records; };
+        ProgressCtx pctx;
+        bir::IpaInstallProgressCallback cb = +[](const bir::IpaInstallProgress& pr, void* user) {
+            static_cast<ProgressCtx*>(user)->records.push_back(pr);
+        };
+        const char* staged_plist =
+            "<plist><dict><key>CFBundleIdentifier</key><string>com.berry.staged</string>"
+            "<key>CFBundleDisplayName</key><string>StagedIPA</string>"
+            "<key>CFBundleExecutable</key><string>StagedIPA</string>"
+            "<key>CFBundleShortVersionString</key><string>3.1</string></dict></plist>";
+        auto staged_ipa = make_stored_zip({
+            {"Payload/StagedIPA.app/Info.plist",
+             std::vector<uint8_t>(staged_plist, staged_plist + strlen(staged_plist))},
+            {"Payload/StagedIPA.app/StagedIPA", make_synthetic_macho(false, false)},
+        });
+        std::string base97 = "/tmp/bir_ipa_staged_" + std::to_string(getpid());
+        std::string ipa97 = base97 + ".ipa";
+        int fd97 = open(ipa97.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        CHECK(fd97 >= 0 && write(fd97, staged_ipa.data(), staged_ipa.size()) == (ssize_t)staged_ipa.size(),
+              "write staged ipa");
+        close(fd97);
+        bir::InstalledIpaMeta meta97{};
+        std::string err97, code97;
+        CHECK(bir::install_ipa_into_space_ex(base97, "default", ipa97, meta97, err97, code97, cb, &pctx),
+              "install_ipa_into_space_ex returns true on decrypted staged ipa");
+        CHECK(err97.empty() && code97.empty(), "successful staged install leaves err and err_code empty");
+        CHECK(meta97.bundle_id == "com.berry.staged" && meta97.label == "StagedIPA" && meta97.version == "3.1",
+              "staged install meta.bundle_id/label/version match");
+        CHECK(!pctx.records.empty(), "progress callback recorded at least one event");
+        const bir::IpaInstallProgress& last97 = pctx.records.back();
+        CHECK(last97.percent == 100 && last97.stage == 5 && last97.stage_count == 6,
+              "final progress record is percent=100 stage=5 stage_count=6");
+        bool seen97[6] = {false, false, false, false, false, false};
+        int prev_pct97 = -1;
+        bool monotonic97 = true;
+        bool no_err_code97 = true;
+        bool stage_count_ok97 = true;
+        for (const auto& r : pctx.records) {
+            if (r.percent < prev_pct97) monotonic97 = false;
+            prev_pct97 = r.percent;
+            if (r.stage >= 0 && r.stage < 6) seen97[r.stage] = true;
+            if (r.stage_count != 6) stage_count_ok97 = false;
+            if (!r.error_code.empty()) no_err_code97 = false;
+        }
+        bool all_stages97 = true;
+        for (int i = 0; i < 6; i++) if (!seen97[i]) all_stages97 = false;
+        CHECK(all_stages97, "progress observed stages 0,1,2,3,4,5");
+        CHECK(monotonic97, "progress percents monotonically non-decreasing");
+        CHECK(stage_count_ok97 && no_err_code97, "progress stage_count == 6 and error_code empty on success");
+        unlink(ipa97.c_str());
+        std::string rm97 = "rm -rf " + base97;
+        (void)system(rm97.c_str());
+    }
+
+    // 98. M27 FairPlay Encrypted IPA Rejected At Stage 3 With FAIRPLAY_ENCRYPTED
+    {
+        struct ProgressCtx { std::vector<bir::IpaInstallProgress> records; };
+        ProgressCtx pctx;
+        bir::IpaInstallProgressCallback cb = +[](const bir::IpaInstallProgress& pr, void* user) {
+            static_cast<ProgressCtx*>(user)->records.push_back(pr);
+        };
+        const char* fairplay_plist =
+            "<plist><dict><key>CFBundleIdentifier</key><string>com.berry.fairplay</string>"
+            "<key>CFBundleDisplayName</key><string>FairPlayIPA</string>"
+            "<key>CFBundleExecutable</key><string>FairPlayIPA</string>"
+            "<key>CFBundleShortVersionString</key><string>1.0</string></dict></plist>";
+        auto fairplay_ipa = make_stored_zip({
+            {"Payload/FairPlayIPA.app/Info.plist",
+             std::vector<uint8_t>(fairplay_plist, fairplay_plist + strlen(fairplay_plist))},
+            {"Payload/FairPlayIPA.app/FairPlayIPA", make_synthetic_macho(true, false)},
+        });
+        std::string base98 = "/tmp/bir_ipa_fairplay_" + std::to_string(getpid());
+        std::string ipa98 = base98 + ".ipa";
+        int fd98 = open(ipa98.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        CHECK(fd98 >= 0 && write(fd98, fairplay_ipa.data(), fairplay_ipa.size()) == (ssize_t)fairplay_ipa.size(),
+              "write fairplay ipa");
+        close(fd98);
+        bir::InstalledIpaMeta meta98{};
+        std::string err98, code98;
+        CHECK(!bir::install_ipa_into_space_ex(base98, "default", ipa98, meta98, err98, code98, cb, &pctx),
+              "FairPlay encrypted ipa install returns false");
+        CHECK(code98 == "FAIRPLAY_ENCRYPTED", "err_code == FAIRPLAY_ENCRYPTED");
+        CHECK(!err98.empty(), "FairPlay failure carries err detail");
+        bool saw_fairplay_fail = false;
+        for (const auto& r : pctx.records) {
+            if (r.error_code == "FAIRPLAY_ENCRYPTED" && r.stage == 3) saw_fairplay_fail = true;
+        }
+        CHECK(saw_fairplay_fail, "progress callback saw error_code FAIRPLAY_ENCRYPTED at stage 3");
+        CHECK(meta98.bundle_id.empty(), "failed install does not produce installed meta");
+        unlink(ipa98.c_str());
+        std::string rm98 = "rm -rf " + base98;
+        (void)system(rm98.c_str());
+    }
+
+    // 99. M27 Garbage IPA Rejected With ZIP_INVALID + v0.0.1000-beta Final 99/99 Completeness Gate
+    {
+        std::string base99 = "/tmp/bir_ipa_garbage_" + std::to_string(getpid());
+        std::string ipa99 = base99 + ".ipa";
+        std::vector<uint8_t> garbage(512);
+        uint32_t rng = 0x9E3779B9u;
+        for (size_t i = 0; i < garbage.size(); i++) {
+            rng = rng * 1664525u + 1013904223u;
+            garbage[i] = (uint8_t)((rng >> 24) ^ (uint32_t)(i & 0xff));
+        }
+        garbage[0] = 0xDE; garbage[1] = 0xAD; garbage[2] = 0xBE; garbage[3] = 0xEF;
+        int fd99 = open(ipa99.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        CHECK(fd99 >= 0 && write(fd99, garbage.data(), garbage.size()) == (ssize_t)garbage.size(),
+              "write garbage ipa");
+        close(fd99);
+        bir::InstalledIpaMeta meta99{};
+        std::string err99, code99;
+        CHECK(!bir::install_ipa_into_space_ex(base99, "default", ipa99, meta99, err99, code99),
+              "garbage ipa install returns false");
+        CHECK(code99 == "ZIP_INVALID", "err_code == ZIP_INVALID for garbage ipa");
+        CHECK(!err99.empty(), "garbage ipa failure carries err detail");
+        unlink(ipa99.c_str());
+        std::string rm99 = "rm -rf " + base99;
+        (void)system(rm99.c_str());
+
+        CHECK(strcmp(bir_runtime_version(), "0.0.1000-beta") == 0,
+              "bir_runtime_version() == \"0.0.1000-beta\"");
+        CHECK(bir::swift_stdlib_mangled_concrete_count() == 22 &&
+              bir::objc_get_class("UIHostingController") != nullptr &&
+              bir_resolve_symbol("_$s7SwiftUI5ColorVN") != nullptr &&
+              bir_resolve_symbol("_$sSSWV") != nullptr &&
+              bir_resolve_symbol("_OBJC_CLASS_$_UIView") != nullptr,
+              "v0.0.1000-beta final completeness gate verified (99/99 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 99 M27 v0.0.1000-beta C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

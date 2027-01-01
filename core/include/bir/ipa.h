@@ -30,6 +30,26 @@ bool install_ipa_into_space(
     InstalledIpaMeta& out_meta,
     std::string& err);
 
+// 分阶段安装进度（Android JNI / CLI 可用）
+struct IpaInstallProgress {
+    int percent = 0;
+    int stage = 0;
+    int stage_count = 6;
+    std::string detail;
+    std::string error_code;
+};
+using IpaInstallProgressCallback = void (*)(const IpaInstallProgress& progress, void* user);
+
+bool install_ipa_into_space_ex(
+    const std::string& base_dir,
+    const std::string& space_id,
+    const std::string& ipa_path,
+    InstalledIpaMeta& out_meta,
+    std::string& err,
+    std::string& err_code,
+    IpaInstallProgressCallback cb = nullptr,
+    void* user = nullptr);
+
 std::vector<InstalledIpaMeta> list_space_apps(const std::string& base_dir, const std::string& space_id);
 bool clear_space_app_data(const std::string& base_dir, const std::string& space_id, const std::string& bundle_id);
 bool uninstall_space_app(const std::string& base_dir, const std::string& space_id, const std::string& bundle_id);

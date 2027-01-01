@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// 版本号唯一真相源：仓库根目录 VERSION（格式 0.0.XXXX-beta）；versionCode = 100000 + XXXX，单调递增且高于历史 1.x 版本码。
+val birVersionName: String = rootProject.file("../VERSION").readText().trim()
+val birBuildNumber: Int = Regex("""^0\.0\.(\d+)-beta$""")
+    .matchEntire(birVersionName)
+    ?.groupValues?.get(1)?.toIntOrNull()
+    ?: error("VERSION must match 0.0.XXXX-beta, got: $birVersionName")
+val birVersionCode: Int = 100000 + birBuildNumber
+
 android {
     namespace = "com.berry.iparuntime"
     compileSdk = 36
@@ -12,8 +20,8 @@ android {
         applicationId = "com.berry.ipa.runtime"
         minSdk = 31
         targetSdk = 36
-        versionCode = 10400
-        versionName = "1.4.0"
+        versionCode = birVersionCode
+        versionName = birVersionName
 
         ndk { abiFilters += "arm64-v8a" }
 
@@ -25,6 +33,30 @@ android {
                     "-DBIR_BUILD_ANDROID_JNI=ON",
                 )
             }
+        }
+    }
+
+    // 永久发布签名密钥（android/app/keystore/berry-release.p12，指纹见 android/app/keystore/berry-release.sha256 与 docs/versioning.md）。
+    // 所有构建（debug / release）统一使用同一把永久密钥，保证应用内更新可覆盖安装且签名指纹跨版本稳定。
+    signingConfigs {
+        create("release") {
+            storeFile = file("keystore/berry-release.p12")
+            storeType = "PKCS12"
+            storePassword = System.getenv("BERRY_KEYSTORE_PASSWORD") ?: "berry-ipa-runtime"
+            keyAlias = System.getenv("BERRY_KEY_ALIAS") ?: "berry-release"
+            keyPassword = System.getenv("BERRY_KEY_PASSWORD") ?: "berry-ipa-runtime"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("release")
+        }
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 

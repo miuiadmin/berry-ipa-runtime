@@ -140,6 +140,26 @@ void* host_loop(void*) {
     return nullptr;
 }
 
+// 安装进度快照（"<percent>|<stage>|<stage_count>|<detail>"）
+std::mutex g_install_prog_mu;
+std::string g_install_prog = "0|0|6|";
+
+std::string sanitize_progress_detail(const std::string& in) {
+    std::string out = in;
+    for (char& c : out) {
+        if (c == '|') c = '/';
+        else if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    }
+    return out;
+}
+
+void install_progress_cb(const bir::IpaInstallProgress& p, void*) {
+    std::string snap = std::to_string(p.percent) + "|" + std::to_string(p.stage) + "|" +
+                       std::to_string(p.stage_count) + "|" + sanitize_progress_detail(p.detail);
+    std::lock_guard<std::mutex> lk(g_install_prog_mu);
+    g_install_prog = std::move(snap);
+}
+
 } // namespace
 
 extern "C" {
@@ -206,6 +226,42 @@ JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_installIpa(
         ? ("OK|" + meta.bundle_id + "|" + meta.label + "|" + meta.version + "|" + meta.min_ios + "|" + meta.macho_host_path + "|" + meta.icon_host_path)
         : ("ERR|" + err);
     return env->NewStringUTF(res.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_installIpaTracked(
+    JNIEnv* env, jclass, jstring jBaseDir, jstring jSpace, jstring jIpaPath) {
+    {
+        std::lock_guard<std::mutex> lk(g_install_prog_mu);
+        g_install_prog = "0|0|6|";
+    }
+    const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
+    const char* s = env->GetStringUTFChars(jSpace, nullptr);
+    const char* p = env->GetStringUTFChars(jIpaPath, nullptr);
+    bir::InstalledIpaMeta meta{};
+    std::string err, err_code;
+    bool ok = bir::install_ipa_into_space_ex(
+        b ? b : "", s ? s : "default", p ? p : "", meta, err, err_code,
+        install_progress_cb, nullptr);
+    if (b) env->ReleaseStringUTFChars(jBaseDir, b);
+    if (s) env->ReleaseStringUTFChars(jSpace, s);
+    if (p) env->ReleaseStringUTFChars(jIpaPath, p);
+    std::string res;
+    if (ok) {
+        res = "OK|" + meta.bundle_id + "|" + meta.label + "|" + meta.version + "|" + meta.min_ios + "|" +
+              (meta.is_arm64e ? "arm64e" : "arm64") + "|" + meta.macho_host_path + "|" + meta.icon_host_path;
+    } else {
+        res = "ERR|" + (err_code.empty() ? std::string("UNKNOWN") : err_code) + "|" + err;
+    }
+    return env->NewStringUTF(res.c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_installProgress(JNIEnv* env, jclass) {
+    std::string snap;
+    {
+        std::lock_guard<std::mutex> lk(g_install_prog_mu);
+        snap = g_install_prog;
+    }
+    return env->NewStringUTF(snap.c_str());
 }
 
 JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_listApps(

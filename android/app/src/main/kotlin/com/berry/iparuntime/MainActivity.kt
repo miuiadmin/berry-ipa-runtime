@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.Surface
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PhoneIphone
@@ -99,6 +101,8 @@ object BirNative {
     @JvmStatic external fun requestQuit()
     @JvmStatic external fun updateMotion(ax: Float, ay: Float, az: Float, gx: Float, gy: Float, gz: Float)
     @JvmStatic external fun installIpa(baseDir: String, spaceId: String, ipaPath: String): String
+    @JvmStatic external fun installIpaTracked(baseDir: String, spaceId: String, ipaPath: String): String
+    @JvmStatic external fun installProgress(): String
     @JvmStatic external fun listApps(baseDir: String, spaceId: String): String
     @JvmStatic external fun clearAppData(baseDir: String, spaceId: String, bundleId: String): Boolean
     @JvmStatic external fun uninstallApp(baseDir: String, spaceId: String, bundleId: String): Boolean
@@ -125,10 +129,11 @@ class MainActivity : ComponentActivity() {
     private val io = Executors.newSingleThreadExecutor()
     private var activeSpaceIdState by mutableStateOf("default")
     private var appsState by mutableStateOf<List<AppUiItem>>(emptyList())
+    private var pendingUpdate by mutableStateOf<UpdateInfo?>(null)
     private var appliedLanguage: String = AppLocaleHelper.LANG_ZH_CN
 
     private val pickIpa = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) handleImportIpa(uri)
+        if (uri != null) launchImportActivity(uri, null)
     }
 
     private val openSettingsLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -151,28 +156,37 @@ class MainActivity : ComponentActivity() {
         }.toList()
     }
 
-    private fun handleImportIpa(uri: Uri) {
-        val sid = activeSpaceIdState
-        io.execute {
-            val tmp = File(cacheDir, "import-${System.currentTimeMillis()}.ipa")
-            val msg = try {
-                contentResolver.openInputStream(uri)?.use { inp -> tmp.outputStream().use { inp.copyTo(it, 65536) } }
-                if (BirNative.loaded) BirNative.installIpa(filesDir.absolutePath, sid, tmp.absolutePath) else "ERR|native unavailable"
-            } catch (t: Throwable) {
-                "ERR|${t.message}"
-            } finally {
-                tmp.delete()
+    private fun queryDisplayName(uri: Uri): String {
+        val queried = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else null
             }
-            runOnUiThread {
-                if (msg.startsWith("OK|")) {
-                    reloadApps(sid)
-                    val appLabel = msg.split('|').getOrNull(2) ?: "IPA"
-                    Toast.makeText(this, getString(R.string.installed_toast, appLabel), Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, msg.removePrefix("ERR|"), Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+        }.getOrNull()
+        return queried?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "app.ipa"
+    }
+
+    private fun launchImportActivity(uri: Uri, displayName: String?) {
+        val name = displayName?.takeIf { it.isNotBlank() } ?: queryDisplayName(uri)
+        startActivity(
+            Intent(this, ImportActivity::class.java).apply {
+                putExtra(ImportActivity.EXTRA_SPACE_ID, activeSpaceIdState)
+                putExtra(ImportActivity.EXTRA_IPA_URI, uri.toString())
+                putExtra(ImportActivity.EXTRA_DISPLAY_NAME, name)
+            },
+        )
+    }
+
+    private fun isIpaViewIntent(intent: Intent?): Boolean {
+        if (intent?.action != Intent.ACTION_VIEW) return false
+        val uri = intent.data ?: return false
+        val last = uri.lastPathSegment?.lowercase().orEmpty()
+        val path = uri.path?.lowercase().orEmpty()
+        return last.endsWith(".ipa") || path.endsWith(".ipa")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -184,7 +198,24 @@ class MainActivity : ComponentActivity() {
         }
         reloadApps(activeSpaceIdState)
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "1.2.0-ios-wine"
+        // 处理外部应用 / 文件管理器以 ACTION_VIEW 打开的 .ipa
+        if (savedInstanceState == null && isIpaViewIntent(intent)) {
+            intent.data?.let { uri -> launchImportActivity(uri, null) }
+        }
+
+        // 启动时自动检查 GitHub 最新 Release（发现新版本后在首页展示 Tonal 横幅）
+        if (UpdateChecker.isAutoCheckEnabled(this)) {
+            io.execute {
+                val result = UpdateChecker.checkLatestBlocking(applicationContext)
+                result.getOrNull()?.let { info ->
+                    runOnUiThread {
+                        if (!isDestroyed) pendingUpdate = info
+                    }
+                }
+            }
+        }
+
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.0.1000-beta"
         val defaultLabel = getString(R.string.default_space)
 
         setContent {
@@ -193,6 +224,10 @@ class MainActivity : ComponentActivity() {
                     coreVersion = coreVersion,
                     initialSpaces = remember(defaultLabel) { listOf(SpaceUiItem("default", defaultLabel)) },
                     apps = appsState,
+                    updateInfo = pendingUpdate,
+                    onOpenUpdate = {
+                        startActivity(Intent(this, UpdateActivity::class.java))
+                    },
                     onSpaceChanged = { sid -> activeSpaceIdState = sid; reloadApps(sid) },
                     onImportIpa = { pickIpa.launch(arrayOf("*/*")) },
                     onOpenSettings = {
@@ -223,6 +258,25 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (isIpaViewIntent(intent)) {
+            intent.data?.let { uri -> launchImportActivity(uri, null) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从全屏导入页 / 设置页返回时刷新应用网格
+        reloadApps(activeSpaceIdState)
+    }
+
+    override fun onDestroy() {
+        io.shutdownNow()
+        super.onDestroy()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -231,6 +285,8 @@ private fun SpaceHomeScreen(
     coreVersion: String,
     initialSpaces: List<SpaceUiItem>,
     apps: List<AppUiItem>,
+    updateInfo: UpdateInfo?,
+    onOpenUpdate: () -> Unit,
     onSpaceChanged: (String) -> Unit,
     onImportIpa: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -285,6 +341,50 @@ private fun SpaceHomeScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
+            // 发现新版本时的 M3 Tonal 更新提示横幅
+            if (updateInfo != null) {
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = stringResource(R.string.update_banner_title, updateInfo.version),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = onOpenUpdate,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.update_banner_action),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+
             // M3 Tonal 运行时状态概览卡片（使用 Berry 3 同款白底深蓝线稿莓果标志）
             Card(
                 shape = MaterialTheme.shapes.large,

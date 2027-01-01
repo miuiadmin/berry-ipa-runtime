@@ -113,12 +113,62 @@ bool install_ipa_into_space(
     const std::string& ipa_path,
     InstalledIpaMeta& out_meta,
     std::string& err) {
+    std::string ec;
+    return install_ipa_into_space_ex(base_dir, space_id, ipa_path, out_meta, err, ec, nullptr, nullptr);
+}
+
+bool install_ipa_into_space_ex(
+    const std::string& base_dir,
+    const std::string& space_id,
+    const std::string& ipa_path,
+    InstalledIpaMeta& out_meta,
+    std::string& err,
+    std::string& err_code,
+    IpaInstallProgressCallback cb,
+    void* user) {
+    constexpr int kStageCount = 6;
+    err.clear();
+    err_code.clear();
+
+    auto emit = [&](int st, int pct, const std::string& detail, const std::string& code = std::string()) {
+        if (!cb) return;
+        IpaInstallProgress pr{};
+        pr.percent = pct;
+        pr.stage = st;
+        pr.stage_count = kStageCount;
+        pr.detail = detail;
+        pr.error_code = code;
+        cb(pr, user);
+    };
+    auto fail = [&](int st, int pct, const char* code, const std::string& msg) -> bool {
+        err_code = code;
+        err = msg.empty() ? std::string(code) : msg;
+        emit(st, pct, err, err_code);
+        return false;
+    };
+
+    // stage 0: 读取安装包 (0..15)
+    emit(0, 0, "读取安装包");
+    std::string ipa_name = ipa_path;
+    size_t slash = ipa_name.find_last_of('/');
+    if (slash != std::string::npos) ipa_name = ipa_name.substr(slash + 1);
+    if (ipa_name.empty()) ipa_name = ipa_path;
     std::vector<uint8_t> zip;
-    if (!read_file_all(ipa_path, zip)) { err = "failed to read ipa file"; return false; }
+    if (!read_file_all(ipa_path, zip))
+        return fail(0, 15, "READ_FAILED", "failed to read ipa file: " + ipa_path);
+    emit(0, 15, ipa_name);
 
+    // stage 1: 解析 ZIP 目录 (15..35)
+    emit(1, 15, "解析 ZIP 目录");
     std::vector<ZipEntryInfo> entries;
-    if (!parse_zip_directory(zip.data(), zip.size(), entries, err)) return false;
+    std::string zip_err;
+    if (!parse_zip_directory(zip.data(), zip.size(), entries, zip_err))
+        return fail(1, 35, "ZIP_INVALID",
+                    zip_err.empty() ? std::string("invalid zip/ipa archive") : zip_err);
+    emit(1, 35, "ZIP entries=" + std::to_string(entries.size()));
 
+    // stage 2: 解析 Info.plist (35..55)
+    emit(2, 35, "解析 Info.plist");
     const ZipEntryInfo* plist_entry = nullptr;
     std::string app_prefix, app_dir;
     for (const auto& e : entries) {
@@ -133,54 +183,80 @@ bool install_ipa_into_space(
             }
         }
     }
-    if (!plist_entry) { err = "Payload/*.app/Info.plist not found"; return false; }
+    if (!plist_entry)
+        return fail(2, 55, "PAYLOAD_MISSING", "Payload/*.app/Info.plist not found");
 
     std::vector<uint8_t> plist_bytes;
-    if (!extract_entry(zip, *plist_entry, plist_bytes)) { err = "failed to inflate Info.plist"; return false; }
+    if (!extract_entry(zip, *plist_entry, plist_bytes))
+        return fail(2, 55, "PLIST_INVALID", "failed to inflate Info.plist");
     PlistValue plist;
-    if (!parse_plist(plist_bytes.data(), plist_bytes.size(), plist, err)) return false;
+    std::string plist_err;
+    if (!parse_plist(plist_bytes.data(), plist_bytes.size(), plist, plist_err))
+        return fail(2, 55, "PLIST_INVALID",
+                    plist_err.empty() ? std::string("failed to parse Info.plist") : plist_err);
 
     std::string bundle_id = plist.get_string("CFBundleIdentifier");
-    if (bundle_id.empty()) { err = "Info.plist missing CFBundleIdentifier"; return false; }
+    if (bundle_id.empty())
+        return fail(2, 55, "BUNDLE_ID_MISSING", "Info.plist missing CFBundleIdentifier");
     std::string label = plist.get_string("CFBundleDisplayName", plist.get_string("CFBundleName", app_dir));
     std::string exe = plist.get_string("CFBundleExecutable", app_dir.substr(0, app_dir.rfind('.')));
     std::string ver = plist.get_string("CFBundleShortVersionString", "1.0");
     std::string min_ios = plist.get_string("MinimumOSVersion", "14.0");
+    emit(2, 55, "bundleId=" + bundle_id + " exe=" + exe);
 
-    // 校验主 Mach-O 可执行文件（拦截 FairPlay 加密未脱壳包）
+    // stage 3: 校验 Mach-O 与 FairPlay 壳状态 (55..75)
+    emit(3, 55, "校验 Mach-O 与 FairPlay 壳状态");
     const ZipEntryInfo* exe_entry = nullptr;
     for (const auto& e : entries) if (e.name == app_prefix + exe) { exe_entry = &e; break; }
-    if (!exe_entry) { err = "executable missing: " + exe; return false; }
+    if (!exe_entry)
+        return fail(3, 75, "EXECUTABLE_MISSING", "executable missing: " + exe);
     std::vector<uint8_t> exe_bytes;
-    if (!extract_entry(zip, *exe_entry, exe_bytes)) { err = "failed to inflate executable"; return false; }
+    if (!extract_entry(zip, *exe_entry, exe_bytes))
+        return fail(3, 75, "MACHO_INVALID", "failed to inflate executable: " + exe);
     MachOInspection mi = inspect_macho(exe_bytes.data(), exe_bytes.size());
-    if (!mi.ok) { err = mi.error; return false; }
-    if (mi.is_encrypted) { err = "FairPlay encrypted IPA (cryptid != 0); please provide decrypted .ipa"; return false; }
+    if (!mi.ok)
+        return fail(3, 75, "MACHO_INVALID", mi.error.empty() ? std::string("invalid Mach-O executable") : mi.error);
+    const char* arch_str = mi.is_arm64e ? "arm64e" : "arm64";
+    if (mi.is_encrypted)
+        return fail(3, 75, "FAIRPLAY_ENCRYPTED",
+                    std::string("FairPlay encrypted IPA (cryptid != 0, arch=") + arch_str +
+                        "); please provide decrypted .ipa");
+    emit(3, 75, std::string("arch=") + arch_str + " cryptid=0 (not encrypted)");
 
-    // 落盘到 iOS 沙箱容器目录
+    // stage 4: 解包到虚拟空间 (75..92)
+    emit(4, 75, "解包到虚拟空间");
     std::string sp_dir = base_dir + "/spaces/" + space_id;
     std::string bdl_root = sp_dir + "/root/var/mobile/Containers/Bundle/Application/" + bundle_id;
     remove_rf(bdl_root);
-    mkdir_p(bdl_root);
+    if (!mkdir_p(bdl_root))
+        return fail(4, 92, "IO_FAILED", "failed to create app bundle directory: " + bdl_root);
 
+    size_t extracted = 0;
     for (const auto& e : entries) {
-        if (e.name.rfind("Payload/", 0) != 0 || e.name.back() == '/') continue;
+        if (e.name.rfind("Payload/", 0) != 0 || e.name.empty() || e.name.back() == '/') continue;
         std::string rel = e.name.substr(8);
+        if (rel.empty()) continue;
         std::vector<uint8_t> content;
-        if (!extract_entry(zip, e, content)) continue;
+        if (!extract_entry(zip, e, content))
+            return fail(4, 92, "EXTRACT_FAILED", "failed to extract entry: " + e.name);
         std::string dst = bdl_root + "/" + rel;
-        write_file_all(dst, content.data(), content.size());
+        if (!write_file_all(dst, content.data(), content.size()))
+            return fail(4, 92, "EXTRACT_FAILED", "failed to write file: " + rel);
         if (rel == app_dir + "/" + exe) chmod(dst.c_str(), 0755);
+        extracted++;
     }
+    if (extracted == 0)
+        return fail(4, 92, "EXTRACT_FAILED", "no payload files extracted");
 
     std::string uuid = gen_uuid();
     std::string data_root = sp_dir + "/root/var/mobile/Containers/Data/Application/" + uuid;
-    mkdir_p(data_root + "/Documents");
-    mkdir_p(data_root + "/Library/Caches");
-    mkdir_p(data_root + "/Library/Preferences");
-    mkdir_p(data_root + "/tmp");
+    if (!mkdir_p(data_root + "/Documents") || !mkdir_p(data_root + "/Library/Caches") ||
+        !mkdir_p(data_root + "/Library/Preferences") || !mkdir_p(data_root + "/tmp"))
+        return fail(4, 92, "IO_FAILED", "failed to create app data container: " + data_root);
+    emit(4, 92, "extracted files=" + std::to_string(extracted));
 
-    // 自动挑取最高清应用图标（@3x > @2x > 普通 PNG）并把 Apple CgBI 转为标准 RGBA PNG 落盘
+    // stage 5: 提取应用图标 (92..100)
+    emit(5, 92, "提取应用图标");
     std::string icon_host_path;
     const ZipEntryInfo* best_icon = nullptr;
     uint64_t best_score = 0;
@@ -197,10 +273,13 @@ bool install_ipa_into_space(
     }
     if (best_icon) {
         std::vector<uint8_t> raw_icon, norm_icon;
-        if (extract_entry(zip, *best_icon, raw_icon) && normalize_cgbi_header(raw_icon.data(), raw_icon.size(), norm_icon)) {
-            icon_host_path = sp_dir + "/apps/" + bundle_id + "/icon.png";
-            write_file_all(icon_host_path, norm_icon.data(), norm_icon.size());
-        }
+        if (!extract_entry(zip, *best_icon, raw_icon))
+            return fail(5, 100, "ICON_FAILED", "failed to extract icon: " + best_icon->name);
+        if (!normalize_cgbi_header(raw_icon.data(), raw_icon.size(), norm_icon))
+            return fail(5, 100, "ICON_FAILED", "failed to normalize icon: " + best_icon->name);
+        icon_host_path = sp_dir + "/apps/" + bundle_id + "/icon.png";
+        if (!write_file_all(icon_host_path, norm_icon.data(), norm_icon.size()))
+            return fail(5, 100, "ICON_FAILED", "failed to write icon: " + icon_host_path);
     }
 
     out_meta = {
@@ -221,8 +300,12 @@ bool install_ipa_into_space(
        << "iconPath=" << out_meta.icon_host_path << "\n"
        << "isArm64e=" << (out_meta.is_arm64e ? "1" : "0") << "\n";
     std::string kv_str = kv.str();
-    write_file_all(sp_dir + "/apps/" + bundle_id + "/meta.kv",
-                   reinterpret_cast<const uint8_t*>(kv_str.data()), kv_str.size());
+    if (!write_file_all(sp_dir + "/apps/" + bundle_id + "/meta.kv",
+                        reinterpret_cast<const uint8_t*>(kv_str.data()), kv_str.size()))
+        return fail(5, 100, "IO_FAILED", "failed to write meta.kv for " + bundle_id);
+
+    emit(5, 100, best_icon ? std::string("icon.png") : std::string("no icon"));
+    emit(5, 100, "完成");
     return true;
 }
 

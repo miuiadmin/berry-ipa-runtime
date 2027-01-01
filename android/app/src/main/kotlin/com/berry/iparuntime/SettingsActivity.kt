@@ -1,6 +1,7 @@
 package com.berry.iparuntime
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -100,7 +102,7 @@ class SettingsActivity : ComponentActivity() {
         enableEdgeToEdge()
         activeSpaceId = intent.getStringExtra(EXTRA_SPACE_ID) ?: "default"
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "1.2.0-ios-wine"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "0.0.1000-beta"
         val gpuName = if (BirNative.loaded) {
             runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Clean-room")
         } else {
@@ -108,14 +110,18 @@ class SettingsActivity : ComponentActivity() {
         }
         val currentLang = AppLocaleHelper.getLanguage(this)
         val initialStub = AppLocaleHelper.getStubMissing(this)
+        val appVersion = UpdateChecker.currentVersion(this)
+        val initialAutoCheck = UpdateChecker.isAutoCheckEnabled(this)
 
         setContent {
             BerryMaterialTheme {
                 FullScreenSettings(
                     coreVersion = coreVersion,
                     gpuName = gpuName,
+                    appVersion = appVersion,
                     currentLanguage = currentLang,
                     initialStubMissing = initialStub,
+                    initialAutoCheck = initialAutoCheck,
                     onSelectLanguage = { tag ->
                         if (tag != AppLocaleHelper.getLanguage(this)) {
                             AppLocaleHelper.setLanguage(this, tag)
@@ -126,6 +132,12 @@ class SettingsActivity : ComponentActivity() {
                     onToggleStubMissing = { enabled ->
                         AppLocaleHelper.setStubMissing(this, enabled)
                         if (BirNative.loaded) BirNative.setStubMissing(enabled)
+                    },
+                    onToggleAutoCheck = { enabled ->
+                        UpdateChecker.setAutoCheckEnabled(this, enabled)
+                    },
+                    onOpenUpdate = {
+                        startActivity(Intent(this, UpdateActivity::class.java))
                     },
                     onImportBase = { pickBase.launch(arrayOf("*/*")) },
                     onNavigateBack = { finish() },
@@ -140,15 +152,20 @@ class SettingsActivity : ComponentActivity() {
 private fun FullScreenSettings(
     coreVersion: String,
     gpuName: String,
+    appVersion: String,
     currentLanguage: String,
     initialStubMissing: Boolean,
+    initialAutoCheck: Boolean,
     onSelectLanguage: (String) -> Unit,
     onToggleStubMissing: (Boolean) -> Unit,
+    onToggleAutoCheck: (Boolean) -> Unit,
+    onOpenUpdate: () -> Unit,
     onImportBase: () -> Unit,
     onNavigateBack: () -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var stubMissing by remember { mutableStateOf(initialStubMissing) }
+    var autoCheck by remember { mutableStateOf(initialAutoCheck) }
 
     val langOptions = listOf(
         AppLocaleHelper.LANG_ZH_CN to stringResource(R.string.lang_zh_cn),
@@ -325,7 +342,88 @@ private fun FullScreenSettings(
                 }
             }
 
-            // 分组 4：关于（使用 Berry 3 浏览器同款纯白底深蓝线稿莓果图标）
+            // 分组 4：软件更新（应用版本 / 自动检查更新 / 进入全屏更新页）
+            item {
+                SectionHeader(stringResource(R.string.section_update))
+                Spacer(Modifier.height(8.dp))
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = updateLabelWithValue(
+                                        stringResource(R.string.update_current_version),
+                                        "v$appVersion",
+                                    ),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = stringResource(R.string.update_settings_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        ListItem(
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            headlineContent = {
+                                Text(
+                                    text = stringResource(R.string.update_auto_check_title),
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            },
+                            supportingContent = {
+                                Text(text = stringResource(R.string.update_auto_check_desc))
+                            },
+                            trailingContent = {
+                                Switch(
+                                    checked = autoCheck,
+                                    onCheckedChange = { checked ->
+                                        autoCheck = checked
+                                        onToggleAutoCheck(checked)
+                                    },
+                                )
+                            },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenUpdate,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.update_check_btn))
+                        }
+                    }
+                }
+            }
+
+            // 分组 5：关于（使用 Berry 3 浏览器同款纯白底深蓝线稿莓果图标）
             item {
                 SectionHeader(stringResource(R.string.section_about))
                 Spacer(Modifier.height(8.dp))
@@ -419,4 +517,11 @@ private fun RuntimeRow(icon: ImageVector, title: String, value: String) {
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+}
+
+/** 将「标签 + 值」拼成一行文案：字符串带格式化占位符时用 String.format，否则追加值。 */
+private fun updateLabelWithValue(raw: String, value: String): String {
+    if (!raw.contains("%")) return if (raw.isBlank()) value else "$raw $value"
+    return runCatching { String.format(java.util.Locale.getDefault(), raw, value) }
+        .getOrDefault("$raw $value")
 }

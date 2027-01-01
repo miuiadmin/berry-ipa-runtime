@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 应用内 GitHub Release 更新检查与 APK 下载 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 应用内自更新：调起系统包安装器安装已下载的 APK -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -24,6 +29,17 @@
         </activity>
 
         <activity
+            android:name=".ImportActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
+            android:theme="@style/Theme.BerryIpaRuntime" />
+
+        <activity
+            android:name=".UpdateActivity"
+            android:exported="false"
+            android:theme="@style/Theme.BerryIpaRuntime" />
+
+        <activity
             android:name=".SettingsActivity"
             android:exported="false" />
 
@@ -31,5 +47,16 @@
             android:name=".AppSessionActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density"
             android:exported="false" />
+
+        <!-- 应用内自更新 APK 分发（UpdateChecker.installApk 使用 ${applicationId}.fileprovider） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>
