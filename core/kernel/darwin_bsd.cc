@@ -76,6 +76,11 @@ int darwin_sysctlbyname(const char* name, void* oldp, size_t* oldlenp, void*, si
     return 0;
 }
 
+int darwin_close(int fd) {
+    if (fd >= 0x400000) return bir_kqueue_close(fd);
+    return close(fd);
+}
+
 } // namespace
 
 extern "C" void* bir_resolve_darwin_symbol(const char* s) {
@@ -85,7 +90,7 @@ extern "C" void* bir_resolve_darwin_symbol(const char* s) {
     if (strcmp(s, "mmap") == 0) return reinterpret_cast<void*>(darwin_mmap);
     if (strcmp(s, "read") == 0) return reinterpret_cast<void*>(read);
     if (strcmp(s, "write") == 0) return reinterpret_cast<void*>(write);
-    if (strcmp(s, "close") == 0) return reinterpret_cast<void*>(close);
+    if (strcmp(s, "close") == 0) return reinterpret_cast<void*>(darwin_close);
     if (strcmp(s, "printf") == 0) return reinterpret_cast<void*>(printf);
     if (strcmp(s, "puts") == 0) return reinterpret_cast<void*>(puts);
     if (strcmp(s, "malloc") == 0) return reinterpret_cast<void*>(malloc);

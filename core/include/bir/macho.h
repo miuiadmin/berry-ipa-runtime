@@ -115,6 +115,22 @@ void init_macho_tlv_sections(
 
 uint64_t strip_arm64e_pac(uint64_t ptr);
 
+struct MachOAuditReport {
+    bool ok = false;
+    std::string error;
+    std::string arch;
+    bool is_encrypted = false;
+    std::string min_ios;
+    std::vector<std::string> linked_dylibs;
+    std::vector<std::string> resolved_symbols;
+    std::vector<std::string> missing_symbols;
+    double coverage_percent() const;
+};
+
+MachOAuditReport audit_macho_bytes(const uint8_t* data, size_t size);
+MachOAuditReport audit_file_path(const std::string& path);
+int print_audit_report(const std::string& path);
+
 } // namespace bir
 
 extern "C" {

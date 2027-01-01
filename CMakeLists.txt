@@ -29,10 +29,12 @@ set(BIR_CORE_SOURCES
     core/kernel/darwin_signal_trap.cc
     core/kernel/darwin_libc_ext.cc
     core/kernel/darwin_cxx_xml_iconv.cc
+    core/kernel/darwin_net_kqueue.cc
     core/kernel/mach_ipc.cc
     core/kernel/dispatch.cc
     core/objc/objc_runtime.cc
     core/objc/objc_runtime_ext.cc
+    core/objc/objc_exceptions.cc
     core/objc/objc_sections.cc
     core/objc/blocks.cc
     core/swift/swift_runtime.cc
@@ -42,6 +44,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/cf_ext_transforms.cc
     core/frameworks/foundation.cc
     core/frameworks/foundation_ext.cc
+    core/frameworks/foundation_collections.cc
     core/frameworks/foundation_kvc.cc
     core/frameworks/foundation_archiver.cc
     core/frameworks/foundation_formatters.cc
@@ -68,6 +71,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/sensors_haptics.cc
     core/frameworks/system_config_pasteboard.cc
     core/frameworks/commercial_kits.cc
+    core/cli/ipa_audit.cc
 )
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$" AND NOT APPLE)

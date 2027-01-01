@@ -27,6 +27,8 @@ void print_usage(FILE* out) {
             "Usage:\n"
             "  bir info <path.ipa | path.macho>\n"
             "      Inspect an .ipa archive or ARM64/ARM64e Mach-O binary.\n"
+            "  bir audit <path.ipa | path.macho>\n"
+            "      Audit static dyld symbol resolution coverage of an .ipa or Mach-O binary.\n"
             "  bir install <path.ipa> [--space <id>] [--base <dir>]\n"
             "      Unpack and install an .ipa into a virtual space container.\n"
             "  bir run <path.ipa | path.macho> [--space <id>] [--data <dir>] [--base <dir>] [--] [args...]\n"
@@ -264,6 +266,20 @@ int cmd_info(int argc, char** argv) {
     return cmd_info_macho(path, bytes);
 }
 
+int cmd_audit(int argc, char** argv) {
+    if (argc < 3) {
+        fprintf(stderr, "usage: bir audit <path.ipa | path.macho>\n");
+        return 2;
+    }
+    if (strcmp(argv[2], "--help") == 0 || strcmp(argv[2], "-h") == 0) {
+        print_usage(stdout);
+        return 0;
+    }
+    BirRuntimeConfig cfg{};
+    bir_runtime_init(&cfg);
+    return bir::print_audit_report(argv[2]);
+}
+
 int cmd_install(int argc, char** argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: bir install <path.ipa> [--space <id>] [--base <dir>]\n");
@@ -449,6 +465,9 @@ int main(int argc, char** argv) {
     }
     if (strcmp(cmd, "info") == 0) {
         return cmd_info(argc, argv);
+    }
+    if (strcmp(cmd, "audit") == 0) {
+        return cmd_audit(argc, argv);
     }
     if (strcmp(cmd, "install") == 0) {
         return cmd_install(argc, argv);

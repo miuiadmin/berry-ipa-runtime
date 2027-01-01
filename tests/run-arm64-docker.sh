@@ -49,5 +49,12 @@ docker run --rm --platform linux/arm64 \
     echo "=== M22 Gate #6: Live Metal -> Vulkan 1.3 SPIR-V Lavapipe GPU Pipeline ==="
     BIR_REQUIRE_VULKAN=1 su-exec nobody /tmp/bir-build/bir_metal_vulkan_live
 
-    echo "=== ALL 6 REAL ARM64 MACH-O & LIVE VULKAN 1.3 CI GATES + 75/75 C++20 TESTS PASSED ==="
+    echo "=== M23 Gate #7: bir audit 100.0% Symbol Coverage on IPA / ObjC / Swift Mach-O ==="
+    for TARGET in /tmp/bir-build/BerryUIKitDemo.ipa /tmp/bir-build/test_xcode_objc.macho /tmp/bir-build/test_swift_arm64.macho; do
+      AUD_OUT="$(/tmp/bir-build/bir audit "$TARGET")"
+      echo "$AUD_OUT"
+      echo "$AUD_OUT" | grep -q "100.0%"
+    done
+
+    echo "=== ALL 7 REAL ARM64 MACH-O & LIVE VULKAN 1.3 CI GATES + 80/80 C++20 TESTS PASSED ==="
   '

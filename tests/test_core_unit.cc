@@ -3654,18 +3654,18 @@ int main() {
               "bir_tlv_atexit destructors fired on thread exit for both pthreads");
     }
 
-    // 74. ARM64e PAC Pointer Stripping & v1.0.0 GA Runtime Version
+    // 74. ARM64e PAC Pointer Stripping & Runtime Version
     {
         CHECK(bir::strip_arm64e_pac(0xAB12000100004000ull) == 0x0000000100004000ull,
               "bir::strip_arm64e_pac(0xAB12000100004000) == 0x0000000100004000");
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "1.0.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.0.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "1.1.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.1.0-ios-wine\"");
     }
 
-    // 75. v1.0.0 GA Full 75/75 C++20 iOS Wine Core Completeness Verification
+    // 75. M22 Full 75-Test Milestone Completeness Verification
     {
         uint32_t gaSpvMagic = 0u;
         CHECK(bir_metal_embedded_spirv_words(&gaSpvMagic) > 10u && gaSpvMagic == 0x07230203u &&
@@ -3673,10 +3673,356 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "1.0.0-ios-wine") == 0,
-              "v1.0.0 GA completeness gate verified (75/75 C++20 iOS Wine core unit tests)");
+              strcmp(bir_runtime_version(), "1.1.0-ios-wine") == 0,
+              "M22 completeness gate verified");
     }
 
-    printf("[bir_unit_tests] ALL 75 M22 v1.0.0 GA C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 76. @synchronized (objc_sync_enter/exit recursive lock) + NSException + NSArray Fast Enumeration
+    {
+        auto syncEnter = reinterpret_cast<int (*)(void*)>(bir_resolve_symbol("_objc_sync_enter"));
+        auto syncExit  = reinterpret_cast<int (*)(void*)>(bir_resolve_symbol("_objc_sync_exit"));
+        auto excThrow  = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_objc_exception_throw"));
+        auto begCatch  = reinterpret_cast<void* (*)(void*)>(bir_resolve_symbol("_objc_begin_catch"));
+        auto endCatch  = reinterpret_cast<void (*)()>(bir_resolve_symbol("_objc_end_catch"));
+        using UncaughtFn = void (*)(void*);
+        auto setUncaught = reinterpret_cast<void (*)(UncaughtFn)>(bir_resolve_symbol("_NSSetUncaughtExceptionHandler"));
+        auto getUncaught = reinterpret_cast<UncaughtFn (*)()>(bir_resolve_symbol("_NSGetUncaughtExceptionHandler"));
+        CHECK(syncEnter && syncExit && excThrow && begCatch && endCatch && setUncaught && getUncaught,
+              "M23 ObjC sync & exception ABI symbols resolved via dyld");
+
+        void* lockToken = cfCreate(nullptr, "sync_token", 0);
+        CHECK(syncEnter(lockToken) == 0 && syncEnter(lockToken) == 0,
+              "objc_sync_enter supports recursive locking on same object");
+        CHECK(syncExit(lockToken) == 0 && syncExit(lockToken) == 0,
+              "objc_sync_exit unwinds recursive locks cleanly");
+        CHECK(syncExit(lockToken) == -1,
+              "objc_sync_exit returns error when thread does not own lock");
+
+        void* excCls = getCls("NSException");
+        CHECK(excCls != nullptr, "NSException class registered");
+        auto excWith = reinterpret_cast<void* (*)(void*, const char*, void*, void*, void*)>(
+            bir_objc_lookup_imp(excCls, "exceptionWithName:reason:userInfo:"));
+        CHECK(excWith != nullptr, "NSException +exceptionWithName:reason:userInfo: registered");
+        void* exName   = cfCreate(nullptr, "NSInvalidArgumentException", 0);
+        void* exReason = cfCreate(nullptr, "bad M23 argument", 0);
+        void* exObj    = excWith(excCls, "exceptionWithName:reason:userInfo:", exName, exReason, nullptr);
+        CHECK(exObj != nullptr, "NSException instance created");
+
+        auto exGetName   = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(exObj, "name"));
+        auto exGetReason = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(exObj, "reason"));
+        auto exRaise     = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(exObj, "raise"));
+        CHECK(strcmp(bir::nsstring_to_cstr(exGetName(exObj, "name")), "NSInvalidArgumentException") == 0 &&
+              strcmp(bir::nsstring_to_cstr(exGetReason(exObj, "reason")), "bad M23 argument") == 0,
+              "NSException -name and -reason match");
+
+        static void* g_caught_ex76 = nullptr;
+        g_caught_ex76 = nullptr;
+        auto handler76 = +[](void* e) { g_caught_ex76 = e; };
+        setUncaught(handler76);
+        CHECK(getUncaught() == handler76, "NSGetUncaughtExceptionHandler returns installed handler");
+        exRaise(exObj, "raise");
+        CHECK(g_caught_ex76 == exObj, "NSException -raise triggered uncaught exception handler");
+        setUncaught(nullptr);
+
+        void* caught = begCatch(nullptr);
+        CHECK(caught == exObj, "objc_begin_catch returned last thrown NSException");
+        endCatch();
+
+        // NSArray / NSMutableArray fast enumeration over 3 elements in batches of 2
+        struct TestFastEnumState {
+            unsigned long  state;
+            void**         itemsPtr;
+            unsigned long* mutationsPtr;
+            unsigned long  extra[5];
+        };
+        void* mArrCls = getCls("NSMutableArray");
+        void* arr = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(mArrCls, "array"))(mArrCls, "array");
+        auto arrAdd = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(arr, "addObject:"));
+        arrAdd(arr, "addObject:", cfCreate(nullptr, "alpha", 0));
+        arrAdd(arr, "addObject:", cfCreate(nullptr, "beta", 0));
+        arrAdd(arr, "addObject:", cfCreate(nullptr, "gamma", 0));
+
+        auto fastEnum = reinterpret_cast<unsigned long (*)(void*, const char*, TestFastEnumState*, void**, unsigned long)>(
+            bir_objc_lookup_imp(arr, "countByEnumeratingWithState:objects:count:"));
+        CHECK(fastEnum != nullptr, "NSArray -countByEnumeratingWithState:objects:count: registered");
+
+        TestFastEnumState st{};
+        void* stackbuf[2]{};
+        std::vector<std::string> collected;
+        unsigned long n = 0;
+        while ((n = fastEnum(arr, "countByEnumeratingWithState:objects:count:", &st, stackbuf, 2ul)) > 0ul) {
+            CHECK(st.mutationsPtr != nullptr && st.itemsPtr != nullptr, "NSFastEnumerationState pointers valid");
+            for (unsigned long i = 0; i < n; ++i) {
+                collected.emplace_back(bir::nsstring_to_cstr(st.itemsPtr[i]));
+            }
+        }
+        CHECK(collected.size() == 3u && collected[0] == "alpha" &&
+              collected[1] == "beta" && collected[2] == "gamma",
+              "NSArray fast enumeration iterated all 3 elements in exact order");
+    }
+
+    // 77. NSSet/NSMutableSet + NSCache + NSLock + NSThread (+isMainThread) + Rich NSString
+    {
+        void* mutSetCls = getCls("NSMutableSet");
+        void* cacheCls  = getCls("NSCache");
+        void* lockCls   = getCls("NSLock");
+        void* threadCls = getCls("NSThread");
+        CHECK(mutSetCls && cacheCls && lockCls && threadCls,
+              "NSSet/NSMutableSet, NSCache, NSLock, NSThread classes registered");
+
+        // NSMutableSet value deduplication for NSString + allObjects -> NSArray*
+        void* setObj = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(mutSetCls, "set"))(mutSetCls, "set");
+        auto setAdd = reinterpret_cast<void (*)(void*, const char*, void*)>(bir_objc_lookup_imp(setObj, "addObject:"));
+        auto setCnt = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(setObj, "count"));
+        auto setHas = reinterpret_cast<int (*)(void*, const char*, void*)>(bir_objc_lookup_imp(setObj, "containsObject:"));
+        auto setAll = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(setObj, "allObjects"));
+        setAdd(setObj, "addObject:", cfCreate(nullptr, "apple", 0));
+        setAdd(setObj, "addObject:", cfCreate(nullptr, "berry", 0));
+        setAdd(setObj, "addObject:", cfCreate(nullptr, "apple", 0));
+        CHECK(setCnt(setObj, "count") == 2u &&
+              setHas(setObj, "containsObject:", cfCreate(nullptr, "apple", 0)) == 1 &&
+              setHas(setObj, "containsObject:", cfCreate(nullptr, "missing", 0)) == 0,
+              "NSMutableSet deduplicated NSString by value");
+        void* allArr = setAll(setObj, "allObjects");
+        auto allArrCnt = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(allArr, "count"));
+        CHECK(allArr && allArrCnt && allArrCnt(allArr, "count") == 2u,
+              "NSSet -allObjects returned NSArray with 2 items");
+
+        // NSCache LRU eviction with countLimit=2
+        void* cache = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(cacheCls, "new"))(cacheCls, "new");
+        auto cSetLim = reinterpret_cast<void (*)(void*, const char*, uint64_t)>(bir_objc_lookup_imp(cache, "setCountLimit:"));
+        auto cSetObj = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(bir_objc_lookup_imp(cache, "setObject:forKey:"));
+        auto cGetObj = reinterpret_cast<void* (*)(void*, const char*, void*)>(bir_objc_lookup_imp(cache, "objectForKey:"));
+        cSetLim(cache, "setCountLimit:", 2u);
+        void* v1 = cfCreate(nullptr, "val1", 0);
+        void* v2 = cfCreate(nullptr, "val2", 0);
+        void* v3 = cfCreate(nullptr, "val3", 0);
+        cSetObj(cache, "setObject:forKey:", v1, cfCreate(nullptr, "k1", 0));
+        cSetObj(cache, "setObject:forKey:", v2, cfCreate(nullptr, "k2", 0));
+        cSetObj(cache, "setObject:forKey:", v3, cfCreate(nullptr, "k3", 0));
+        CHECK(cGetObj(cache, "objectForKey:", cfCreate(nullptr, "k1", 0)) == nullptr &&
+              cGetObj(cache, "objectForKey:", cfCreate(nullptr, "k2", 0)) == v2 &&
+              cGetObj(cache, "objectForKey:", cfCreate(nullptr, "k3", 0)) == v3,
+              "NSCache enforced LRU countLimit=2 eviction");
+
+        // NSLock
+        void* lk = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(lockCls, "new"))(lockCls, "new");
+        auto lkLock   = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(lk, "lock"));
+        auto lkUnlock = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(lk, "unlock"));
+        auto lkTry    = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(lk, "tryLock"));
+        lkLock(lk, "lock");
+        CHECK(lkTry(lk, "tryLock") == 0, "NSLock -tryLock returns 0 while locked");
+        lkUnlock(lk, "unlock");
+        CHECK(lkTry(lk, "tryLock") == 1, "NSLock -tryLock succeeds after unlock");
+        lkUnlock(lk, "unlock");
+
+        // NSThread (+isMainThread)
+        auto thIsMain = reinterpret_cast<int (*)(void*, const char*)>(bir_objc_lookup_imp(threadCls, "isMainThread"));
+        auto thCur    = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(threadCls, "currentThread"));
+        CHECK(thIsMain && thIsMain(threadCls, "isMainThread") == 1 &&
+              thCur && thCur(threadCls, "currentThread") != nullptr,
+              "NSThread +isMainThread == 1 and +currentThread non-null");
+
+        // Rich NSString methods
+        void* s = cfCreate(nullptr, "Berry_iOS_Wine_42", 0);
+        auto fnHasPre = reinterpret_cast<int (*)(void*, const char*, void*)>(bir_objc_lookup_imp(s, "hasPrefix:"));
+        auto fnHasSuf = reinterpret_cast<int (*)(void*, const char*, void*)>(bir_objc_lookup_imp(s, "hasSuffix:"));
+        auto fnSplit  = reinterpret_cast<void* (*)(void*, const char*, void*)>(bir_objc_lookup_imp(s, "componentsSeparatedByString:"));
+        auto fnLower  = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(s, "lowercaseString"));
+        auto fnUpper  = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(s, "uppercaseString"));
+        auto fnIntVal = reinterpret_cast<int32_t (*)(void*, const char*)>(bir_objc_lookup_imp(s, "intValue"));
+        CHECK(fnHasPre && fnHasSuf && fnSplit && fnLower && fnUpper && fnIntVal,
+              "Rich NSString methods registered on NSString");
+
+        CHECK(fnHasPre(s, "hasPrefix:", cfCreate(nullptr, "Berry_", 0)) == 1 &&
+              fnHasPre(s, "hasPrefix:", cfCreate(nullptr, "Other", 0)) == 0 &&
+              fnHasSuf(s, "hasSuffix:", cfCreate(nullptr, "_42", 0)) == 1 &&
+              fnHasSuf(s, "hasSuffix:", cfCreate(nullptr, "_99", 0)) == 0,
+              "NSString -hasPrefix: and -hasSuffix: matched expected results");
+
+        void* parts = fnSplit(s, "componentsSeparatedByString:", cfCreate(nullptr, "_", 0));
+        auto pCnt = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(parts, "count"));
+        auto pAt  = reinterpret_cast<void* (*)(void*, const char*, uint64_t)>(bir_objc_lookup_imp(parts, "objectAtIndex:"));
+        CHECK(parts && pCnt(parts, "count") == 4u &&
+              strcmp(bir::nsstring_to_cstr(pAt(parts, "objectAtIndex:", 0)), "Berry") == 0 &&
+              strcmp(bir::nsstring_to_cstr(pAt(parts, "objectAtIndex:", 3)), "42") == 0,
+              "NSString -componentsSeparatedByString: split into 4 components");
+
+        CHECK(strcmp(bir::nsstring_to_cstr(fnLower(s, "lowercaseString")), "berry_ios_wine_42") == 0 &&
+              strcmp(bir::nsstring_to_cstr(fnUpper(s, "uppercaseString")), "BERRY_IOS_WINE_42") == 0,
+              "NSString -lowercaseString and -uppercaseString converted case");
+
+        void* numStr = cfCreate(nullptr, "42", 0);
+        void* negStr = cfCreate(nullptr, "-123", 0);
+        CHECK(fnIntVal(numStr, "intValue") == 42 && fnIntVal(negStr, "intValue") == -123,
+              "NSString -intValue parsed positive and negative integers");
+    }
+
+    // 78. REAL Darwin kqueue()/kevent() (EVFILT_READ on POSIX pipe + EVFILT_TIMER) + OSAtomicIncrement32Barrier
+    {
+        struct TestDarwinKevent {
+            uintptr_t ident;
+            int16_t   filter;
+            uint16_t  flags;
+            uint32_t  fflags;
+            intptr_t  data;
+            void*     udata;
+        };
+        auto kqFn = reinterpret_cast<int (*)()>(bir_resolve_symbol("_kqueue"));
+        auto kevFn = reinterpret_cast<int (*)(int, const TestDarwinKevent*, int, TestDarwinKevent*, int, const timespec*)>(
+            bir_resolve_symbol("_kevent"));
+        auto inc32Bar = reinterpret_cast<int32_t (*)(volatile int32_t*)>(
+            bir_resolve_symbol("_OSAtomicIncrement32Barrier"));
+        auto cas32Bar = reinterpret_cast<bool (*)(int32_t, int32_t, volatile int32_t*)>(
+            bir_resolve_symbol("_OSAtomicCompareAndSwap32Barrier"));
+        CHECK(kqFn && kevFn && inc32Bar && cas32Bar,
+              "Darwin kqueue/kevent & OSAtomic* symbols resolved via dyld");
+
+        int pipeFds[2] = {-1, -1};
+        CHECK(pipe(pipeFds) == 0, "POSIX pipe created for kqueue EVFILT_READ test");
+        int kq = kqFn();
+        CHECK(kq >= 0x400000, "Darwin kqueue() returned virtual handle >= 0x400000");
+
+        void* readTag = reinterpret_cast<void*>(static_cast<uintptr_t>(0xCAFEBABEull));
+        TestDarwinKevent regRead{};
+        regRead.ident  = static_cast<uintptr_t>(pipeFds[0]);
+        regRead.filter = -1;     // EVFILT_READ
+        regRead.flags  = 0x0001; // EV_ADD
+        regRead.udata  = readTag;
+        CHECK(kevFn(kq, &regRead, 1, nullptr, 0, nullptr) == 0,
+              "kevent EV_ADD EVFILT_READ succeeded");
+
+        const char payload4[4] = {'B', 'I', 'R', '!'};
+        CHECK(write(pipeFds[1], payload4, 4) == 4, "wrote 4 bytes into pipe");
+
+        TestDarwinKevent readyEv{};
+        timespec ts500{0, 500000000L};
+        int nReady = kevFn(kq, nullptr, 0, &readyEv, 1, &ts500);
+        CHECK(nReady == 1 &&
+              readyEv.ident == static_cast<uintptr_t>(pipeFds[0]) &&
+              readyEv.filter == -1 &&
+              readyEv.udata == readTag &&
+              readyEv.data >= 4,
+              "kevent EVFILT_READ returned 1 ready event with matching ident, udata & >=4 bytes");
+
+        // Remove read knote and test EVFILT_TIMER firing
+        TestDarwinKevent delRead = regRead;
+        delRead.flags = 0x0002; // EV_DELETE
+        CHECK(kevFn(kq, &delRead, 1, nullptr, 0, nullptr) == 0, "kevent EV_DELETE EVFILT_READ succeeded");
+
+        void* timerTag = reinterpret_cast<void*>(static_cast<uintptr_t>(0x12345678ull));
+        TestDarwinKevent regTimer{};
+        regTimer.ident  = 777u;
+        regTimer.filter = -7;          // EVFILT_TIMER
+        regTimer.flags  = 0x0001 | 0x0010; // EV_ADD | EV_ONESHOT
+        regTimer.data   = 15;          // 15 ms
+        regTimer.udata  = timerTag;
+        TestDarwinKevent timerEv{};
+        int nTimer = kevFn(kq, &regTimer, 1, &timerEv, 1, &ts500);
+        CHECK(nTimer == 1 &&
+              timerEv.ident == 777u &&
+              timerEv.filter == -7 &&
+              timerEv.udata == timerTag &&
+              timerEv.data >= 1,
+              "kevent EVFILT_TIMER fired with matching ident, udata & expirations >= 1");
+
+        CHECK(bir_kqueue_close(kq) == 0, "bir_kqueue_close released kqueue handle cleanly");
+        close(pipeFds[0]);
+        close(pipeFds[1]);
+
+        volatile int32_t atomicVal = 10;
+        CHECK(inc32Bar(&atomicVal) == 11 && inc32Bar(&atomicVal) == 12 && atomicVal == 12,
+              "OSAtomicIncrement32Barrier incremented atomically 10 -> 11 -> 12");
+        CHECK(cas32Bar(12, 99, &atomicVal) && atomicVal == 99 && !cas32Bar(12, 50, &atomicVal),
+              "OSAtomicCompareAndSwap32Barrier swapped expected value atomically");
+    }
+
+    // 79. bir::audit_macho_bytes: 100% coverage on clean Mach-O & missing-symbol reporting on unknown import
+    {
+        auto buildAuditMacho = [](const std::vector<std::string>& imports) -> std::vector<uint8_t> {
+            std::string strtab(1, '\0');
+            std::vector<bir::Nlist64> syms;
+            for (const auto& name : imports) {
+                bir::Nlist64 nl{};
+                nl.n_strx  = static_cast<uint32_t>(strtab.size());
+                nl.n_type  = 0x01u; // N_EXT | N_UNDF
+                nl.n_sect  = 0u;
+                nl.n_desc  = 0u;
+                nl.n_value = 0u;
+                syms.push_back(nl);
+                strtab.append(name);
+                strtab.push_back('\0');
+            }
+
+            const uint32_t hdrSz    = static_cast<uint32_t>(sizeof(bir::MachHeader64));
+            const uint32_t lcSz     = static_cast<uint32_t>(sizeof(bir::SymtabCommand));
+            const uint32_t symOff   = hdrSz + lcSz;
+            const uint32_t symBytes = static_cast<uint32_t>(syms.size() * sizeof(bir::Nlist64));
+            const uint32_t strOff   = symOff + symBytes;
+
+            bir::MachHeader64 mh{};
+            mh.magic      = bir::kMachMagic64;
+            mh.cputype    = bir::kCpuTypeArm64;
+            mh.cpusubtype = 0u;
+            mh.filetype   = 2u; // MH_EXECUTE
+            mh.ncmds      = 1u;
+            mh.sizeofcmds = lcSz;
+            mh.flags      = 0x200000u;
+
+            bir::SymtabCommand st{};
+            st.cmd     = bir::kLcSymtab;
+            st.cmdsize = lcSz;
+            st.symoff  = symOff;
+            st.nsyms   = static_cast<uint32_t>(syms.size());
+            st.stroff  = strOff;
+            st.strsize = static_cast<uint32_t>(strtab.size());
+
+            std::vector<uint8_t> bin(strOff + strtab.size(), 0u);
+            memcpy(bin.data(), &mh, sizeof(mh));
+            memcpy(bin.data() + hdrSz, &st, sizeof(st));
+            if (!syms.empty()) {
+                memcpy(bin.data() + symOff, syms.data(), symBytes);
+            }
+            memcpy(bin.data() + strOff, strtab.data(), strtab.size());
+            return bin;
+        };
+
+        auto cleanBin = buildAuditMacho({"_objc_msgSend", "_NSLog", "_kqueue", "_objc_sync_enter"});
+        bir::MachOAuditReport cleanRep = bir::audit_macho_bytes(cleanBin.data(), cleanBin.size());
+        CHECK(cleanRep.ok &&
+              cleanRep.resolved_symbols.size() == 4u &&
+              cleanRep.missing_symbols.empty() &&
+              std::fabs(cleanRep.coverage_percent() - 100.0) < 1e-6,
+              "bir::audit_macho_bytes reported 100.0% coverage (4/4) on clean synthetic Mach-O");
+
+        auto partialBin = buildAuditMacho({"_objc_msgSend", "_bir_definitely_unknown_symbol_m23"});
+        bir::MachOAuditReport partialRep = bir::audit_macho_bytes(partialBin.data(), partialBin.size());
+        CHECK(partialRep.ok &&
+              partialRep.resolved_symbols.size() == 1u &&
+              partialRep.missing_symbols.size() == 1u &&
+              partialRep.missing_symbols[0] == "_bir_definitely_unknown_symbol_m23" &&
+              std::fabs(partialRep.coverage_percent() - 50.0) < 1e-6,
+              "bir::audit_macho_bytes accurately reported missing symbol & 50.0% coverage");
+    }
+
+    // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
+    {
+        CHECK(strcmp(bir_runtime_version(), "1.1.0-ios-wine") == 0 &&
+              getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
+              getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
+              getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
+              bir_resolve_symbol("_objc_sync_enter") != nullptr &&
+              bir_resolve_symbol("_kqueue") != nullptr &&
+              bir_resolve_symbol("_kevent") != nullptr &&
+              bir_resolve_symbol("_OSAtomicIncrement32Barrier") != nullptr,
+              "v1.1.0 completeness gate verified (80/80 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 80 M23 v1.1.0 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

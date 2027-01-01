@@ -14,6 +14,8 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::objc_init_runtime();
     bir::register_foundation_classes();
     bir::register_foundation_ext_classes();
+    bir::register_objc_exceptions_and_fast_enum();
+    bir::register_foundation_collections_classes();
     bir::register_foundation_kvc_classes();
     bir::register_regex_class();
     bir::register_network_and_runloop_classes();
@@ -50,11 +52,13 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_tlv_symbol(s)) return p;
     if (void* p = bir_resolve_objc_symbol(s)) return p;
     if (void* p = bir_resolve_objc_ext_symbol(s)) return p;
+    if (void* p = bir_resolve_objc_exc_symbol(s)) return p;
     if (void* p = bir_resolve_blocks_symbol(s)) return p;
     if (void* p = bir_resolve_swift_symbol(s)) return p;
     if (void* p = bir_resolve_swift_ext_symbol(s)) return p;
     if (void* p = bir_resolve_swift_stdlib_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_mach_symbol(s)) return p;
+    if (void* p = bir_resolve_kqueue_net_symbol(s)) return p;
     if (void* p = bir_resolve_dispatch_symbol(s)) return p;
     if (void* p = bir_resolve_cf_symbol(s)) return p;
     if (void* p = bir_resolve_cf_ext_symbol(s)) return p;
