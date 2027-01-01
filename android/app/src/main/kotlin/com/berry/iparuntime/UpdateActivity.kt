@@ -91,7 +91,7 @@ class UpdateActivity : ComponentActivity() {
 
     private var phase by mutableStateOf(UpdatePhase.CHECKING)
     private var info by mutableStateOf<UpdateInfo?>(null)
-    private var progress by mutableStateOf(0)
+    private var downloadProgress by mutableStateOf(0)
     private var errorDetail by mutableStateOf<String?>(null)
     private var downloadError by mutableStateOf(false)
     private var autoCheck by mutableStateOf(true)
@@ -115,7 +115,7 @@ class UpdateActivity : ComponentActivity() {
                     currentVersion = currentVersion,
                     phase = phase,
                     info = info,
-                    progress = progress,
+                    progress = downloadProgress,
                     errorDetail = errorDetail,
                     downloadError = downloadError,
                     autoCheck = autoCheck,
@@ -159,7 +159,7 @@ class UpdateActivity : ComponentActivity() {
         checkInFlight = true
         downloadError = false
         errorDetail = null
-        progress = 0
+        downloadProgress = 0
         phase = UpdatePhase.CHECKING
 
         executor.execute {
@@ -217,7 +217,7 @@ class UpdateActivity : ComponentActivity() {
         }
         downloadError = false
         errorDetail = null
-        progress = 0
+        downloadProgress = 0
         phase = UpdatePhase.DOWNLOADING
 
         executor.execute {
@@ -225,7 +225,7 @@ class UpdateActivity : ComponentActivity() {
             val ok = UpdateChecker.downloadApkBlocking(target.apkUrl, dest) { pct ->
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed && phase == UpdatePhase.DOWNLOADING) {
-                        progress = pct.coerceIn(0, 100)
+                        downloadProgress = pct.coerceIn(0, 100)
                     }
                 }
             }
@@ -233,7 +233,7 @@ class UpdateActivity : ComponentActivity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (ok) {
                     downloadedFile = dest
-                    progress = 100
+                    downloadProgress = 100
                     phase = UpdatePhase.DOWNLOADED
                 } else {
                     downloadError = true
