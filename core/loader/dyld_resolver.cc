@@ -41,6 +41,8 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir::register_uikit_containers_classes();
     bir::register_uikit_autolayout_classes();
     bir::register_commercial_kit_classes();
+    bir::register_websocket_and_cfnet_classes();
+    bir::register_imageio_uiimage_ext();
 }
 
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
@@ -62,9 +64,11 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_dispatch_symbol(s)) return p;
     if (void* p = bir_resolve_cf_symbol(s)) return p;
     if (void* p = bir_resolve_cf_ext_symbol(s)) return p;
+    if (void* p = bir_resolve_cfnet_symbol(s)) return p;
     if (void* p = bir_resolve_foundation_symbol(s)) return p;
     if (void* p = bir_resolve_cg_symbol(s)) return p;
     if (void* p = bir_resolve_cg_paths_symbol(s)) return p;
+    if (void* p = bir_resolve_imageio_symbol(s)) return p;
     if (void* p = bir_resolve_coretext_symbol(s)) return p;
     if (void* p = bir_resolve_uikit_symbol(s)) return p;
     if (void* p = bir_resolve_metal_symbol(s)) return p;
@@ -78,6 +82,7 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_sqlite_symbol(s)) return p;
     if (void* p = bir_resolve_syslibs_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_syslibs_symbol(s)) return p;
+    if (void* p = bir_resolve_darwin_fs_symbol(s)) return p;
     if (void* p = bir_resolve_darwin_symbol(s)) return p;
     if (void* p = bir_resolve_libc_ext_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_libc_ext_symbol(s)) return p;

@@ -301,4 +301,32 @@ JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_uninstallApp(
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_auditMachO(
+    JNIEnv* env, jclass, jstring jPath) {
+    if (!jPath) return env->NewStringUTF("ERR|empty path");
+    const char* p = env->GetStringUTFChars(jPath, nullptr);
+    std::string path = p ? p : "";
+    if (p) env->ReleaseStringUTFChars(jPath, p);
+
+    bir_runtime_init(nullptr);
+    bir::MachOAuditReport rep = bir::audit_file_path(path);
+    if (!rep.ok) {
+        std::string err = "ERR|" + (rep.error.empty() ? std::string("audit failed") : rep.error);
+        return env->NewStringUTF(err.c_str());
+    }
+
+    const size_t resolved = rep.resolved_symbols.size();
+    const size_t total = resolved + rep.missing_symbols.size();
+    std::string missing_csv;
+    for (size_t i = 0; i < rep.missing_symbols.size(); ++i) {
+        if (i > 0) missing_csv.push_back(',');
+        missing_csv += rep.missing_symbols[i];
+    }
+    std::string out = "OK|" + rep.arch + "|" + rep.min_ios + "|" +
+                      (rep.is_encrypted ? "1" : "0") + "|" +
+                      std::to_string(resolved) + "|" + std::to_string(total) + "|" +
+                      missing_csv;
+    return env->NewStringUTF(out.c_str());
+}
+
 } // extern "C"

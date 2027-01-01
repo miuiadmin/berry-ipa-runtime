@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -70,11 +71,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.berry.iparuntime.ui.AppAuditSheet
+import com.berry.iparuntime.ui.AppAuditUiData
 import com.berry.iparuntime.ui.BerryMaterialTheme
 import com.berry.iparuntime.ui.RuntimeDiagnosticsSheet
 
@@ -96,6 +100,7 @@ object BirNative {
     @JvmStatic external fun listApps(baseDir: String, spaceId: String): String
     @JvmStatic external fun clearAppData(baseDir: String, spaceId: String, bundleId: String): Boolean
     @JvmStatic external fun uninstallApp(baseDir: String, spaceId: String, bundleId: String): Boolean
+    @JvmStatic external fun auditMachO(path: String): String
 }
 
 data class SpaceUiItem(val id: String, val name: String)
@@ -164,7 +169,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         reloadApps(activeSpaceIdState)
 
-        val coreVersion = if (BirNative.loaded) BirNative.version() else "1.1.0-ios-wine"
+        val coreVersion = if (BirNative.loaded) BirNative.version() else "1.2.0-ios-wine"
         val gpuName = if (BirNative.loaded) {
             runCatching { BirNative.gpuName() }.getOrDefault("Vulkan / Software")
         } else {
@@ -220,11 +225,13 @@ private fun SpaceHomeScreen(
     onLaunchApp: (AppUiItem, String) -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val context = LocalContext.current
     var spaces by remember { mutableStateOf(initialSpaces) }
     var activeSpaceId by remember { mutableStateOf(initialSpaces.first().id) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var stubMissingEnabled by remember { mutableStateOf(false) }
     var managingApp by remember { mutableStateOf<AppUiItem?>(null) }
+    var auditData by remember { mutableStateOf<AppAuditUiData?>(null) }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -488,6 +495,39 @@ private fun SpaceHomeScreen(
                     Text(stringResource(R.string.launch_app))
                 }
                 FilledTonalButton(
+                    onClick = {
+                        managingApp = null
+                        val raw = if (BirNative.loaded) {
+                            runCatching { BirNative.auditMachO(app.machoPath) }.getOrElse { "ERR|${it.message}" }
+                        } else {
+                            "ERR|native unavailable"
+                        }
+                        if (raw.startsWith("OK|")) {
+                            val p = raw.split('|')
+                            auditData = AppAuditUiData(
+                                appLabel = app.label,
+                                arch = p.getOrElse(1) { "arm64" },
+                                minIos = p.getOrElse(2) { app.minIos }.ifBlank { app.minIos },
+                                encrypted = p.getOrElse(3) { "0" } == "1",
+                                resolvedCount = p.getOrElse(4) { "0" }.toIntOrNull() ?: 0,
+                                totalCount = p.getOrElse(5) { "0" }.toIntOrNull() ?: 0,
+                                missingSymbols = p.getOrElse(6) { "" }
+                                    .split(',')
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() },
+                            )
+                        } else {
+                            Toast.makeText(context, raw.removePrefix("ERR|"), Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.FactCheck, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Audit Compatibility")
+                }
+                FilledTonalButton(
                     onClick = { onClearAppData(app, activeSpaceId); managingApp = null },
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -507,5 +547,12 @@ private fun SpaceHomeScreen(
                 }
             }
         }
+    }
+
+    auditData?.let { data ->
+        AppAuditSheet(
+            data = data,
+            onDismiss = { auditData = null },
+        )
     }
 }

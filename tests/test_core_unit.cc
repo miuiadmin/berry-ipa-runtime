@@ -3661,8 +3661,8 @@ int main() {
         CHECK(bir::strip_arm64e_pac(0x0000FFFFFFFFFFFFull) == 0x0000FFFFFFFFFFFFull &&
               bir::strip_arm64e_pac(0xFFFF000000000000ull) == 0ull,
               "bir::strip_arm64e_pac preserves 48-bit canonical user VA and clears bits 48..63");
-        CHECK(strcmp(bir_runtime_version(), "1.1.0-ios-wine") == 0,
-              "bir_runtime_version() == \"1.1.0-ios-wine\"");
+        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.2.0-ios-wine\"");
     }
 
     // 75. M22 Full 75-Test Milestone Completeness Verification
@@ -3673,7 +3673,7 @@ int main() {
               getCls("NSCalendar") && getCls("NSDateComponents") &&
               getCls("NSScanner") && getCls("NSFileHandle") &&
               bir_resolve_tlv_symbol("_tlv_bootstrap") != nullptr &&
-              strcmp(bir_runtime_version(), "1.1.0-ios-wine") == 0,
+              strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0,
               "M22 completeness gate verified");
     }
 
@@ -4012,7 +4012,7 @@ int main() {
 
     // 80. v1.1.0 Full 80/80 C++20 iOS Wine Core Completeness Verification
     {
-        CHECK(strcmp(bir_runtime_version(), "1.1.0-ios-wine") == 0 &&
+        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0 &&
               getCls("NSException") && getCls("NSSet") && getCls("NSMutableSet") &&
               getCls("NSCache") && getCls("NSLock") && getCls("NSRecursiveLock") &&
               getCls("NSCondition") && getCls("NSThread") && getCls("NSCharacterSet") &&
@@ -4020,9 +4020,451 @@ int main() {
               bir_resolve_symbol("_kqueue") != nullptr &&
               bir_resolve_symbol("_kevent") != nullptr &&
               bir_resolve_symbol("_OSAtomicIncrement32Barrier") != nullptr,
-              "v1.1.0 completeness gate verified (80/80 C++20 iOS Wine core unit tests)");
+              "M23 completeness gate verified (80/80 baseline C++20 iOS Wine core unit tests)");
     }
 
-    printf("[bir_unit_tests] ALL 80 M23 v1.1.0 C++20 iOS WINE CORE TESTS PASSED!\n");
+    // 81. Exact Darwin ARM64 struct stat (144 bytes, st_size @ 96) & struct dirent (1048 bytes, d_namlen @ 18)
+    {
+        struct TestDarwinTimespec { int64_t tv_sec; int64_t tv_nsec; };
+        struct TestDarwinStat64 {
+            int32_t  st_dev;
+            uint16_t st_mode;
+            uint16_t st_nlink;
+            uint64_t st_ino;
+            uint32_t st_uid;
+            uint32_t st_gid;
+            int32_t  st_rdev;
+            int32_t  st_pad0;
+            TestDarwinTimespec st_atimespec;
+            TestDarwinTimespec st_mtimespec;
+            TestDarwinTimespec st_ctimespec;
+            TestDarwinTimespec st_birthtimespec;
+            int64_t  st_size;
+            int64_t  st_blocks;
+            int32_t  st_blksize;
+            uint32_t st_flags;
+            uint32_t st_gen;
+            int32_t  st_lspare;
+            int64_t  st_qspare[2];
+        };
+        struct TestDarwinDirent64 {
+            uint64_t d_ino;
+            uint64_t d_seekoff;
+            uint16_t d_reclen;
+            uint16_t d_namlen;
+            uint8_t  d_type;
+            char     d_name[1024];
+        };
+        static_assert(sizeof(TestDarwinStat64) == 144, "Darwin struct stat must be 144 bytes");
+        static_assert(offsetof(TestDarwinStat64, st_size) == 96, "Darwin st_size must be at offset 96");
+        static_assert(sizeof(TestDarwinDirent64) == 1048, "Darwin struct dirent must be 1048 bytes");
+        static_assert(offsetof(TestDarwinDirent64, d_namlen) == 18, "Darwin d_namlen must be at offset 18");
+        static_assert(offsetof(TestDarwinDirent64, d_name) == 21, "Darwin d_name must be at offset 21");
+
+        auto statFn     = reinterpret_cast<int (*)(const char*, TestDarwinStat64*)>(bir_resolve_darwin_fs_symbol("stat"));
+        auto opendirFn  = reinterpret_cast<void* (*)(const char*)>(bir_resolve_darwin_fs_symbol("opendir"));
+        auto readdirFn  = reinterpret_cast<TestDarwinDirent64* (*)(void*)>(bir_resolve_darwin_fs_symbol("readdir"));
+        auto closedirFn = reinterpret_cast<int (*)(void*)>(bir_resolve_darwin_fs_symbol("closedir"));
+        CHECK(statFn && opendirFn && readdirFn && closedirFn,
+              "bir_resolve_darwin_fs_symbol resolved stat/opendir/readdir/closedir");
+        CHECK(bir_resolve_symbol("_stat") == reinterpret_cast<void*>(statFn) &&
+              bir_resolve_symbol("_stat$INODE64") == reinterpret_cast<void*>(statFn) &&
+              bir_resolve_symbol("_readdir$INODE64") == reinterpret_cast<void*>(readdirFn),
+              "dyld routes _stat / _stat$INODE64 / _readdir$INODE64 to Darwin ABI translator");
+
+        std::string tmpDir = "/tmp/bir_test81_" + std::to_string(getpid());
+        std::string tmpFile = tmpDir + "/sample.bin";
+        BirRuntimeConfig cfg81{"test81", "", "", ""};
+        bir_runtime_init(&cfg81);
+        (void)unlink(tmpFile.c_str());
+        (void)rmdir(tmpDir.c_str());
+        CHECK(mkdir(tmpDir.c_str(), 0755) == 0, "created /tmp dir for Darwin stat/dirent test");
+
+        int fd = open(tmpFile.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        CHECK(fd >= 0, "created /tmp sample.bin for Darwin stat test");
+        std::vector<uint8_t> payload(1337u, 0x5Au);
+        CHECK(write(fd, payload.data(), payload.size()) == 1337, "wrote 1337 bytes to sample.bin");
+        close(fd);
+
+        TestDarwinStat64 dst{};
+        CHECK(statFn(tmpFile.c_str(), &dst) == 0 &&
+              dst.st_size == 1337 &&
+              S_ISREG(dst.st_mode),
+              "Darwin stat (144B) returned exact st_size==1337 at offset 96 & regular file mode");
+
+        void* dirp = opendirFn(tmpDir.c_str());
+        CHECK(dirp != nullptr, "Darwin opendir opened /tmp test dir");
+        bool foundSample = false;
+        while (TestDarwinDirent64* ent = readdirFn(dirp)) {
+            if (strcmp(ent->d_name, "sample.bin") == 0) {
+                CHECK(ent->d_namlen == 10u && ent->d_ino != 0u,
+                      "Darwin readdir returned exact d_namlen==10 & d_name==sample.bin");
+                foundSample = true;
+                break;
+            }
+        }
+        CHECK(closedirFn(dirp) == 0 && foundSample,
+              "Darwin opendir/readdir/closedir located sample.bin and closed cleanly");
+
+        (void)unlink(tmpFile.c_str());
+        (void)rmdir(tmpDir.c_str());
+    }
+
+    // 82. LIVE RFC 6455 WebSocket Loopback: [[NSURLSession sharedSession] webSocketTaskWithURL:] -> sendMessage -> receiveMessage
+    {
+        struct WsLoopServerCtx {
+            int listen_fd = -1;
+            std::atomic<bool> got_upgrade{false};
+            std::atomic<bool> got_hello{false};
+            std::atomic<bool> sent_echo{false};
+        };
+
+        int lfd = socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(lfd >= 0, "created WebSocket loopback listen socket");
+        int reuse = 1;
+        (void)setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        sockaddr_in wsa{};
+        wsa.sin_family = AF_INET;
+        wsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        wsa.sin_port = 0;
+        CHECK(bind(lfd, reinterpret_cast<sockaddr*>(&wsa), sizeof(wsa)) == 0 && listen(lfd, 2) == 0,
+              "bound & listened on WebSocket loopback server");
+        socklen_t wlen = sizeof(wsa);
+        CHECK(getsockname(lfd, reinterpret_cast<sockaddr*>(&wsa), &wlen) == 0, "getsockname ws port");
+        uint16_t wsPort = ntohs(wsa.sin_port);
+
+        WsLoopServerCtx sctx{};
+        sctx.listen_fd = lfd;
+        pthread_t wsThread{};
+        pthread_create(&wsThread, nullptr, [](void* p) -> void* {
+            auto* ctx = static_cast<WsLoopServerCtx*>(p);
+            int c = accept(ctx->listen_fd, nullptr, nullptr);
+            if (c < 0) return nullptr;
+            timeval tv{3, 0};
+            (void)setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            (void)setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+            auto recvExact = [](int fd, uint8_t* dst, size_t n) -> bool {
+                size_t got = 0;
+                while (got < n) {
+                    ssize_t r = recv(fd, dst + got, n - got, 0);
+                    if (r < 0 && errno == EINTR) continue;
+                    if (r <= 0) return false;
+                    got += static_cast<size_t>(r);
+                }
+                return true;
+            };
+
+            std::string req;
+            char ch = 0;
+            while (req.size() < 4096u) {
+                ssize_t r = recv(c, &ch, 1, 0);
+                if (r < 0 && errno == EINTR) continue;
+                if (r <= 0) break;
+                req.push_back(ch);
+                if (req.size() >= 4u && req.compare(req.size() - 4u, 4u, "\r\n\r\n") == 0) {
+                    break;
+                }
+            }
+            if (req.find("Upgrade: websocket") != std::string::npos &&
+                req.find("Sec-WebSocket-Key:") != std::string::npos) {
+                ctx->got_upgrade.store(true, std::memory_order_release);
+                const char* resp =
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+                    "\r\n";
+                (void)send(c, resp, strlen(resp), 0);
+
+                uint8_t fh[2]{};
+                if (recvExact(c, fh, 2)) {
+                    const uint8_t opcode = static_cast<uint8_t>(fh[0] & 0x0Fu);
+                    const bool masked = (fh[1] & 0x80u) != 0;
+                    const size_t plen = static_cast<size_t>(fh[1] & 0x7Fu);
+                    uint8_t mask[4]{};
+                    if (opcode == 0x1u && masked && plen < 126u && recvExact(c, mask, 4)) {
+                        std::string decoded(plen, '\0');
+                        std::vector<uint8_t> raw(plen);
+                        if (plen == 0u || recvExact(c, raw.data(), plen)) {
+                            for (size_t i = 0; i < plen; ++i) {
+                                decoded[i] = static_cast<char>(raw[i] ^ mask[i & 3u]);
+                            }
+                            if (decoded == "HelloWS") {
+                                ctx->got_hello.store(true, std::memory_order_release);
+                                std::string echo = "ECHO:" + decoded;
+                                std::vector<uint8_t> out;
+                                out.push_back(0x81u); // FIN=1, Text frame
+                                out.push_back(static_cast<uint8_t>(echo.size())); // unmasked server frame
+                                out.insert(out.end(), echo.begin(), echo.end());
+                                if (send(c, out.data(), out.size(), 0) == static_cast<ssize_t>(out.size())) {
+                                    ctx->sent_echo.store(true, std::memory_order_release);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Wait cleanly for client close/shutdown to avoid premature TCP RST
+                uint8_t drain[64];
+                while (recv(c, drain, sizeof(drain), 0) > 0) {}
+            }
+            close(c);
+            return nullptr;
+        }, &sctx);
+
+        static std::atomic<bool> g_ws_send_done{false};
+        static std::atomic<bool> g_ws_send_ok{false};
+        static std::atomic<bool> g_ws_recv_done{false};
+        static std::atomic<bool> g_ws_recv_err_nil{false};
+        static std::atomic<int64_t> g_ws_recv_type{-1};
+        static std::string g_ws_recv_text;
+        g_ws_send_done.store(false);
+        g_ws_send_ok.store(false);
+        g_ws_recv_done.store(false);
+        g_ws_recv_err_nil.store(false);
+        g_ws_recv_type.store(-1);
+        g_ws_recv_text.clear();
+
+        struct WsBlkDesc { uintptr_t reserved; uintptr_t size; };
+        static WsBlkDesc g_ws_send_desc{0, 40};
+        static WsBlkDesc g_ws_recv_desc{0, 40};
+        struct WsSendBlk { void* isa; int32_t f, r; void (*invoke)(void*, void*); WsBlkDesc* d; };
+        struct WsRecvBlk { void* isa; int32_t f, r; void (*invoke)(void*, void*, void*); WsBlkDesc* d; };
+
+        WsSendBlk sendBlk{
+            bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+            +[](void*, void* err) {
+                g_ws_send_ok.store(err == nullptr, std::memory_order_release);
+                g_ws_send_done.store(true, std::memory_order_release);
+            },
+            &g_ws_send_desc
+        };
+        WsRecvBlk recvBlk{
+            bir_resolve_symbol("__NSConcreteGlobalBlock"), (1 << 28), 0,
+            +[](void*, void* msg, void* err) {
+                g_ws_recv_err_nil.store(err == nullptr, std::memory_order_release);
+                if (msg) {
+                    auto tImp = reinterpret_cast<int64_t (*)(void*, const char*)>(bir_objc_lookup_imp(msg, "type"));
+                    auto sImp = reinterpret_cast<void* (*)(void*, const char*)>(bir_objc_lookup_imp(msg, "string"));
+                    if (tImp) g_ws_recv_type.store(tImp(msg, "type"), std::memory_order_release);
+                    if (sImp) {
+                        void* ns = sImp(msg, "string");
+                        if (ns) g_ws_recv_text = bir::nsstring_to_cstr(ns);
+                    }
+                }
+                g_ws_recv_done.store(true, std::memory_order_release);
+            },
+            &g_ws_recv_desc
+        };
+
+        char wsUrlBuf[128];
+        snprintf(wsUrlBuf, sizeof(wsUrlBuf), "ws://127.0.0.1:%u/echo", wsPort);
+        void* wsUrl = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, wsUrlBuf, 0));
+        auto wsTaskImp = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(sess, "webSocketTaskWithURL:"));
+        CHECK(wsTaskImp != nullptr, "NSURLSession -webSocketTaskWithURL: attached");
+        void* wsTask = wsTaskImp(sess, "webSocketTaskWithURL:", wsUrl);
+        CHECK(wsTask != nullptr, "NSURLSessionWebSocketTask created");
+
+        auto wsResume = reinterpret_cast<void (*)(void*, const char*)>(bir_objc_lookup_imp(wsTask, "resume"));
+        auto wsSend   = reinterpret_cast<void (*)(void*, const char*, void*, void*)>(
+            bir_objc_lookup_imp(wsTask, "sendMessage:completionHandler:"));
+        auto wsRecv   = reinterpret_cast<void (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(wsTask, "receiveMessageWithCompletionHandler:"));
+        auto wsCancel = reinterpret_cast<void (*)(void*, const char*, int64_t, void*)>(
+            bir_objc_lookup_imp(wsTask, "cancelWithCloseCode:reason:"));
+        CHECK(wsResume && wsSend && wsRecv && wsCancel, "NSURLSessionWebSocketTask methods registered");
+
+        void* wsMsgCls = getCls("NSURLSessionWebSocketMessage");
+        CHECK(wsMsgCls != nullptr, "NSURLSessionWebSocketMessage registered");
+        void* msgAlloc = reinterpret_cast<void* (*)(void*, const char*)>(
+            bir_objc_lookup_imp(wsMsgCls, "alloc"))(wsMsgCls, "alloc");
+        void* helloMsg = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(msgAlloc, "initWithString:"))(msgAlloc, "initWithString:", cfCreate(nullptr, "HelloWS", 0));
+        CHECK(helloMsg != nullptr, "NSURLSessionWebSocketMessage initWithString: created HelloWS");
+
+        wsResume(wsTask, "resume");
+        wsSend(wsTask, "sendMessage:completionHandler:", helloMsg, &sendBlk);
+        wsRecv(wsTask, "receiveMessageWithCompletionHandler:", &recvBlk);
+
+        for (int i = 0; i < 600 && !(g_ws_send_done.load() && g_ws_recv_done.load()); ++i) {
+            usleep(5000);
+        }
+        wsCancel(wsTask, "cancelWithCloseCode:reason:", 1000, nullptr);
+        pthread_join(wsThread, nullptr);
+        close(lfd);
+
+        CHECK(sctx.got_upgrade.load() && sctx.got_hello.load() && sctx.sent_echo.load() &&
+              g_ws_send_done.load() && g_ws_send_ok.load() &&
+              g_ws_recv_done.load() && g_ws_recv_err_nil.load() &&
+              g_ws_recv_type.load() == 1 && g_ws_recv_text == "ECHO:HelloWS",
+              "LIVE RFC 6455 WebSocket loopback echoed exact \"ECHO:HelloWS\"");
+    }
+
+    // 83. ImageIO CGImageSourceCreateWithData -> CGImageSourceCreateImageAtIndex -> CGImageGetWidth/Height + UIImagePNGRepresentation roundtrip
+    {
+        // Construct a 4x3 32-bit top-down BGRA BMP with distinct RGBA pixels
+        constexpr int kW = 4;
+        constexpr int kH = 3;
+        std::vector<uint8_t> expectedRgba(static_cast<size_t>(kW * kH * 4));
+        std::vector<uint8_t> bmp(54u + static_cast<size_t>(kW * kH * 4), 0u);
+        auto putU16LE = [&](size_t off, uint16_t v) {
+            bmp[off] = static_cast<uint8_t>(v & 0xFFu);
+            bmp[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+        };
+        auto putU32LE = [&](size_t off, uint32_t v) {
+            bmp[off] = static_cast<uint8_t>(v & 0xFFu);
+            bmp[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+            bmp[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+            bmp[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+        };
+        bmp[0] = 'B'; bmp[1] = 'M';
+        putU32LE(2, static_cast<uint32_t>(bmp.size()));
+        putU32LE(10, 54u); // pixel data offset
+        putU32LE(14, 40u); // BITMAPINFOHEADER
+        putU32LE(18, static_cast<uint32_t>(kW));
+        putU32LE(22, static_cast<uint32_t>(-kH)); // top-down
+        putU16LE(26, 1u);  // planes
+        putU16LE(28, 32u); // 32-bit BGRA
+        putU32LE(30, 0u);  // BI_RGB
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const uint8_t r = static_cast<uint8_t>(30 + x * 50);
+                const uint8_t g = static_cast<uint8_t>(40 + y * 60);
+                const uint8_t b = static_cast<uint8_t>(200 - x * 25 - y * 15);
+                const uint8_t a = static_cast<uint8_t>((x == 0 && y == 0) ? 180 : 255);
+                const size_t idx = static_cast<size_t>((y * kW + x) * 4);
+                expectedRgba[idx + 0] = r;
+                expectedRgba[idx + 1] = g;
+                expectedRgba[idx + 2] = b;
+                expectedRgba[idx + 3] = a;
+                bmp[54u + idx + 0] = b;
+                bmp[54u + idx + 1] = g;
+                bmp[54u + idx + 2] = r;
+                bmp[54u + idx + 3] = a;
+            }
+        }
+
+        void* nsDataCls = getCls("NSData");
+        auto dataWithBytes = reinterpret_cast<void* (*)(void*, const char*, const void*, uint64_t)>(
+            bir_objc_lookup_imp(nsDataCls, "dataWithBytes:length:"));
+        CHECK(dataWithBytes != nullptr, "NSData +dataWithBytes:length: resolved");
+        void* bmpData = dataWithBytes(nsDataCls, "dataWithBytes:length:", bmp.data(), static_cast<uint64_t>(bmp.size()));
+
+        auto srcCreate = reinterpret_cast<void* (*)(void*, void*)>(bir_resolve_symbol("_CGImageSourceCreateWithData"));
+        auto srcCount  = reinterpret_cast<size_t (*)(void*)>(bir_resolve_symbol("_CGImageSourceGetCount"));
+        auto srcImage  = reinterpret_cast<void* (*)(void*, size_t, void*)>(bir_resolve_symbol("_CGImageSourceCreateImageAtIndex"));
+        auto imgW      = reinterpret_cast<size_t (*)(void*)>(bir_resolve_symbol("_CGImageGetWidth"));
+        auto imgH      = reinterpret_cast<size_t (*)(void*)>(bir_resolve_symbol("_CGImageGetHeight"));
+        auto imgBpr    = reinterpret_cast<size_t (*)(void*)>(bir_resolve_symbol("_CGImageGetBytesPerRow"));
+        auto imgRel    = reinterpret_cast<void (*)(void*)>(bir_resolve_symbol("_CGImageRelease"));
+        auto toPng     = reinterpret_cast<void* (*)(void*)>(bir_resolve_symbol("_UIImagePNGRepresentation"));
+        auto toJpeg    = reinterpret_cast<void* (*)(void*, double)>(bir_resolve_symbol("_UIImageJPEGRepresentation"));
+        CHECK(srcCreate && srcCount && srcImage && imgW && imgH && imgBpr && imgRel && toPng && toJpeg,
+              "ImageIO CGImageSource / CGImage / UIImagePNGRepresentation / UIImageJPEGRepresentation resolved");
+
+        void* imgSrc = srcCreate(bmpData, nullptr);
+        CHECK(imgSrc != nullptr && srcCount(imgSrc) == 1u, "CGImageSourceCreateWithData decoded BMP count==1");
+        void* cgImg = srcImage(imgSrc, 0u, nullptr);
+        CHECK(cgImg != nullptr && imgW(cgImg) == 4u && imgH(cgImg) == 3u && imgBpr(cgImg) == 16u,
+              "CGImageSourceCreateImageAtIndex returned 4x3 CGImage with 16 bytesPerRow");
+
+        void* uiImgCls = getCls("UIImage");
+        auto uiImgWithCg = reinterpret_cast<void* (*)(void*, const char*, void*)>(
+            bir_objc_lookup_imp(uiImgCls, "imageWithCGImage:"));
+        CHECK(uiImgWithCg != nullptr, "UIImage +imageWithCGImage: registered");
+        void* uiImg = uiImgWithCg(uiImgCls, "imageWithCGImage:", cgImg);
+        CHECK(uiImg != nullptr, "UIImage created from CGImage");
+
+        void* pngData = toPng(uiImg);
+        CHECK(pngData != nullptr, "UIImagePNGRepresentation produced NSData");
+        auto dBytesImp = reinterpret_cast<const void* (*)(void*, const char*)>(bir_objc_lookup_imp(pngData, "bytes"));
+        auto dLenImp   = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(pngData, "length"));
+        const auto* pngPtr = static_cast<const uint8_t*>(dBytesImp(pngData, "bytes"));
+        const size_t pngLen = static_cast<size_t>(dLenImp(pngData, "length"));
+        CHECK(pngPtr && pngLen > 32u && pngPtr[0] == 0x89u && pngPtr[1] == 'P' && pngPtr[2] == 'N' && pngPtr[3] == 'G',
+              "UIImagePNGRepresentation output starts with valid PNG signature");
+
+        int dw = 0, dh = 0;
+        std::vector<uint8_t> decodedRgba;
+        CHECK(bir::decode_png_rgba(pngPtr, pngLen, dw, dh, decodedRgba) &&
+              dw == kW && dh == kH && decodedRgba == expectedRgba,
+              "UIImagePNGRepresentation roundtrip verified pixel-for-pixel via bir::decode_png_rgba");
+
+        void* jpgData = toJpeg(uiImg, 0.85);
+        CHECK(jpgData != nullptr, "UIImageJPEGRepresentation produced NSData");
+        const auto* jpgPtr = static_cast<const uint8_t*>(dBytesImp(jpgData, "bytes"));
+        const size_t jpgLen = static_cast<size_t>(dLenImp(jpgData, "length"));
+        CHECK(jpgPtr && jpgLen > 20u && jpgPtr[0] == 0xFFu && jpgPtr[1] == 0xD8u &&
+              jpgPtr[jpgLen - 2] == 0xFFu && jpgPtr[jpgLen - 1] == 0xD9u,
+              "UIImageJPEGRepresentation produced valid Baseline JFIF JPEG");
+        void* jpgSrc = srcCreate(jpgData, nullptr);
+        void* jpgCg  = jpgSrc ? srcImage(jpgSrc, 0u, nullptr) : nullptr;
+        CHECK(jpgCg != nullptr && imgW(jpgCg) == 4u && imgH(jpgCg) == 3u,
+              "CGImageSource parsed SOF0 dimensions (4x3) from encoded JPEG");
+
+        imgRel(jpgCg);
+        imgRel(cgImg);
+        imgRel(uiImg);
+    }
+
+    // 84. CFNetwork CFHTTPMessageCreateRequest + CFHTTPMessageCopySerializedMessage + v1.2.0 version
+    {
+        auto httpCreate = reinterpret_cast<void* (*)(void*, const void*, const void*, const void*)>(
+            bir_resolve_symbol("_CFHTTPMessageCreateRequest"));
+        auto httpSetHdr = reinterpret_cast<void (*)(void*, const void*, const void*)>(
+            bir_resolve_symbol("_CFHTTPMessageSetHeaderFieldValue"));
+        auto httpSer    = reinterpret_cast<void* (*)(const void*)>(
+            bir_resolve_symbol("_CFHTTPMessageCopySerializedMessage"));
+        auto copyProxy  = reinterpret_cast<void* (*)()>(
+            bir_resolve_symbol("_CFNetworkCopySystemProxySettings"));
+        auto* ver11Ptr  = static_cast<void**>(bir_resolve_symbol("_kCFHTTPVersion1_1"));
+        CHECK(httpCreate && httpSetHdr && httpSer && copyProxy && ver11Ptr && *ver11Ptr,
+              "CFNetwork CFHTTPMessage & proxy symbols resolved via dyld");
+
+        void* reqUrl84 = urlInit(urlCls, "URLWithString:", cfCreate(nullptr, "https://api.berry.local/v1/ping", 0));
+        void* cfReq = httpCreate(nullptr, cfCreate(nullptr, "POST", 0), reqUrl84, *ver11Ptr);
+        CHECK(cfReq != nullptr, "CFHTTPMessageCreateRequest created request");
+        httpSetHdr(cfReq, cfCreate(nullptr, "Host", 0), cfCreate(nullptr, "api.berry.local", 0));
+        httpSetHdr(cfReq, cfCreate(nullptr, "X-Berry-Test", 0), cfCreate(nullptr, "m24", 0));
+
+        void* serData = httpSer(cfReq);
+        CHECK(serData != nullptr, "CFHTTPMessageCopySerializedMessage returned NSData");
+        auto dBytesImp = reinterpret_cast<const void* (*)(void*, const char*)>(bir_objc_lookup_imp(serData, "bytes"));
+        auto dLenImp   = reinterpret_cast<uint64_t (*)(void*, const char*)>(bir_objc_lookup_imp(serData, "length"));
+        std::string wire(static_cast<const char*>(dBytesImp(serData, "bytes")),
+                         static_cast<size_t>(dLenImp(serData, "length")));
+        CHECK(wire.rfind("POST /v1/ping HTTP/1.1\r\n", 0) == 0 &&
+              wire.find("Host: api.berry.local\r\n") != std::string::npos &&
+              wire.find("X-Berry-Test: m24\r\n") != std::string::npos &&
+              wire.find("\r\n\r\n") != std::string::npos,
+              "CFHTTPMessageCopySerializedMessage emitted authentic HTTP/1.1 request wire format");
+
+        void* proxyDict = copyProxy();
+        CHECK(proxyDict != nullptr, "CFNetworkCopySystemProxySettings returned dictionary");
+        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0,
+              "bir_runtime_version() == \"1.2.0-ios-wine\"");
+    }
+
+    // 85. v1.2.0 Full 85/85 C++20 iOS Wine Core Completeness Verification
+    {
+        CHECK(strcmp(bir_runtime_version(), "1.2.0-ios-wine") == 0 &&
+              getCls("NSURLSessionWebSocketTask") &&
+              getCls("NSURLSessionWebSocketMessage") &&
+              getCls("CGImageSource") &&
+              bir_resolve_symbol("_stat") != nullptr &&
+              bir_resolve_symbol("_stat$INODE64") != nullptr &&
+              bir_resolve_symbol("_opendir$INODE64") != nullptr &&
+              bir_resolve_symbol("_readdir$INODE64") != nullptr &&
+              bir_resolve_symbol("_fcntl") != nullptr &&
+              bir_resolve_symbol("_CFHTTPMessageCreateRequest") != nullptr &&
+              bir_resolve_symbol("_CFNetworkCopySystemProxySettings") != nullptr &&
+              bir_resolve_symbol("_CGImageSourceCreateWithData") != nullptr &&
+              bir_resolve_symbol("_UIImagePNGRepresentation") != nullptr &&
+              bir_resolve_symbol("_UIImageJPEGRepresentation") != nullptr,
+              "v1.2.0 completeness gate verified (85/85 C++20 iOS Wine core unit tests)");
+    }
+
+    printf("[bir_unit_tests] ALL 85 M24 v1.2.0 C++20 iOS WINE CORE TESTS PASSED!\n");
     return 0;
 }

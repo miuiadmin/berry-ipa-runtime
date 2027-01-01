@@ -28,6 +28,7 @@ set(BIR_CORE_SOURCES
     core/kernel/darwin_syscalls.cc
     core/kernel/darwin_signal_trap.cc
     core/kernel/darwin_libc_ext.cc
+    core/kernel/darwin_stdio_stat.cc
     core/kernel/darwin_cxx_xml_iconv.cc
     core/kernel/darwin_net_kqueue.cc
     core/kernel/mach_ipc.cc
@@ -50,9 +51,11 @@ set(BIR_CORE_SOURCES
     core/frameworks/foundation_formatters.cc
     core/frameworks/coredata.cc
     core/frameworks/network_runloop.cc
+    core/frameworks/websocket_cfnet.cc
     core/frameworks/coregraphics.cc
     core/frameworks/coregraphics_paths.cc
     core/frameworks/coretext_ttf.cc
+    core/frameworks/imageio_jpeg.cc
     core/frameworks/uikit.cc
     core/frameworks/uikit_controls.cc
     core/frameworks/uikit_table.cc
