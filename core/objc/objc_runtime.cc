@@ -5,6 +5,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <cstring>
 #include <new>
 #include <cstddef>
 #include <unordered_map>
