@@ -1320,7 +1320,11 @@ void* resolve_dispatch_overlay(const char* s) {
 
     // DispatchTime / DispatchTimeInterval
     if (strstr(s, "0A4TimeV3now") != nullptr) {
+#if defined(__aarch64__)
         return reinterpret_cast<void*>(&rt_dispatch_time_now_sret);
+#else
+        return reinterpret_cast<void*>(&rt_dispatch_time_now);
+#endif
     }
     if (strstr(s, "0A4TimeV13distantFuture") != nullptr) {
         return reinterpret_cast<void*>(&rt_dispatch_time_distant_future);

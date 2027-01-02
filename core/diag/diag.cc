@@ -661,6 +661,25 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
     } else {
         cb_append_str(&w, "registers unavailable (no ucontext)\n");
     }
+#elif defined(__x86_64__) && defined(__APPLE__)
+    if (uctx) {
+        const ucontext_t* uc = (const ucontext_t*)uctx;
+        crash_sp = (unsigned long long)uc->uc_mcontext->__ss.__rsp;
+        crash_fp = (unsigned long long)uc->uc_mcontext->__ss.__rbp;
+        const unsigned long long crash_pc = (unsigned long long)uc->uc_mcontext->__ss.__rip;
+        cb_append_kv_hex(&w, "fault_address", info ? (unsigned long long)(uintptr_t)info->si_addr : 0ULL);
+        cb_append_kv_hex(&w, "pc", crash_pc);
+        cb_append_kv_hex(&w, "sp", (unsigned long long)uc->uc_mcontext->__ss.__rsp);
+        cb_append_kv_hex(&w, "fp(rbp)", (unsigned long long)uc->uc_mcontext->__ss.__rbp);
+        cb_append_str(&w, "registers: rax="); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext->__ss.__rax);
+        cb_append_str(&w, " rbx="); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext->__ss.__rbx);
+        cb_append_str(&w, " rdi="); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext->__ss.__rdi);
+        cb_append_str(&w, " rsi="); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext->__ss.__rsi);
+        cb_append_ch(&w, '\n');
+        cb_append_module(&w, "pc_module", crash_pc);
+    } else {
+        cb_append_str(&w, "registers unavailable (no ucontext)\n");
+    }
 #elif defined(__x86_64__) && defined(__linux__)
     if (uctx) {
         const ucontext_t* uc = (const ucontext_t*)uctx;
