@@ -97,14 +97,14 @@ extern "C" int bir_objc_guest_release(void* obj);
 
 SwiftHeapObject* rt_swift_retain(SwiftHeapObject* obj) {
     uintptr_t b20 = 0, a20 = 0;
-    asm volatile("mov %0, x20" : "=r"(b20));
+    b20 = bir_asm_read_x20();
     trace_log("retain", obj, nullptr, __builtin_return_address(0));
     if (is_low_swift_object(obj)) {
         obj->refcount.fetch_add(1, std::memory_order_relaxed);
     } else if (obj) {
         bir_objc_guest_retain(const_cast<void*>(reinterpret_cast<const void*>(obj)));
     }
-    asm volatile("mov %0, x20" : "=r"(a20));
+    a20 = bir_asm_read_x20();
     if (b20 != a20) {
         bir_diag_log(BIR_DIAG_WARN, "abi", "retain clobber x20 %p -> %p obj=%p",
                      reinterpret_cast<void*>(b20), reinterpret_cast<void*>(a20), obj);
@@ -190,6 +190,7 @@ extern "C" void bir_bridge_retain_probe_impl(void* obj, uintptr_t c8, uintptr_t 
         }
     }
 }
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void bir_bridge_retain_probe_naked() {
     __asm__ volatile(
         "stp x29, x30, [sp, #-16]!\n\t"
@@ -201,6 +202,11 @@ extern "C" __attribute__((naked)) void bir_bridge_retain_probe_naked() {
         "ldp x29, x30, [sp], #16\n\t"
         "ret\n\t");
 }
+#else
+extern "C" void* bir_bridge_retain_probe_naked(void* obj) {
+    return rt_swift_bridgeObjectRetain(obj);
+}
+#endif
 
 extern "C" void bir_brel_impl(void* obj, uintptr_t gx29) {
     const uintptr_t ra = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
@@ -212,9 +218,15 @@ extern "C" void bir_brel_impl(void* obj, uintptr_t gx29) {
     }
     rt_swift_bridgeObjectRelease(obj);
 }
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void bir_brel_naked() {
     __asm__ volatile("mov x1, x29\n\tb " BIR_ASM_SYM("bir_brel_impl") "\n\t");
 }
+#else
+extern "C" void bir_brel_naked(void* obj) {
+    rt_swift_bridgeObjectRelease(obj);
+}
+#endif
 
 SwiftWeakReference* rt_swift_weakInit(SwiftWeakReference* ref, SwiftHeapObject* val) {
     trace_log("weakInit", ref, val, __builtin_return_address(0));
@@ -225,7 +237,7 @@ SwiftWeakReference* rt_swift_weakInit(SwiftWeakReference* ref, SwiftHeapObject* 
 SwiftHeapObject* rt_swift_weakLoadStrong(SwiftWeakReference* ref) {
     if (!ref) return nullptr;
     uintptr_t ifp = 0;
-    asm volatile("mov %0, x29" : "=r"(ifp));
+    ifp = bir_asm_read_x29();
     uintptr_t gfp = ifp ? *reinterpret_cast<uintptr_t*>(ifp) : 0;
     uintptr_t grt = (gfp && (gfp & 7u) == 0u) ? *reinterpret_cast<uintptr_t*>(gfp + 8u) : 0;
     bir_diag_log(BIR_DIAG_INFO, "trace", "weakLoadStrong ref=%p ret=%p gfp=%p", ref, (void*)grt, (void*)gfp);
@@ -287,9 +299,15 @@ extern "C" SwiftHeapObject* bir_weakload_impl(SwiftWeakReference* ref, uintptr_t
     }
     return rt_swift_weakLoadStrong(ref);
 }
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) SwiftHeapObject* bir_weakload_naked() {
     __asm__ volatile("mov x1, x29\n\tb " BIR_ASM_SYM("bir_weakload_impl") "\n\t");
 }
+#else
+extern "C" SwiftHeapObject* bir_weakload_naked(SwiftWeakReference* ref) {
+    return rt_swift_weakLoadStrong(ref);
+}
+#endif
 
 extern "C" void bir_swift_low_retain(void* obj) {
     rt_swift_retain(static_cast<SwiftHeapObject*>(obj));

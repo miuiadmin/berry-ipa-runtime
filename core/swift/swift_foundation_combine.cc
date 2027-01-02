@@ -5,6 +5,7 @@
 // - 单前导 '_' 容忍；仅处理 $s7Combine... 与 $s10Foundation... 两模块
 // - 具体 ABI 包装（ARM64 x20 self + x0.. 参数，兼容 C 风格回退）+ 结构化描述符/元数据/见证表回退
 #include "bir/diag.h"
+#include "bir/asm_sym.h"
 #include "bir/low_alloc.h"
 #include "bir/objc.h"
 #include "bir/darwin.h"
@@ -1356,6 +1357,7 @@ extern "C" void* bir_sfc_imp_locale_bridge_to_objc(void*) {
     return loc;
 }
 
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void bir_sfc_imp_timezone_current() {
     __asm__ volatile(
         "mov x9, x8\n\t"
@@ -1363,6 +1365,11 @@ extern "C" __attribute__((naked)) void bir_sfc_imp_timezone_current() {
         "mov x0, x9\n\t"
         "ret\n\t");
 }
+#else
+extern "C" void bir_sfc_imp_timezone_current(void* out) {
+    if (out) std::memset(out, 0, 16u);
+}
+#endif
 
 extern "C" void* bir_sfc_imp_timezone_bridge_to_objc(void*) {
     ensure_foundation_runtime();
@@ -1668,6 +1675,33 @@ extern "C" SwiftUUIDABI bir_sfc_imp_uuid_init() {
 extern "C" SwiftStringABI bir_sfc_imp_uuid_string(void* src) {
     return bir_sfc_bridge_uuid_string(nullptr, src, nullptr);
 }
+extern "C" void* bir_sfc_imp_ds_init_bytes(void* self, const void* bytes, size_t len) {
+    return bir_ds_init_bytes(self, bytes, len);
+}
+extern "C" void* bir_sfc_imp_ds_init_len(void* self, size_t len) {
+    return bir_ds_init_len(self, len);
+}
+extern "C" void* bir_sfc_imp_ds_bytes_getter(void* self) {
+    return bir_ds_bytes_getter(self);
+}
+extern "C" uint64_t bir_sfc_imp_ds_length_getter(void* self) {
+    return bir_ds_length_getter(self);
+}
+extern "C" uint64_t bir_sfc_imp_ds_offset_getter(void* self) {
+    return bir_ds_offset_getter(self);
+}
+extern "C" void* bir_sfc_imp_ds_init_full(void* self, const void* bytes, size_t len,
+                                           uint64_t copy_flag, uint64_t a, uint64_t b,
+                                           int64_t offset) {
+    return bir_ds_init_full(self, bytes, len, copy_flag, a, b, offset);
+}
+extern "C" void bir_sfc_imp_ds_copy_bytes(void* self, void* dst, int64_t lo, int64_t hi) {
+    bir_ds_copy_bytes(self, dst, lo, hi);
+}
+extern "C" void bir_sfc_imp_ds_replace_bytes(void* self, int64_t lo, int64_t hi,
+                                              const void* src, int64_t src_len) {
+    bir_ds_replace_bytes(self, lo, hi, src, src_len);
+}
 #endif
 
 } // namespace bir
@@ -1769,7 +1803,7 @@ SfcNotification48 sfc_imp_notification_bridge(void* ns_notif) {
 }
 SfcAnyOpt32 sfc_imp_notification_object() {
     uintptr_t self_ptr = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self_ptr));
+    self_ptr = bir_asm_read_x20();
     SfcAnyOpt32 out{{0,0,0,0}};
     if (self_ptr) {
         memcpy(out.w, reinterpret_cast<const void*>(self_ptr + 8u), 32u);
@@ -1778,7 +1812,7 @@ SfcAnyOpt32 sfc_imp_notification_object() {
 }
 void* sfc_imp_notification_userinfo() {
     uintptr_t self_ptr = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self_ptr));
+    self_ptr = bir_asm_read_x20();
     if (!self_ptr) return nullptr;
     uint64_t v = 0;
     memcpy(&v, reinterpret_cast<const void*>(self_ptr + 40u), 8u);
@@ -2016,12 +2050,16 @@ bool is_listed_foundation_overlay(const std::string& s) {
 
 } // namespace
 
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void bir_sfc_imp_stringprotocol_range_nil() {
     __asm__ volatile("mov x0, #0\n\t"
                      "mov x1, #0\n\t"
                      "mov x2, #1\n\t"
                      "ret\n\t");
 }
+#else
+extern "C" void bir_sfc_imp_stringprotocol_range_nil() {}
+#endif
 
 extern "C" void* bir_resolve_swift_foundation_combine_symbol(const char* sym) {
     if (!sym || sym[0] == '\0') return nullptr;

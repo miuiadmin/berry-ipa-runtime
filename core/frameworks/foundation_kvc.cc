@@ -752,11 +752,13 @@ extern "C" void* bir_nsstring_stringWithFormat_apple(void* cls, const char*, voi
     std::string formatted = format_nsstring_darwin_va(ns_fmt, static_cast<const uint8_t*>(sp_args));
     return make_string_for_class(cls, formatted);
 }
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void* bir_nsstring_stringWithFormat_naked() {
     __asm__ volatile(
         "mov x3, sp\n\t"
         "b " BIR_ASM_SYM("bir_nsstring_stringWithFormat_apple") "\n\t");
 }
+#endif
 
 extern "C" void* bir_nsstring_initWithFormat_apple(void* self, const char*, void* ns_fmt, void* sp_args) {
     std::string formatted = format_nsstring_darwin_va(ns_fmt, static_cast<const uint8_t*>(sp_args));
@@ -767,11 +769,13 @@ extern "C" void* bir_nsstring_initWithFormat_apple(void* self, const char*, void
     }
     return make_nsstring(formatted);
 }
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void* bir_nsstring_initWithFormat_naked() {
     __asm__ volatile(
         "mov x3, sp\n\t"
         "b " BIR_ASM_SYM("bir_nsstring_initWithFormat_apple") "\n\t");
 }
+#endif
 
 void* imp_NSString_stringWithFormat(void* cls, const char*, void* ns_fmt, ...) {
     va_list ap;
@@ -895,11 +899,13 @@ extern "C" void bir_nsmutablestring_appendFormat_apple(void* self, const char*, 
     std::string piece = format_nsstring_darwin_va(ns_fmt, static_cast<const uint8_t*>(sp_args));
     static_cast<BirStringObj*>(self)->text += piece;
 }
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void bir_nsmutablestring_appendFormat_naked() {
     __asm__ volatile(
         "mov x3, sp\n\t"
         "b " BIR_ASM_SYM("bir_nsmutablestring_appendFormat_apple") "\n\t");
 }
+#endif
 
 void imp_NSMutableString_appendFormat(void* self, const char*, void* ns_fmt, ...) {
     if (!self) return;
@@ -1134,10 +1140,17 @@ void register_foundation_kvc_classes() {
 
     // NSString +stringWithFormat: / -initWithFormat: / -description
     g_nsstring_cls = objc_register_builtin_class("NSString", nsObj);
+#if defined(__aarch64__)
     objc_add_class_method(g_nsstring_cls, "stringWithFormat:",
                           reinterpret_cast<void*>(bir_nsstring_stringWithFormat_naked));
     objc_add_instance_method(g_nsstring_cls, "initWithFormat:",
                              reinterpret_cast<void*>(bir_nsstring_initWithFormat_naked));
+#else
+    objc_add_class_method(g_nsstring_cls, "stringWithFormat:",
+                          reinterpret_cast<void*>(imp_NSString_stringWithFormat));
+    objc_add_instance_method(g_nsstring_cls, "initWithFormat:",
+                             reinterpret_cast<void*>(imp_NSString_initWithFormat));
+#endif
     objc_add_instance_method(g_nsstring_cls, "initWithFormat:arguments:",
                              reinterpret_cast<void*>(imp_NSString_initWithFormatArguments));
     objc_add_instance_method(g_nsstring_cls, "description",
@@ -1171,8 +1184,13 @@ void register_foundation_kvc_classes() {
                              reinterpret_cast<void*>(imp_NSMutableString_replaceCharactersInRange));
     objc_add_instance_method(g_nsmutablestring_cls, "insertString:atIndex:",
                              reinterpret_cast<void*>(imp_NSMutableString_insertStringAtIndex));
+#if defined(__aarch64__)
     objc_add_instance_method(g_nsmutablestring_cls, "appendFormat:",
                              reinterpret_cast<void*>(bir_nsmutablestring_appendFormat_naked));
+#else
+    objc_add_instance_method(g_nsmutablestring_cls, "appendFormat:",
+                             reinterpret_cast<void*>(imp_NSMutableString_appendFormat));
+#endif
 
     // NSIndexPath
     g_indexpath_cls = objc_register_builtin_class("NSIndexPath", nsObj);

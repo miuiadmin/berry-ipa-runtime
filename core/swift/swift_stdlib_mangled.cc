@@ -1616,14 +1616,14 @@ extern "C" void* bir_swift_empty_dictionary_storage();
 SwiftArrayUninitResult mangled_array_allocate_uninitialized(int64_t count,
                                                            const void* element_type) {
     uintptr_t b20 = 0;
-    asm volatile("mov %0, x20" : "=r"(b20));
+    b20 = bir_asm_read_x20();
     if (count < 0 || static_cast<uint64_t>(count) > kMaxSafeArrayElements) {
         return {bir_swift_empty_array_storage(), nullptr};
     }
     if (count == 0) {
         uintptr_t a20 = 0;
         void* r = bir_swift_empty_array_storage();
-        asm volatile("mov %0, x20" : "=r"(a20));
+        a20 = bir_asm_read_x20();
         if (b20 != a20) bir_diag_log(BIR_DIAG_WARN, "abi", "arruninit clobber x20 %p -> %p", reinterpret_cast<void*>(b20), reinterpret_cast<void*>(a20));
         return {r, nullptr};
     }
@@ -2226,6 +2226,7 @@ struct ConcreteEntry {
 // `_IteratorBox<Base>` 对象布局 (header 16B) + 0x10 = closure fn ptr, +0x18 = closure context。
 // `_ClosureBasedIterator<Element>` 的 next() 就是调用该 closure；闭包上下文保存在 x20，
 // 泛型 Optional<Element> 返回值缓冲区由调用方放在 x8。
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void rt_swift_any_iterator_next_thunk() {
     // Swift 实例方法 self 在 x20（不是 x0）；零参数方法调用点只保证 x20=self 与 x8=返回缓冲区。
     __asm__ volatile(
@@ -2237,6 +2238,9 @@ extern "C" __attribute__((naked)) void rt_swift_any_iterator_next_thunk() {
         "1:\n\t"
         "ret\n\t");
 }
+#else
+extern "C" void rt_swift_any_iterator_next_thunk() {}
+#endif
 
 // AnyIterator.init(_ body: @escaping () -> Element?)：
 // x0 = body fn ptr, x1 = body closure context, x2 = Element metadata；返回 AnyIterator (x0=_box)。

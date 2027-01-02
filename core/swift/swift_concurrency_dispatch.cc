@@ -400,7 +400,7 @@ static void* dispatch_find_block_in_args(void* const* args, int n) {
 void rt_dispatch_queue_async_after_op(void* a0, void* a1, void* a2,
                                       void* a3, void* a4, void* a5) {
     uintptr_t x20 = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(x20));
+    x20 = bir_asm_read_x20();
     void* args[6] = {a0, a1, a2, a3, a4, a5};
     void* block = dispatch_find_block_in_args(args, 6);
     double delay = 0.001;
@@ -421,7 +421,7 @@ void rt_dispatch_queue_async_after_op(void* a0, void* a1, void* a2,
 void rt_dispatch_queue_sync_op(void* a0, void* a1, void* a2,
                                void* a3, void* a4, void* a5) {
     uintptr_t x20 = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(x20));
+    x20 = bir_asm_read_x20();
     void* args[6] = {a0, a1, a2, a3, a4, a5};
     void* block = dispatch_find_block_in_args(args, 6);
     if (!block) {
@@ -461,7 +461,7 @@ static void* dispatch_block_copy(void* blk) { return dispatch_block_copy_early(b
 // DispatchWorkItem.init(qos:flags:block:)：self 在 x20，x0=qos*, x1=flags*, x2=block。
 extern "C" void* rt_dispatch_workitem_init(void* a0, void* a1, void* a2, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     void* args[6] = {a0, a1, a2, nullptr, nullptr, nullptr};
     void* block = dispatch_find_block_in_args(args, 3);
     if (self) {
@@ -477,7 +477,7 @@ extern "C" void* rt_dispatch_workitem_init(void* a0, void* a1, void* a2, void*, 
 
 extern "C" void rt_dispatch_workitem_cancel(void*, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     std::lock_guard<std::mutex> lk(g_workitem_mu);
     auto it = g_workitems.find(reinterpret_cast<void*>(self));
     if (it != g_workitems.end()) it->second.cancelled = true;
@@ -486,7 +486,7 @@ extern "C" void rt_dispatch_workitem_cancel(void*, void*, void*, void*, void*, v
 
 extern "C" void rt_dispatch_queue_async_workitem_op(void* a0, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     void* block = nullptr;
     {
         std::lock_guard<std::mutex> lk(g_workitem_mu);
@@ -597,7 +597,7 @@ extern "C" void* rt_dispatch_timer_make(void* flags, void* queue, void*, void*, 
 extern "C" void rt_dispatch_source_set_handler(void* a0, void* a1, void* a2,
                                                void* a3, void* a4, void* a5) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     void* args[6] = {a0, a1, a2, a3, a4, a5};
     void* handler = dispatch_find_block_in_args(args, 6);
     if (!self) return;
@@ -617,7 +617,7 @@ extern "C" void rt_dispatch_source_set_handler(void* a0, void* a1, void* a2,
 extern "C" void rt_dispatch_source_schedule_interval(void* deadline_ptr, void* repeating_ptr,
                                                      void* leeway_ptr, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     const uint64_t deadline = deadline_ptr ? *reinterpret_cast<const uint64_t*>(deadline_ptr) : 0;
     const uint64_t interval = decode_dispatch_interval_ns(repeating_ptr);
     bir_diag_log(BIR_DIAG_INFO, "swdispatch",
@@ -640,7 +640,7 @@ extern "C" void rt_dispatch_source_schedule_interval(void* deadline_ptr, void* r
 extern "C" void rt_dispatch_source_schedule_double(void* deadline_ptr, double repeating_sec,
                                                    void* leeway_ptr, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     const uint64_t deadline = deadline_ptr ? *reinterpret_cast<const uint64_t*>(deadline_ptr) : 0;
     const uint64_t interval = repeating_sec > 0.0
                                   ? static_cast<uint64_t>(repeating_sec * 1e9)
@@ -663,7 +663,7 @@ extern "C" void rt_dispatch_source_schedule_double(void* deadline_ptr, double re
 
 extern "C" void rt_dispatch_source_resume(void*, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     if (!self) return;
     {
         std::lock_guard<std::mutex> lk(g_dispatch_source_mu);
@@ -679,7 +679,7 @@ extern "C" void rt_dispatch_source_activate(void*, void*, void*, void*, void*, v
 }
 extern "C" void rt_dispatch_source_suspend(void*, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     if (!self) return;
     std::lock_guard<std::mutex> lk(g_dispatch_source_mu);
     auto it = g_dispatch_sources.find(reinterpret_cast<void*>(self));
@@ -687,7 +687,7 @@ extern "C" void rt_dispatch_source_suspend(void*, void*, void*, void*, void*, vo
 }
 extern "C" void rt_dispatch_source_cancel(void*, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     if (!self) return;
     void* h = nullptr;
     {
@@ -706,7 +706,7 @@ extern "C" void rt_dispatch_source_cancel(void*, void*, void*, void*, void*, voi
 extern "C" int64_t rt_dispatch_group_wait_timeout(void* deadline, void*, void*, void*, void*, void*) {
     (void)deadline;
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     bir_diag_log(BIR_DIAG_INFO, "swdispatch", "group_wait_timeout self=%p deadline=%p",
                  reinterpret_cast<void*>(self), deadline);
     if (self) bir_dispatch_group_wait_pub(reinterpret_cast<void*>(self));
@@ -714,14 +714,14 @@ extern "C" int64_t rt_dispatch_group_wait_timeout(void* deadline, void*, void*, 
 }
 extern "C" void rt_dispatch_group_wait(void*, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     bir_diag_log(BIR_DIAG_INFO, "swdispatch", "group_wait self=%p", reinterpret_cast<void*>(self));
     if (self) bir_dispatch_group_wait_pub(reinterpret_cast<void*>(self));
 }
 extern "C" void rt_dispatch_group_notify(void* a0, void* a1, void* a2,
                                          void* a3, void* a4, void* a5) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     void* args[6] = {a0, a1, a2, a3, a4, a5};
     void* block = dispatch_find_block_in_args(args, 6);
     bir_diag_log(BIR_DIAG_INFO, "swdispatch", "group_notify self=%p a0=%p a1=%p a2=%p block=%p",
@@ -732,19 +732,19 @@ extern "C" void rt_dispatch_group_notify(void* a0, void* a1, void* a2,
 extern "C" int64_t rt_dispatch_sem_wait_timeout(void* deadline, void*, void*, void*, void*, void*) {
     (void)deadline;
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     bir_diag_log(BIR_DIAG_INFO, "swdispatch", "sem_wait_timeout self=%p", reinterpret_cast<void*>(self));
     if (self) bir_dispatch_sem_wait_pub(reinterpret_cast<void*>(self));
     return 0;
 }
 extern "C" void rt_dispatch_sem_wait(void*, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     if (self) bir_dispatch_sem_wait_pub(reinterpret_cast<void*>(self));
 }
 extern "C" int64_t rt_dispatch_sem_signal(void*, void*, void*, void*, void*, void*) {
     uintptr_t self = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(self));
+    self = bir_asm_read_x20();
     if (self) bir_dispatch_sem_signal_pub(reinterpret_cast<void*>(self));
     return 0;
 }
@@ -1595,12 +1595,16 @@ extern "C" bool rt_swift_sequence_is_empty_thunk(const void* meta, const void* w
 }
 #endif
 
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) void rt_collection_protocol_generic_thunk() {
     __asm__ volatile(
         "mov x0, #0\n\t"
         "mov x1, #0\n\t"
         "ret\n\t");
 }
+#else
+extern "C" void rt_collection_protocol_generic_thunk() {}
+#endif
 
 void* resolve_collection_protocol_symbol(const char* s) {
     if (strcmp(s, "$sSl5countSivgTj") == 0) {

@@ -1,5 +1,6 @@
 // 洁净室 Objective-C 2.0 运行时核心（libobjc.A.dylib）：类注册、SEL 驻留、IMP 查找、ARC 计数
 #include "bir/diag.h"
+#include "bir/asm_sym.h"
 #include "bir/low_alloc.h"
 #include "bir/objc.h"
 
@@ -664,9 +665,9 @@ void* objc_alloc_object(ObjcClass* cls) {
 extern "C" int bir_objc_guest_retain(void* obj) {
     if (obj) obj = canonical_guest_objptr(obj);
     uintptr_t b20 = 0, a20 = 0;
-    asm volatile("mov %0, x20" : "=r"(b20));
+    b20 = bir_asm_read_x20();
     int r = guest_ref_retain(obj) ? 1 : 0;
-    asm volatile("mov %0, x20" : "=r"(a20));
+    a20 = bir_asm_read_x20();
     if (b20 != a20) bir_diag_log(BIR_DIAG_WARN, "abi", "guestretain clobber x20 %p -> %p", reinterpret_cast<void*>(b20), reinterpret_cast<void*>(a20));
     return r;
 }

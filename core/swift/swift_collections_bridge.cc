@@ -1087,7 +1087,7 @@ extern "C" void* rt_cocoa_array_subscript(void* buffer_obj, uint64_t idx) {
 extern "C" void* rt_dict_storage_allocate_helper(uint64_t capacity) {
     // Swift class-method ABI：self/metatype 在 x20；参数 capacity 在 x0。
     uintptr_t meta_bits = 0;
-    __asm__ volatile("mov %0, x20" : "=r"(meta_bits));
+    meta_bits = bir_asm_read_x20();
     const void* meta = reinterpret_cast<const void*>(meta_bits);
     uint32_t key_stride = 16u;
     uint32_t value_stride = 8u;

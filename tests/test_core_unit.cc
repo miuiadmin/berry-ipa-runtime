@@ -63,6 +63,7 @@ extern "C" __attribute__((naked)) void bir_test_swift_sret_call(void* fn, void* 
         "add sp, sp, #16\n\t"
         "ret\n\t");
 }
+extern "C" void* bir_nsstring_stringWithFormat_apple(void*, const char*, void*, void*);
 #endif
 
 static std::vector<uint8_t> make_synthetic_macho(bool encrypted, bool arm64e) {
@@ -934,7 +935,18 @@ int main() {
     CHECK(nsStrCls && strFmtImp, "NSString +stringWithFormat: resolved");
     void* fmtTpl = cfCreate(nullptr, "App=%@ v=%d pi=%.2f", 0);
     void* fmtArg = cfCreate(nullptr, "Berry", 0);
+#if defined(__aarch64__)
+    // Apple arm64 varargs live on the caller stack; test the Darwin stack-arg implementation.
+    uint64_t fmtStack[3] = {};
+    fmtStack[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(fmtArg));
+    fmtStack[1] = 3u;
+    const double piVal = 3.14159;
+    memcpy(&fmtStack[2], &piVal, sizeof(piVal));
+    void* fmtOut = bir_nsstring_stringWithFormat_apple(
+        nsStrCls, "stringWithFormat:", fmtTpl, fmtStack);
+#else
     void* fmtOut = strFmtImp(nsStrCls, "stringWithFormat:", fmtTpl, fmtArg, 3, 3.14159);
+#endif
     CHECK(fmtOut && strcmp(bir::nsstring_to_cstr(fmtOut), "App=Berry v=3 pi=3.14") == 0,
           "NSString +stringWithFormat: produced App=Berry v=3 pi=3.14");
 

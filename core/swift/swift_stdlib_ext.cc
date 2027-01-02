@@ -1391,9 +1391,15 @@ extern "C" bool bir_isuniq_impl(void* object, uintptr_t gx29) {
     return heap_obj->refcount.load(std::memory_order_acquire) == 1;
 }
 
+#if defined(__aarch64__)
 extern "C" __attribute__((naked)) bool bir_isuniq_naked() {
     __asm__ volatile("mov x1, x29\n\tb " BIR_ASM_SYM("bir_isuniq_impl") "\n\t");
 }
+#else
+extern "C" bool bir_isuniq_naked(void* object) {
+    return bir_isuniq_impl(object, 0u);
+}
+#endif
 
 const void* rt_swift_getObjectType(void* object) {
     if (!object) return nullptr;
