@@ -10,9 +10,14 @@
 #include <cstdint>
 #include <cstring>
 #include <errno.h>
+#include <math.h>
 #include <memory>
 #include <mutex>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netdb.h>
 #include <netinet/in.h>
+#include <sys/select.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <string>
@@ -1477,11 +1482,247 @@ extern "C" int bir_kqueue_close(int kq) {
     return 0;
 }
 
+
+// ---- Darwin BSD network ABI wrappers (AF_INET6=30, addrinfo/ifaddrs layouts) ----
+struct DarwinSincosfRet { float sin_val; float cos_val; };
+struct DarwinSincosRet { double sin_val; double cos_val; };
+DarwinSincosfRet darwin_sincosf_stret(float x) {
+    DarwinSincosfRet r{};
+    r.sin_val = ::sinf(x);
+    r.cos_val = ::cosf(x);
+    return r;
+}
+DarwinSincosRet darwin_sincos_stret(double x) {
+    DarwinSincosRet r{};
+    r.sin_val = ::sin(x);
+    r.cos_val = ::cos(x);
+    return r;
+}
+void darwin_sincosf(float x, float* s, float* c) {
+    if (s) *s = ::sinf(x);
+    if (c) *c = ::cosf(x);
+}
+void darwin_sincos(double x, double* s, double* c) {
+    if (s) *s = ::sin(x);
+    if (c) *c = ::cos(x);
+}
+
+static int darwin_af_to_host(int af) {
+    switch (af) {
+        case 0: return AF_UNSPEC;
+        case 1: return AF_UNIX;
+        case 2: return AF_INET;
+        case 30: return AF_INET6;
+        default: return af;
+    }
+}
+static int host_af_to_darwin(int af) {
+    switch (af) {
+        case AF_UNSPEC: return 0;
+        case AF_UNIX: return 1;
+        case AF_INET: return 2;
+        case AF_INET6: return 30;
+        default: return af;
+    }
+}
+
+int darwin_inet_pton(int af, const char* src, void* dst) {
+    int haf = darwin_af_to_host(af);
+    if (haf != AF_INET && haf != AF_INET6) { errno = EAFNOSUPPORT; return -1; }
+    return ::inet_pton(haf, src, dst);
+}
+
+const char* darwin_inet_ntop(int af, const void* src, char* dst, socklen_t size) {
+    int haf = darwin_af_to_host(af);
+    if (haf != AF_INET && haf != AF_INET6) { errno = EAFNOSUPPORT; return nullptr; }
+    return ::inet_ntop(haf, src, dst, size);
+}
+
+int darwin_inet_aton(const char* cp, void* inp) {
+    if (!cp || !inp) return 0;
+    return ::inet_pton(AF_INET, cp, inp) == 1 ? 1 : 0;
+}
+
+struct DarwinAddrinfo {
+    int ai_flags;
+    int ai_family;
+    int ai_socktype;
+    int ai_protocol;
+    socklen_t ai_addrlen;
+    char* ai_canonname;
+    void* ai_addr;
+    DarwinAddrinfo* ai_next;
+};
+static_assert(sizeof(DarwinAddrinfo) == 48u, "Darwin addrinfo layout");
+
+int darwin_getaddrinfo(const char* node, const char* service,
+                       const void* darwin_hints, void** darwin_res) {
+    if (!darwin_res) return 8;
+    *darwin_res = nullptr;
+    addrinfo hh{};
+    const addrinfo* hp = nullptr;
+    if (darwin_hints) {
+        const auto* dh = static_cast<const DarwinAddrinfo*>(darwin_hints);
+        hh.ai_flags = dh->ai_flags;
+        hh.ai_family = darwin_af_to_host(dh->ai_family);
+        hh.ai_socktype = dh->ai_socktype;
+        hh.ai_protocol = dh->ai_protocol;
+        hp = &hh;
+    }
+    addrinfo* res = nullptr;
+    int rc = ::getaddrinfo(node, service, hp, &res);
+    if (rc != 0 || !res) {
+        // Map common Linux EAI codes to Darwin values.
+        switch (rc) {
+            case EAI_BADFLAGS: return 1;
+            case EAI_AGAIN: return 2;
+            case EAI_FAIL: return 3;
+            case EAI_FAMILY: return 4;
+            case EAI_SOCKTYPE: return 7;
+            case EAI_NONAME: return 8;
+            case EAI_SERVICE: return 9;
+            case EAI_MEMORY: return 10;
+            case EAI_SYSTEM: return 11;
+            case EAI_OVERFLOW: return 12;
+            default: return 8;
+        }
+    }
+    DarwinAddrinfo* head = nullptr;
+    DarwinAddrinfo** tail = &head;
+    for (const addrinfo* ai = res; ai; ai = ai->ai_next) {
+        auto* out = static_cast<DarwinAddrinfo*>(std::calloc(1, sizeof(DarwinAddrinfo)));
+        if (!out) continue;
+        out->ai_flags = ai->ai_flags;
+        out->ai_family = host_af_to_darwin(ai->ai_family);
+        out->ai_socktype = ai->ai_socktype;
+        out->ai_protocol = ai->ai_protocol;
+        if (ai->ai_canonname) out->ai_canonname = ::strdup(ai->ai_canonname);
+        if (ai->ai_addr && ai->ai_addrlen > 0) {
+            sockaddr_storage ss{};
+            size_t n = ai->ai_addrlen < sizeof(ss) ? ai->ai_addrlen : sizeof(ss);
+            std::memcpy(&ss, ai->ai_addr, n);
+            uint8_t dbuf[128]{};
+            socklen_t dlen = static_cast<socklen_t>(sizeof(dbuf));
+            host_sockaddr_to_darwin(ss, static_cast<socklen_t>(n), dbuf, &dlen);
+            void* daddr = std::malloc(dlen);
+            if (daddr) {
+                std::memcpy(daddr, dbuf, dlen);
+                out->ai_addr = daddr;
+                out->ai_addrlen = dlen;
+            }
+        }
+        *tail = out;
+        tail = &out->ai_next;
+    }
+    ::freeaddrinfo(res);
+    *darwin_res = head;
+    return 0;
+}
+
+void darwin_freeaddrinfo(void* list) {
+    auto* ai = static_cast<DarwinAddrinfo*>(list);
+    while (ai) {
+        DarwinAddrinfo* next = ai->ai_next;
+        if (ai->ai_canonname) std::free(ai->ai_canonname);
+        if (ai->ai_addr) std::free(ai->ai_addr);
+        std::free(ai);
+        ai = next;
+    }
+}
+
+int darwin_getifaddrs(void** out) {
+    if (!out) return -1;
+    *out = nullptr;
+    ifaddrs* host = nullptr;
+    if (::getifaddrs(&host) != 0 || !host) return -1;
+    auto* head = static_cast<ifaddrs*>(std::calloc(1, sizeof(ifaddrs)));
+    ifaddrs* tail = head;
+    for (const ifaddrs* it = host; it; it = it->ifa_next) {
+        ifaddrs* out_if = tail;
+        if (tail != head) {
+            tail->ifa_next = static_cast<ifaddrs*>(std::calloc(1, sizeof(ifaddrs)));
+            out_if = tail->ifa_next;
+        }
+        if (!out_if) break;
+        out_if->ifa_name = it->ifa_name ? ::strdup(it->ifa_name) : nullptr;
+        unsigned int flags = it->ifa_flags;
+        if (flags & 0x1000u) flags = (flags & ~0x1000u) | 0x8000u; // IFF_MULTICAST
+        out_if->ifa_flags = flags;
+        auto convert_sa = [&](const sockaddr* src, int slen) -> sockaddr* {
+            if (!src) return nullptr;
+            sockaddr_storage ss{};
+            size_t n = (slen > 0 && static_cast<size_t>(slen) <= sizeof(ss)) ? static_cast<size_t>(slen) : sizeof(sockaddr_in6);
+            std::memcpy(&ss, src, n);
+            uint8_t dbuf[128]{};
+            socklen_t dlen = static_cast<socklen_t>(sizeof(dbuf));
+            host_sockaddr_to_darwin(ss, static_cast<socklen_t>(n), dbuf, &dlen);
+            auto* dst = static_cast<sockaddr*>(std::malloc(dlen));
+            if (dst) std::memcpy(dst, dbuf, dlen);
+            return dst;
+        };
+        out_if->ifa_addr = convert_sa(it->ifa_addr, it->ifa_addr ? 128 : 0);
+        out_if->ifa_netmask = convert_sa(it->ifa_netmask, it->ifa_netmask ? 128 : 0);
+#if defined(__linux__)
+        if (it->ifa_flags & 0x10u) {
+            out_if->ifa_ifu.ifu_dstaddr = convert_sa(it->ifa_ifu.ifu_dstaddr, it->ifa_ifu.ifu_dstaddr ? 128 : 0);
+        } else {
+            out_if->ifa_ifu.ifu_broadaddr = convert_sa(it->ifa_ifu.ifu_broadaddr, it->ifa_ifu.ifu_broadaddr ? 128 : 0);
+        }
+#else
+        if (it->ifa_flags & 0x10u) {
+            out_if->ifa_dstaddr = convert_sa(it->ifa_dstaddr, it->ifa_dstaddr ? 128 : 0);
+        } else {
+            out_if->ifa_broadaddr = convert_sa(it->ifa_broadaddr, it->ifa_broadaddr ? 128 : 0);
+        }
+#endif
+        out_if->ifa_data = nullptr;
+        tail = out_if;
+    }
+    ::freeifaddrs(host);
+    *out = head;
+    return 0;
+}
+
+void darwin_freeifaddrs(void* list) {
+    auto* it = static_cast<ifaddrs*>(list);
+    while (it) {
+        ifaddrs* next = it->ifa_next;
+        if (it->ifa_name) std::free(it->ifa_name);
+        if (it->ifa_addr) std::free(it->ifa_addr);
+        if (it->ifa_netmask) std::free(it->ifa_netmask);
+#if defined(__linux__)
+        if (it->ifa_ifu.ifu_broadaddr) std::free(it->ifa_ifu.ifu_broadaddr);
+#else
+        if (it->ifa_broadaddr) std::free(it->ifa_broadaddr);
+#endif
+        std::free(it);
+        it = next;
+    }
+}
+
+int darwin_poll(pollfd* fds, nfds_t nfds, int timeout) {
+    return ::poll(fds, nfds, timeout);
+}
+
+int darwin_select(int nfds, fd_set* r, fd_set* w, fd_set* e, timeval* tv) {
+    return ::select(nfds, r, w, e, tv);
+}
+
+int darwin_ioctl(int fd, unsigned long request, void* arg) {
+    // Translate the common Darwin ioctl request numbers used by sockets/streams.
+    if (request == 0x8004667eu) request = FIONBIO;       // _IOW('f', 126, int)
+    else if (request == 0x4004667fu) request = FIONREAD; // _IOR('f', 127, int)
+    else if (request == 0x8004667du) request = FIONBIO;
+    return ::ioctl(fd, request, arg);
+}
+
 extern "C" void* bir_resolve_kqueue_net_symbol(const char* sym) {
     if (!sym) {
         return nullptr;
     }
-    const char* s = (sym[0] == '_') ? (sym + 1) : sym;
+    const char* s = sym;
+    // dyld_resolver 已剥离一层 Mach-O 前导 '_'；保留 '__' 开头的 C 符号（如 __sincosf_stret）。
+    if (s[0] == '_' && s[1] != '_') s = sym + 1;
 
     // kqueue / kevent
     if (std::strcmp(s, "kqueue") == 0)           return reinterpret_cast<void*>(darwin_kqueue);
@@ -1504,6 +1745,30 @@ extern "C" void* bir_resolve_kqueue_net_symbol(const char* sym) {
     if (std::strcmp(s, "shutdown") == 0)    return reinterpret_cast<void*>(darwin_shutdown);
     if (std::strcmp(s, "send") == 0)        return reinterpret_cast<void*>(darwin_send);
     if (std::strcmp(s, "recv") == 0)        return reinterpret_cast<void*>(darwin_recv);
+
+    // Darwin networking helpers (AF_INET6=30, addrinfo/ifaddrs layout translation)
+    if (std::strcmp(s, "inet_pton") == 0)   return reinterpret_cast<void*>(darwin_inet_pton);
+    if (std::strcmp(s, "inet_ntop") == 0)   return reinterpret_cast<void*>(darwin_inet_ntop);
+    if (std::strcmp(s, "inet_aton") == 0)   return reinterpret_cast<void*>(darwin_inet_aton);
+    if (std::strcmp(s, "getaddrinfo") == 0) return reinterpret_cast<void*>(darwin_getaddrinfo);
+    if (std::strcmp(s, "freeaddrinfo") == 0) return reinterpret_cast<void*>(darwin_freeaddrinfo);
+    if (std::strcmp(s, "getifaddrs") == 0)  return reinterpret_cast<void*>(darwin_getifaddrs);
+    if (std::strcmp(s, "freeifaddrs") == 0) return reinterpret_cast<void*>(darwin_freeifaddrs);
+    if (std::strcmp(s, "poll") == 0)        return reinterpret_cast<void*>(darwin_poll);
+    if (std::strcmp(s, "select") == 0)      return reinterpret_cast<void*>(darwin_select);
+    if (std::strcmp(s, "ioctl") == 0)       return reinterpret_cast<void*>(darwin_ioctl);
+    if (std::strcmp(s, "__sincosf_stret") == 0) return reinterpret_cast<void*>(darwin_sincosf_stret);
+    if (std::strcmp(s, "__sincos_stret") == 0) return reinterpret_cast<void*>(darwin_sincos_stret);
+    if (std::strcmp(s, "sincosf") == 0) return reinterpret_cast<void*>(darwin_sincosf);
+    if (std::strcmp(s, "sincos") == 0) return reinterpret_cast<void*>(darwin_sincos);
+    if (std::strcmp(s, "in6addr_any") == 0) {
+        static const uint8_t kAny[16] = {0};
+        return const_cast<uint8_t*>(kAny);
+    }
+    if (std::strcmp(s, "in6addr_loopback") == 0) {
+        static const uint8_t kLoop[16] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1};
+        return const_cast<uint8_t*>(kLoop);
+    }
 
     // Darwin Mach VM
     if (std::strcmp(s, "mach_vm_allocate") == 0)   return reinterpret_cast<void*>(darwin_mach_vm_allocate);

@@ -371,6 +371,13 @@ void imp_NSDateFormatter_setDateFormat(void* self, const char*, void* ns_fmt) {
     static_cast<BirDateFormatterObj*>(self)->date_format = ns_fmt ? nsstring_to_cstr(ns_fmt) : "";
 }
 
+void* imp_NSDateFormatter_symbol_str(void*, const char* sel) {
+    if (!sel) return make_nsstring("");
+    if (strcmp(sel, "AMSymbol") == 0) return make_nsstring("AM");
+    if (strcmp(sel, "PMSymbol") == 0) return make_nsstring("PM");
+    return make_nsstring("");
+}
+
 void* imp_NSDateFormatter_dateFormat(void* self, const char*) {
     if (!self) return make_nsstring("");
     return make_nsstring(static_cast<BirDateFormatterObj*>(self)->date_format);
@@ -394,6 +401,9 @@ uint64_t imp_NSDateFormatter_timeStyle(void* self, const char*) {
 
 void imp_NSDateFormatter_noop(void*, const char*, void*) {}
 
+void* imp_NSDateFormatter_dateFormatFromTemplate(void*, const char*, void* tmpl, uint64_t, void* loc) {
+    return tmpl;
+}
 void* imp_NSDateFormatter_stringFromDate(void* self, const char*, void* ns_date) {
     if (!self || !ns_date) return nullptr;
     const auto* fmt_obj = static_cast<const BirDateFormatterObj*>(self);
@@ -1188,6 +1198,8 @@ void register_foundation_formatters_classes() {
                           reinterpret_cast<void*>(imp_NSDateFormatter_alloc));
     objc_add_class_method(g_date_fmt_cls, "new",
                           reinterpret_cast<void*>(imp_NSDateFormatter_alloc));
+    objc_add_class_method(g_date_fmt_cls, "dateFormatFromTemplate:options:locale:",
+                          reinterpret_cast<void*>(imp_NSDateFormatter_dateFormatFromTemplate));
     objc_add_instance_method(g_date_fmt_cls, "init",
                              reinterpret_cast<void*>(imp_NSDateFormatter_init));
     objc_add_instance_method(g_date_fmt_cls, "setDateFormat:",
@@ -1202,6 +1214,10 @@ void register_foundation_formatters_classes() {
                              reinterpret_cast<void*>(imp_NSDateFormatter_setTimeStyle));
     objc_add_instance_method(g_date_fmt_cls, "timeStyle",
                              reinterpret_cast<void*>(imp_NSDateFormatter_timeStyle));
+    objc_add_instance_method(g_date_fmt_cls, "AMSymbol",
+                             reinterpret_cast<void*>(imp_NSDateFormatter_symbol_str));
+    objc_add_instance_method(g_date_fmt_cls, "PMSymbol",
+                             reinterpret_cast<void*>(imp_NSDateFormatter_symbol_str));
     objc_add_instance_method(g_date_fmt_cls, "setLocale:",
                              reinterpret_cast<void*>(imp_NSDateFormatter_noop));
     objc_add_instance_method(g_date_fmt_cls, "setTimeZone:",

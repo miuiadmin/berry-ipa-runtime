@@ -1,3 +1,4 @@
+#include "bir/diag.h"
 // Foundation Collections, Synchronization, Threading, CharacterSet & Rich NSString 洁净室实现：
 // - NSSet / NSMutableSet（NSString 按值去重，其余对象按指针去重，allObjects 返回 NSArray*）
 // - NSCache（线程安全 LRU 缓存，支持 countLimit / totalCostLimit 淘汰）
@@ -228,6 +229,14 @@ void* make_nsarray(std::vector<void*>&& elems) {
     a->hdr.refcount = 1;
     a->hdr.kind = 4u;
     a->items = std::move(elems);
+    for (void* p : a->items) if (p) {
+        const uintptr_t top16 = reinterpret_cast<uintptr_t>(p) >> 48;
+        if (top16 != 0u && top16 != 0xb400u) {
+            bir_diag_log(BIR_DIAG_WARN, "arr", "susp where=make_nsarray self=%p obj=%p top=%llx ra=%p",
+                         a, p, (unsigned long long)top16, __builtin_return_address(0));
+        }
+        objc_rt_retain(p);
+    }
     return a;
 }
 
@@ -243,7 +252,15 @@ void* make_nsdata(const void* ptr, size_t len) {
     return d;
 }
 
+extern "C" void bir_foundation_set_main_thread_current() {
+    g_main_pthread = pthread_self();
+    g_main_pthread_recorded.store(true, std::memory_order_release);
+    if (g_main_thread_obj) g_main_thread_obj->tid = g_main_pthread;
+}
+
+extern "C" int bir_dispatch_current_is_main_or_unspecified();
 bool is_on_main_thread() {
+    if (!bir_dispatch_current_is_main_or_unspecified()) return false;
     if (!g_main_pthread_recorded.load(std::memory_order_acquire)) return true;
     return pthread_equal(pthread_self(), g_main_pthread) != 0;
 }
@@ -304,12 +321,14 @@ void set_add(BirSetObj* s, void* obj) {
         std::string key(cstr ? cstr : "");
         if (s->str_index.find(key) != s->str_index.end()) return;
         size_t idx = s->items.size();
+        objc_rt_retain(obj);
         s->items.push_back(obj);
         s->str_index.emplace(std::move(key), idx);
         return;
     }
     if (s->ptr_index.find(obj) != s->ptr_index.end()) return;
     size_t idx = s->items.size();
+    objc_rt_retain(obj);
     s->items.push_back(obj);
     s->ptr_index.emplace(obj, idx);
 }
@@ -337,15 +356,19 @@ void set_remove(BirSetObj* s, void* obj) {
         auto it = s->str_index.find(cstr ? cstr : "");
         if (it == s->str_index.end()) return;
         size_t idx = it->second;
+        void* removed = (idx < s->items.size()) ? s->items[idx] : nullptr;
         s->str_index.erase(it);
         set_erase_at(s, idx);
+        if (removed) objc_rt_release(removed);
         return;
     }
     auto it = s->ptr_index.find(obj);
     if (it == s->ptr_index.end()) return;
     size_t idx = it->second;
+    void* removed = (idx < s->items.size()) ? s->items[idx] : nullptr;
     s->ptr_index.erase(it);
     set_erase_at(s, idx);
+    if (removed) objc_rt_release(removed);
 }
 
 void* imp_NSSet_alloc(void* cls, const char*) {
@@ -487,6 +510,28 @@ int imp_NSSet_intersectsSet(void* self, const char*, void* other) {
     return 0;
 }
 
+void* imp_NSSet_setByAddingObject(void* self, const char*, void* obj) {
+    BirSetObj* s = alloc_set_obj(g_nsset_cls);
+    if (self && is_set_object(self)) {
+        const auto* src = static_cast<const BirSetObj*>(self);
+        for (void* elem : src->items) set_add(s, elem);
+    }
+    if (obj) set_add(s, obj);
+    return s;
+}
+void* imp_NSSet_setByAddingObjectsFromArray(void* self, const char*, void* ns_arr) {
+    BirSetObj* s = alloc_set_obj(g_nsset_cls);
+    if (self && is_set_object(self)) {
+        const auto* src = static_cast<const BirSetObj*>(self);
+        for (void* elem : src->items) set_add(s, elem);
+    }
+    if (ns_arr) {
+        const auto* arr = static_cast<const BirArrayObj*>(ns_arr);
+        for (void* elem : arr->items) set_add(s, elem);
+    }
+    return s;
+}
+
 void imp_NSMutableSet_addObject(void* self, const char*, void* obj) {
     set_add(static_cast<BirSetObj*>(self), obj);
 }
@@ -498,9 +543,11 @@ void imp_NSMutableSet_removeObject(void* self, const char*, void* obj) {
 void imp_NSMutableSet_removeAllObjects(void* self, const char*) {
     if (!self) return;
     auto* s = static_cast<BirSetObj*>(self);
-    s->items.clear();
+    std::vector<void*> old;
+    old.swap(s->items);
     s->str_index.clear();
     s->ptr_index.clear();
+    for (void* p : old) if (p) objc_rt_release(p);
 }
 
 void imp_NSMutableSet_addObjectsFromArray(void* self, const char*, void* ns_arr) {
@@ -1327,6 +1374,10 @@ void register_foundation_collections_classes() {
                              reinterpret_cast<void*>(imp_NSSet_isSubsetOfSet));
     objc_add_instance_method(g_nsset_cls, "intersectsSet:",
                              reinterpret_cast<void*>(imp_NSSet_intersectsSet));
+    objc_add_instance_method(g_nsset_cls, "setByAddingObject:",
+                             reinterpret_cast<void*>(imp_NSSet_setByAddingObject));
+    objc_add_instance_method(g_nsset_cls, "setByAddingObjectsFromArray:",
+                             reinterpret_cast<void*>(imp_NSSet_setByAddingObjectsFromArray));
 
     g_nsmutset_cls = objc_register_builtin_class("NSMutableSet", g_nsset_cls);
     objc_add_class_method(g_nsmutset_cls, "alloc", reinterpret_cast<void*>(imp_NSSet_alloc));
@@ -1589,6 +1640,22 @@ void register_foundation_collections_classes() {
                              reinterpret_cast<void*>(imp_NSString_isEqualObj));
     objc_add_instance_method(nsStr, "hash",
                              reinterpret_cast<void*>(imp_NSString_hash));
+}
+
+
+extern "C" bool bir_collections_cleanup_container(void* obj, uint32_t kind) {
+    if (!obj) return false;
+    if (kind == kKindBirSet) {
+        auto* s = static_cast<BirSetObj*>(obj);
+        std::vector<void*> items;
+        items.swap(s->items);
+        s->str_index.clear();
+        s->ptr_index.clear();
+        for (void* p : items) if (p) objc_rt_release(p);
+        delete s;
+        return true;
+    }
+    return false;
 }
 
 } // namespace bir

@@ -1,5 +1,6 @@
 // 极薄 Android NDK JNI 桥（libbir_android.so）：
 // 将 Android SurfaceView / MotionEvent / AAudio 与 .ipa 导入操作桥接到纯 C++20 iOS Wine 核心（core/）
+#include "bir/automation.h"
 #include "bir/display.h"
 #include "bir/diag.h"
 #include "bir/ipa.h"
@@ -11,6 +12,12 @@
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <android/surface_control.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -162,12 +169,349 @@ void install_progress_cb(const bir::IpaInstallProgress& p, void*) {
     g_install_prog = std::move(snap);
 }
 
+// ---------------------------------------------------------------------------
+// 自动化测试控制通道（debug 构建启用：adb forward tcp:PORT localabstract:bir_ctl）
+// 行协议：命令一行，回包一行 JSON；IMPORT 在 READY 后跟原始 IPA 字节。
+// ---------------------------------------------------------------------------
+std::mutex g_auto_mu;
+std::string g_files_base;
+std::atomic<bool> g_auto_started{false};
+std::atomic<bool> g_session_running{false};
+std::atomic<int> g_session_rc{-999};
+pthread_t g_auto_thread{};
+
+std::string json_escape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 16);
+    for (unsigned char c : in) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char b[8];
+                    snprintf(b, sizeof(b), "\\u%04x", (unsigned)c);
+                    out += b;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+bool send_all_fd(int fd, const void* data, size_t len) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, p + off, len - off, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        off += (size_t)n;
+    }
+    return true;
+}
+
+bool send_reply(int fd, const std::string& json) {
+    std::string line = json;
+    line.push_back('\n');
+    return send_all_fd(fd, line.data(), line.size());
+}
+
+bool recv_exact_fd(int fd, void* dst, size_t len, int timeout_ms) {
+    uint8_t* p = static_cast<uint8_t*>(dst);
+    size_t off = 0;
+    if (timeout_ms > 0) {
+        timeval tv{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    }
+    while (off < len) {
+        ssize_t n = recv(fd, p + off, len - off, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        off += (size_t)n;
+    }
+    if (timeout_ms > 0) {
+        timeval tv{0, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    }
+    return true;
+}
+
+bool read_line_fd(int fd, std::string& out, size_t max_len) {
+    out.clear();
+    while (out.size() < max_len) {
+        char c = 0;
+        ssize_t n = recv(fd, &c, 1, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return !out.empty();
+        if (c == '\n') return true;
+        if (c == '\r') continue;
+        out.push_back(c);
+    }
+    return true;
+}
+
+std::string lower_ascii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return s;
+}
+
+std::string make_import_reply(bool ok, const bir::InstalledIpaMeta& meta, const std::string& err) {
+    std::string out = "{\"ok\":";
+    out += ok ? "true" : "false";
+    if (ok) {
+        out += ",\"bundle_id\":\"" + json_escape(meta.bundle_id) + "\"";
+        out += ",\"label\":\"" + json_escape(meta.label) + "\"";
+        out += ",\"version\":\"" + json_escape(meta.version) + "\"";
+        out += ",\"min_ios\":\"" + json_escape(meta.min_ios) + "\"";
+        out += ",\"macho_path\":\"" + json_escape(meta.macho_host_path) + "\"";
+        out += ",\"icon_path\":\"" + json_escape(meta.icon_host_path) + "\"";
+    } else {
+        out += ",\"error\":\"" + json_escape(err) + "\"";
+    }
+    out += "}";
+    return out;
+}
+
+void handle_automation_client(int fd) {
+    std::string line;
+    while (read_line_fd(fd, line, 1 << 20)) {
+        if (line.empty()) continue;
+        const size_t sp = line.find(' ');
+        const std::string cmd = lower_ascii(sp == std::string::npos ? line : line.substr(0, sp));
+        const std::string args = (sp == std::string::npos) ? std::string() : line.substr(sp + 1);
+
+        if (cmd == "ping") {
+            std::string r = "{\"ok\":true,\"service\":\"bir-automation\",\"version\":\"" +
+                            json_escape(bir_runtime_version()) + "\"}";
+            send_reply(fd, r);
+        } else if (cmd == "status") {
+            std::string r = "{\"ok\":true,\"frames\":" + std::to_string(g.frames.load()) +
+                            ",\"session_running\":" + (g_session_running.load() ? "true" : "false") +
+                            ",\"session_rc\":" + std::to_string(g_session_rc.load()) +
+                            ",\"display_ready\":" + (g.running.load() ? "true" : "false") + "}";
+            send_reply(fd, r);
+        } else if (cmd == "ui_dump") {
+            send_reply(fd, bir::uikit_cached_tree_json());
+        } else if (cmd == "tap") {
+            int x = 0, y = 0;
+            if (sscanf(args.c_str(), "%d %d", &x, &y) == 2) {
+                const bool began = bir::uikit_dispatch_touch_event(0, x, y);
+                const bool handled = bir::uikit_dispatch_touch_event(2, x, y);
+                std::string r = "{\"ok\":true,\"x\":" + std::to_string(x) +
+                                ",\"y\":" + std::to_string(y) +
+                                ",\"began\":" + (began ? "true" : "false") +
+                                ",\"handled\":" + (handled ? "true" : "false") + "}";
+                send_reply(fd, r);
+            } else {
+                send_reply(fd, "{\"ok\":false,\"error\":\"usage: TAP x y\"}");
+            }
+        } else if (cmd == "touch") {
+            int phase = 0, x = 0, y = 0;
+            if (sscanf(args.c_str(), "%d %d %d", &phase, &x, &y) == 3) {
+                bool hit = bir::uikit_dispatch_touch_event(phase, x, y);
+                send_reply(fd, std::string("{\"ok\":true,\"hit\":") + (hit ? "true" : "false") + "}");
+            } else {
+                send_reply(fd, "{\"ok\":false,\"error\":\"usage: TOUCH phase x y\"}");
+            }
+        } else if (cmd == "swipe") {
+            int x1 = 0, y1 = 0, x2 = 0, y2 = 0, steps = 8, ms = 160;
+            if (sscanf(args.c_str(), "%d %d %d %d %d %d", &x1, &y1, &x2, &y2, &steps, &ms) >= 4) {
+                if (steps < 1) steps = 1;
+                if (steps > 120) steps = 120;
+                if (ms < 1) ms = 1;
+                const int step_us = (ms * 1000) / steps;
+                bir::uikit_dispatch_touch_event(0, x1, y1);
+                for (int i = 1; i < steps; ++i) {
+                    const int x = x1 + (x2 - x1) * i / steps;
+                    const int y = y1 + (y2 - y1) * i / steps;
+                    bir::uikit_dispatch_touch_event(1, x, y);
+                    usleep(step_us > 0 ? step_us : 1000);
+                }
+                const bool handled = bir::uikit_dispatch_touch_event(2, x2, y2);
+                send_reply(fd, std::string("{\"ok\":true,\"handled\":") + (handled ? "true" : "false") + "}");
+            } else {
+                send_reply(fd, "{\"ok\":false,\"error\":\"usage: SWIPE x1 y1 x2 y2 [steps ms]\"}");
+            }
+        } else if (cmd == "text") {
+            bir::uikit_dispatch_text(args.c_str());
+            send_reply(fd, "{\"ok\":true}");
+        } else if (cmd == "tail") {
+            int n = 8192;
+            sscanf(args.c_str(), "%d", &n);
+            if (n < 256) n = 256;
+            if (n > (1 << 20)) n = 1 << 20;
+            std::vector<char> buf((size_t)n + 1, 0);
+            size_t got = bir_diag_tail(buf.data(), (size_t)n + 1);
+            std::string r = "{\"ok\":true,\"log\":\"" +
+                            json_escape(std::string(buf.data(), got)) + "\"}";
+            send_reply(fd, r);
+        } else if (cmd == "quit") {
+            bir::uikit_request_quit();
+            send_reply(fd, "{\"ok\":true}");
+        } else if (cmd == "import") {
+            // IMPORT <space> <size> -> READY，随后发送原始字节，最后回 JSON
+            char spbuf[64] = {};
+            long long size = 0;
+            if (sscanf(args.c_str(), "%63s %lld", spbuf, &size) != 2) {
+                send_reply(fd, "{\"ok\":false,\"error\":\"usage: IMPORT space size\"}");
+                continue;
+            }
+            std::string space(spbuf);
+            if (size <= 0 || size > (2LL << 30)) {
+                send_reply(fd, "{\"ok\":false,\"error\":\"bad size\"}");
+                continue;
+            }
+            std::string base;
+            {
+                std::lock_guard<std::mutex> lk(g_auto_mu);
+                base = g_files_base;
+            }
+            const std::string dst = base + "/e2e_import.ipa";
+            send_all_fd(fd, "READY\n", 6);
+            int outfd = open(dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            bool io_ok = outfd >= 0;
+            std::vector<char> chunk(1 << 16);
+            long long remain = size;
+            while (io_ok && remain > 0) {
+                const size_t want = (size_t)((remain < (long long)chunk.size()) ? remain : (long long)chunk.size());
+                if (!recv_exact_fd(fd, chunk.data(), want, 120000)) { io_ok = false; break; }
+                size_t written = 0;
+                while (written < want) {
+                    ssize_t w = write(outfd, chunk.data() + written, want - written);
+                    if (w < 0) { if (errno == EINTR) continue; io_ok = false; break; }
+                    written += (size_t)w;
+                }
+                remain -= (long long)want;
+            }
+            if (outfd >= 0) close(outfd);
+            if (!io_ok) {
+                send_reply(fd, "{\"ok\":false,\"error\":\"ipa transfer failed\"}");
+                continue;
+            }
+            bir::InstalledIpaMeta meta{};
+            std::string err, err_code;
+            bir_diag_log(BIR_DIAG_INFO, "automation", "import start space=%s size=%lld", space.c_str(), size);
+            bool ok = bir::install_ipa_into_space_ex(base, space, dst, meta, err, err_code, nullptr, nullptr);
+            if (!ok && !err.empty() && err_code.empty()) { /* keep err */ }
+            if (ok) {
+                bir_diag_log(BIR_DIAG_INFO, "automation", "import done bundle_id=%s", meta.bundle_id.c_str());
+            } else {
+                bir_diag_log(BIR_DIAG_ERROR, "automation", "import failed code=%s err=%s",
+                             err_code.c_str(), err.c_str());
+            }
+            send_reply(fd, make_import_reply(ok, meta, err.empty() ? err_code : err));
+        } else if (cmd == "import_local") {
+            std::string space = args.empty() ? "default" : args;
+            std::string base;
+            {
+                std::lock_guard<std::mutex> lk(g_auto_mu);
+                base = g_files_base;
+            }
+            const std::string src = base + "/e2e_import.ipa";
+            bir::InstalledIpaMeta meta{};
+            std::string err, err_code;
+            bool ok = bir::install_ipa_into_space_ex(base, space, src, meta, err, err_code, nullptr, nullptr);
+            if (ok) {
+                bir_diag_log(BIR_DIAG_INFO, "automation", "reimport done bundle_id=%s", meta.bundle_id.c_str());
+            } else {
+                bir_diag_log(BIR_DIAG_ERROR, "automation", "reimport failed code=%s err=%s",
+                             err_code.c_str(), err.c_str());
+            }
+            send_reply(fd, make_import_reply(ok, meta, err.empty() ? err_code : err));
+        } else if (cmd == "apps") {
+            std::string base;
+            {
+                std::lock_guard<std::mutex> lk(g_auto_mu);
+                base = g_files_base;
+            }
+            std::string space = args.empty() ? "default" : args;
+            auto apps = bir::list_space_apps(base, space);
+            std::string r = "{\"ok\":true,\"apps\":[";
+            for (size_t i = 0; i < apps.size(); ++i) {
+                if (i) r += ",";
+                r += "{\"bundle_id\":\"" + json_escape(apps[i].bundle_id) +
+                     "\",\"label\":\"" + json_escape(apps[i].label) +
+                     "\",\"version\":\"" + json_escape(apps[i].version) +
+                     "\",\"macho_path\":\"" + json_escape(apps[i].macho_host_path) + "\"}";
+            }
+            r += "]}";
+            send_reply(fd, r);
+        } else {
+            send_reply(fd, "{\"ok\":false,\"error\":\"unknown command\"}");
+        }
+    }
+}
+
+void* automation_loop(void*) {
+    int lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (lfd < 0) return nullptr;
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    const char* name = "bir_ctl";
+    const size_t nlen = strlen(name);
+    addr.sun_path[0] = '\0';
+    memcpy(addr.sun_path + 1, name, nlen);
+    socklen_t alen = (socklen_t)(offsetof(sockaddr_un, sun_path) + 1 + nlen);
+    if (bind(lfd, reinterpret_cast<sockaddr*>(&addr), alen) != 0 || listen(lfd, 4) != 0) {
+        close(lfd);
+        return nullptr;
+    }
+    LOGI("Berry automation control socket ready (bir_ctl)");
+    for (;;) {
+        int cfd = accept(lfd, nullptr, nullptr);
+        if (cfd < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        handle_automation_client(cfd);
+        close(cfd);
+    }
+    close(lfd);
+    return nullptr;
+}
+
 } // namespace
 
 extern "C" {
 
 JNIEXPORT jstring JNICALL Java_com_berry_iparuntime_BirNative_version(JNIEnv* env, jclass) {
     return env->NewStringUTF(bir_runtime_version());
+}
+
+JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_startAutomation(
+    JNIEnv* env, jclass, jstring jBaseDir) {
+    if (jBaseDir) {
+        const char* b = env->GetStringUTFChars(jBaseDir, nullptr);
+        if (b) {
+            std::lock_guard<std::mutex> lk(g_auto_mu);
+            g_files_base = b;
+            env->ReleaseStringUTFChars(jBaseDir, b);
+        }
+    }
+    bool expected = false;
+    if (!g_auto_started.compare_exchange_strong(expected, true)) return;
+    if (pthread_create(&g_auto_thread, nullptr, automation_loop, nullptr) == 0) {
+        pthread_detach(g_auto_thread);
+    } else {
+        g_auto_started.store(false);
+    }
 }
 
 JNIEXPORT jboolean JNICALL Java_com_berry_iparuntime_BirNative_startDisplay(
@@ -198,8 +542,11 @@ JNIEXPORT void JNICALL Java_com_berry_iparuntime_BirNative_attachSurface(JNIEnv*
     }
 }
 
+extern "C" void bir_diag_install_thread_altstack(void);
+
 JNIEXPORT jint JNICALL Java_com_berry_iparuntime_BirNative_runMachO(
     JNIEnv* env, jclass, jstring jPath, jstring jSpace, jstring jDataDir) {
+    bir_diag_install_thread_altstack();
     const char* p = env->GetStringUTFChars(jPath, nullptr);
     const char* sp = env->GetStringUTFChars(jSpace, nullptr);
     const char* dd = env->GetStringUTFChars(jDataDir, nullptr);
@@ -208,7 +555,11 @@ JNIEXPORT jint JNICALL Java_com_berry_iparuntime_BirNative_runMachO(
     BirRuntimeConfig cfg{sp, p, dd, ""};
     bir_runtime_init(&cfg);
     char* av[2] = {const_cast<char*>(p), nullptr};
+    g_session_rc.store(-998);
+    g_session_running.store(true);
     int rc = bir_runtime_exec_macho(p, 1, av);
+    g_session_running.store(false);
+    g_session_rc.store(rc);
     bir_diag_log(BIR_DIAG_INFO, "session", "runMachO returned rc=%d", rc);
     bir_diag_session_end(rc);
     env->ReleaseStringUTFChars(jPath, p);

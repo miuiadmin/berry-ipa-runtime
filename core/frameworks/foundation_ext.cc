@@ -1,6 +1,7 @@
 // Foundation 扩展模块：NSFileManager（沙箱路径映射）、NSJSONSerialization（纯 C++20 双向 JSON）、
 // NSDate 与 NSError。
 #include "bir/darwin.h"
+#include "bir/diag.h"
 #include "bir/objc.h"
 
 #include <ctype.h>
@@ -11,6 +12,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <dirent.h>
 
 #include <string>
 #include <unordered_map>
@@ -60,7 +62,12 @@ int imp_FM_exists(void*, const char*, void* ns_path) {
 
 int imp_FM_mkdir(void*, const char*, void* ns_path, int withIntermediates, void*, void**) {
     std::string hp;
-    if (!translate_darwin_path(nsstring_to_cstr(ns_path), hp)) return 0;
+    const char* gp = ns_path ? nsstring_to_cstr(ns_path) : "(null)";
+    if (!translate_darwin_path(gp, hp)) {
+        bir_diag_log(BIR_DIAG_WARN, "fm", "mkdir path=%s translate fail", gp ? gp : "(null)");
+        return 0;
+    }
+    bir_diag_log(BIR_DIAG_INFO, "fm", "mkdir path=%s host=%s", gp ? gp : "(null)", hp.c_str());
     if (withIntermediates) {
         for (size_t i = 1; i < hp.size(); i++) {
             if (hp[i] == '/') {
@@ -76,7 +83,9 @@ int imp_FM_mkdir(void*, const char*, void* ns_path, int withIntermediates, void*
 int imp_FM_remove(void*, const char*, void* ns_path, void**) {
     std::string hp;
     if (!translate_darwin_path(nsstring_to_cstr(ns_path), hp)) return 0;
-    return (unlink(hp.c_str()) == 0 || rmdir(hp.c_str()) == 0) ? 1 : 0;
+    if (unlink(hp.c_str()) != 0) rmdir(hp.c_str());
+    // 临时文件清理语义：目标不存在也按成功处理，避免上层进入错误抛出路径。
+    return 1;
 }
 
 void* imp_FM_contents(void*, const char*, void* ns_path) {
@@ -92,6 +101,76 @@ void* imp_FM_contents(void*, const char*, void* ns_path) {
     if (!d->bytes.empty()) (void)read(fd, d->bytes.data(), d->bytes.size());
     close(fd);
     return d;
+}
+
+std::string url_path_of(void* url) {
+    if (!url) return "";
+    if (void* imp = bir_objc_lookup_imp(url, "path")) {
+        auto fn = reinterpret_cast<void* (*)(void*, const char*)>(imp);
+        if (void* ns = fn(url, "path")) return nsstring_to_cstr(ns);
+    }
+    return "";
+}
+void* make_file_url(const std::string& path) {
+    ObjcClass* url_cls = static_cast<ObjcClass*>(get_cls("NSURL"));
+    if (!url_cls) return nullptr;
+    if (void* imp = bir_objc_lookup_imp(url_cls, "fileURLWithPath:")) {
+        auto fn = reinterpret_cast<void* (*)(void*, const char*, void*)>(imp);
+        return fn(url_cls, "fileURLWithPath:", make_str(path));
+    }
+    return nullptr;
+}
+void* imp_FM_containerURL(void*, const char*, void* group) {
+    std::string g = group ? nsstring_to_cstr(group) : "group.ph.telegra.Telegraph";
+    std::string path = runtime_data_dir() + "/Shared/AppGroup/" + g;
+    std::string hp;
+    if (translate_darwin_path(path.c_str(), hp)) {
+        for (size_t i = 1; i < hp.size(); i++) {
+            if (hp[i] == '/') { hp[i] = '\0'; mkdir(hp.c_str(), 0755); hp[i] = '/'; }
+        }
+        mkdir(hp.c_str(), 0755);
+    }
+    return make_file_url(path);
+}
+int imp_FM_createDirURL(void*, const char*, void* url, int withIntermediates, void* attrs, void** errp) {
+    (void)attrs;
+    std::string p = url_path_of(url);
+    if (p.empty()) { if (errp) *errp = nullptr; return 0; }
+    return imp_FM_mkdir(nullptr, "", make_str(p), withIntermediates, nullptr, errp);
+}
+void* imp_FM_contentsOfDirURL(void*, const char*, void* url, void* props, uint64_t opts, void** errp) {
+    (void)props; (void)opts;
+    if (errp) *errp = nullptr;
+    std::string p = url_path_of(url);
+    std::string hp;
+    if (p.empty() || !translate_darwin_path(p.c_str(), hp)) return nullptr;
+    DIR* d = opendir(hp.c_str());
+    if (!d) return nullptr;
+    ObjcClass* arr_cls = static_cast<ObjcClass*>(get_cls("NSMutableArray"));
+    void* arr = nullptr;
+    if (arr_cls) {
+        if (void* imp = bir_objc_lookup_imp(arr_cls, "alloc")) {
+            auto fn = reinterpret_cast<void* (*)(void*, const char*)>(imp);
+            arr = fn(arr_cls, "alloc");
+        }
+    }
+    void* add_imp = arr ? bir_objc_lookup_imp(arr, "addObject:") : nullptr;
+    while (struct dirent* e = readdir(d)) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        std::string child = p;
+        if (child.empty() || child.back() != '/') child.push_back('/');
+        child += e->d_name;
+        void* u = make_file_url(child);
+        if (u && arr && add_imp) {
+            reinterpret_cast<void (*)(void*, const char*, void*)>(add_imp)(arr, "addObject:", u);
+        }
+    }
+    closedir(d);
+    return arr;
+}
+void* imp_FM_urlForDirectory(void*, const char*, uint64_t dir, uint64_t domain, int create) {
+    (void)dir; (void)domain; (void)create;
+    return make_file_url(runtime_data_dir());
 }
 
 // ---- NSJSONSerialization（纯 C++20 递归下降解析 + 序列化）----
@@ -273,6 +352,10 @@ void register_foundation_ext_classes() {
                              reinterpret_cast<void*>(imp_FM_mkdir));
     objc_add_instance_method(fm, "removeItemAtPath:error:", reinterpret_cast<void*>(imp_FM_remove));
     objc_add_instance_method(fm, "contentsAtPath:", reinterpret_cast<void*>(imp_FM_contents));
+    objc_add_instance_method(fm, "containerURLForSecurityApplicationGroupIdentifier:", reinterpret_cast<void*>(imp_FM_containerURL));
+    objc_add_instance_method(fm, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:", reinterpret_cast<void*>(imp_FM_createDirURL));
+    objc_add_instance_method(fm, "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:", reinterpret_cast<void*>(imp_FM_contentsOfDirURL));
+    objc_add_instance_method(fm, "URLForDirectory:inDomain:appropriateForURL:create:error:", reinterpret_cast<void*>(imp_FM_urlForDirectory));
     g_default_fm = static_cast<ObjcObject*>(objc_alloc_object(fm));
 
     auto* js = objc_register_builtin_class("NSJSONSerialization", nsObj);

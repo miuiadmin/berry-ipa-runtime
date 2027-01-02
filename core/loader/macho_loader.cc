@@ -23,6 +23,8 @@
 #include <link.h>
 #endif
 
+extern "C" void bir_register_static_metadata_section(uintptr_t start, size_t size);
+
 namespace bir {
 
 // 登记宿主运行时自身的镜像范围，崩溃报告的模块映射才不会把运行时帧算到相邻映射里。
@@ -329,6 +331,13 @@ int run_macho_file(const char* path, int app_argc, char** app_argv) {
                  chained_rebased + chained_bound, dyld_bind_sz, dyld_lazy_sz);
 
     // 3c. 自动注册 Mach-O 内的 Objective-C 2.0 元数据节（__objc_selrefs / __objc_classlist / __objc_catlist / __cfstring）
+    for (const auto* s : all_sects) {
+        if (s && s->size >= 16u && strncmp(s->segname, "__DATA", 6) == 0 &&
+            strcmp(s->sectname, "__const") == 0) {
+            uintptr_t sec_start = static_cast<uintptr_t>(static_cast<int64_t>(s->addr) + slide);
+            bir_register_static_metadata_section(sec_start, static_cast<size_t>(s->size));
+        }
+    }
     bir_diag_log(BIR_DIAG_INFO, "loader", "main objc sections start sections=%zu", all_sects.size());
     register_macho_objc_sections(all_sects, slide);
     bir_diag_log(BIR_DIAG_INFO, "loader", "main objc sections done");

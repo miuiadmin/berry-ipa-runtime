@@ -316,6 +316,11 @@ bool apply_scroll_drag(BirViewObj* sv, int step_dx, int step_dy) {
     return moved;
 }
 
+void imp_Gesture_noop_int(void*, const char*, int) {}
+void imp_Gesture_noop_ptr(void*, const char*, void*) {}
+int imp_Gesture_int0(void*, const char*) { return 0; }
+int imp_Gesture_int1(void*, const char*) { return 1; }
+void* imp_Gesture_ptr0(void*, const char*) { return nullptr; }
 // ---- UIGestureRecognizer ----
 void* imp_Gesture_alloc(void* cls, const char*) {
     return objc_alloc_object(static_cast<ObjcClass*>(cls));
@@ -947,6 +952,16 @@ void register_uikit_gesture_classes() {
 
     // 1. UIGestureRecognizer 基类（NSObject 子类）
     g_gesture_cls = objc_register_builtin_class("UIGestureRecognizer", nsObj);
+    objc_add_instance_method(g_gesture_cls, "setCancelsTouchesInView:", reinterpret_cast<void*>(imp_Gesture_noop_int));
+    objc_add_instance_method(g_gesture_cls, "cancelsTouchesInView", reinterpret_cast<void*>(imp_Gesture_int0));
+    objc_add_instance_method(g_gesture_cls, "setDelaysTouchesBegan:", reinterpret_cast<void*>(imp_Gesture_noop_int));
+    objc_add_instance_method(g_gesture_cls, "delaysTouchesBegan", reinterpret_cast<void*>(imp_Gesture_int0));
+    objc_add_instance_method(g_gesture_cls, "setDelaysTouchesEnded:", reinterpret_cast<void*>(imp_Gesture_noop_int));
+    objc_add_instance_method(g_gesture_cls, "delaysTouchesEnded", reinterpret_cast<void*>(imp_Gesture_int0));
+    objc_add_instance_method(g_gesture_cls, "setDelegate:", reinterpret_cast<void*>(imp_Gesture_noop_ptr));
+    objc_add_instance_method(g_gesture_cls, "delegate", reinterpret_cast<void*>(imp_Gesture_ptr0));
+    objc_add_instance_method(g_gesture_cls, "setEnabled:", reinterpret_cast<void*>(imp_Gesture_noop_int));
+    objc_add_instance_method(g_gesture_cls, "isEnabled", reinterpret_cast<void*>(imp_Gesture_int1));
     objc_add_class_method(g_gesture_cls, "alloc", reinterpret_cast<void*>(imp_Gesture_alloc));
     objc_add_class_method(g_gesture_cls, "new", reinterpret_cast<void*>(imp_Gesture_new));
     objc_add_instance_method(g_gesture_cls, "init", reinterpret_cast<void*>(imp_Gesture_init));

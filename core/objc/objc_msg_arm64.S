@@ -20,7 +20,9 @@ bir_objc_msgSend:
     stp     d4,  d5,  [sp, #112]
     stp     d6,  d7,  [sp, #128]
 
-    bl      bir_objc_lookup_imp
+    ldr     x2,  [sp, #8]
+    ldr     x3,  [sp, #32]
+    bl      bir_objc_lookup_imp_ra
     mov     x16, x0
 
     ldp     d6,  d7,  [sp, #128]

@@ -55,6 +55,9 @@ extern "C" void bir_runtime_init(const struct BirRuntimeConfig* cfg) {
     bir_diag_log(BIR_DIAG_INFO, "runtime", "init done");
 }
 
+extern "C" void* bir_resolve_objc_constant_symbol(const char* s);
+extern "C" void* bir_resolve_platform_service_symbol(const char* s);
+
 extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (!darwin_sym) return nullptr;
     const char* s = (darwin_sym[0] == '_') ? darwin_sym + 1 : darwin_sym;
@@ -83,8 +86,8 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_cf_ext_symbol(s)) return p;
     if (void* p = bir_resolve_cfnet_symbol(s)) return p;
     if (void* p = bir_resolve_foundation_symbol(s)) return p;
-    if (void* p = bir_resolve_cg_symbol(s)) return p;
     if (void* p = bir_resolve_cg_paths_symbol(s)) return p;
+    if (void* p = bir_resolve_cg_symbol(s)) return p;
     if (void* p = bir_resolve_imageio_symbol(s)) return p;
     if (void* p = bir_resolve_coretext_symbol(s)) return p;
     if (void* p = bir_resolve_uikit_symbol(s)) return p;
@@ -104,6 +107,8 @@ extern "C" void* bir_resolve_symbol(const char* darwin_sym) {
     if (void* p = bir_resolve_darwin_symbol(s)) return p;
     if (void* p = bir_resolve_libc_ext_symbol(darwin_sym)) return p;
     if (void* p = bir_resolve_libc_ext_symbol(s)) return p;
+    if (void* p = bir_resolve_platform_service_symbol(s)) return p;
+    if (void* p = bir_resolve_objc_constant_symbol(s)) return p;
     if (void* p = bir_resolve_host_libc_symbol(s)) return p;
 
     const char* stub_missing = getenv("BIR_STUB_MISSING");

@@ -3,6 +3,7 @@
 // 探测物理 GPU、内嵌 SPIR-V 1.0 Vertex/Fragment 着色器字节码、创建真实 VkDevice +
 // VkShaderModule + VkPipeline + 离屏 VkRenderPass + Staging Buffer 回读，
 // 无 Vulkan ICD 或图形队列时平滑回落至洁净室软渲染设备。
+#include "bir/diag.h"
 #include "bir/objc.h"
 
 #include <algorithm>
@@ -1797,7 +1798,8 @@ void* imp_MTLDevice_newLibraryWithSource(void*, const char*, void* ns_source, vo
     return lib;
 }
 
-void* imp_MTLDevice_newDefaultLibrary(void*, const char*) {
+void* imp_MTLDevice_newDefaultLibrary(void* self, const char* sel) {
+    (void)self; (void)sel;
     auto* lib = new BirMtlLibraryObj();
     lib->hdr.isa = g_mtl_lib_cls;
     lib->is_default = true;
@@ -1806,6 +1808,19 @@ void* imp_MTLDevice_newDefaultLibrary(void*, const char*) {
     lib->functions.emplace_back("vertex_main", 1u);
     lib->functions.emplace_back("fragment_main", 2u);
     return lib;
+}
+
+void* imp_MTLDevice_newDefaultLibraryWithBundle(void* self, const char* sel, void* bundle, void** out_error) {
+    if (out_error) *out_error = nullptr;
+    void* r = imp_MTLDevice_newDefaultLibrary(self, sel);
+    bir_diag_log(BIR_DIAG_WARN, "metal", "newDefaultLibraryWithBundle bundle=%p result=%p", bundle, r);
+    return r;
+}
+
+void* imp_MTLDevice_newLibraryWithURL(void* self, const char* sel, void* url, void** out_error) {
+    (void)url;
+    if (out_error) *out_error = nullptr;
+    return imp_MTLDevice_newDefaultLibrary(self, sel);
 }
 
 void* imp_MTLDevice_newRenderPipelineState(void*, const char*, void* desc_ptr, void** out_error) {
@@ -1968,7 +1983,11 @@ void* imp_MTLPipeState_fragmentFn(void* self, const char*) {
     return self ? static_cast<BirMtlPipelineStateObj*>(self)->fragment_fn : nullptr;
 }
 
-void* imp_MTLDevice_newQueue(void*, const char*) { return objc_alloc_object(g_mtl_queue_cls); }
+void* imp_MTLDevice_newQueue(void*, const char*) {
+    void* r = objc_alloc_object(g_mtl_queue_cls);
+    bir_diag_log(BIR_DIAG_WARN, "metal", "newQueue cls=%p result=%p", g_mtl_queue_cls, r);
+    return r;
+}
 
 void* imp_MTLDevice_newBufLen(void*, const char*, uint64_t length, uint64_t) {
     auto* b = new BirMtlBufferObj(); b->hdr.isa = g_mtl_buf_cls; b->storage.resize((size_t)length, 0); return b;
@@ -2524,7 +2543,9 @@ void imp_MTLEnc_end(void* self, const char*) {
 
 void* darwin_MTLCreateSystemDefaultDevice() {
     probe_host_vulkan();
-    return g_mtl_dev_cls ? objc_alloc_object(g_mtl_dev_cls) : nullptr;
+    void* r = g_mtl_dev_cls ? objc_alloc_object(g_mtl_dev_cls) : nullptr;
+    bir_diag_log(BIR_DIAG_WARN, "metal", "MTLCreateSystemDefaultDevice cls=%p result=%p", g_mtl_dev_cls, r);
+    return r;
 }
 
 } // namespace
@@ -2544,6 +2565,10 @@ void register_metal_classes() {
                              reinterpret_cast<void*>(imp_MTLDevice_newLibraryWithSource));
     objc_add_instance_method(g_mtl_dev_cls, "newDefaultLibrary",
                              reinterpret_cast<void*>(imp_MTLDevice_newDefaultLibrary));
+    objc_add_instance_method(g_mtl_dev_cls, "newDefaultLibraryWithBundle:error:",
+                             reinterpret_cast<void*>(imp_MTLDevice_newDefaultLibraryWithBundle));
+    objc_add_instance_method(g_mtl_dev_cls, "newLibraryWithURL:error:",
+                             reinterpret_cast<void*>(imp_MTLDevice_newLibraryWithURL));
     objc_add_instance_method(g_mtl_dev_cls, "newRenderPipelineStateWithDescriptor:error:",
                              reinterpret_cast<void*>(imp_MTLDevice_newRenderPipelineState));
     objc_add_instance_method(g_mtl_dev_cls, "newRenderPipelineStateWithDescriptor:",

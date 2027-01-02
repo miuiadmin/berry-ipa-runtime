@@ -2,6 +2,7 @@
 // 1. 线程安全 Associated Objects（ASSIGN / RETAIN / COPY 及 nil 删除）
 // 2. 动态反射与真实 Method Swizzling（稳定 Method 句柄、超类链查找、实时 IMP 交换与替换）
 // 3. ARC Weak 引用表与快速 ARC 辅助函数（objc_storeStrong、TLS 返回值交接、全套 Weak API）
+#include "bir/diag.h"
 #include "bir/objc.h"
 
 #include <stddef.h>
@@ -29,7 +30,10 @@ constexpr uintptr_t kTaggedPointerTopBit = static_cast<uintptr_t>(1) << 63;
 inline bool is_heap_objc_object(const void* obj) {
     if (!obj) return false;
     const uintptr_t bits = reinterpret_cast<uintptr_t>(obj);
-    if ((bits & kTaggedPointerTopBit) != 0u || (bits & 0x7u) != 0u) {
+    // Android bionic/scudo 堆指针带顶字节 0xB4 标签（bit63=1），属于真实堆对象；
+    // 仅以低位标记判定 tagged pointer。
+    (void)kTaggedPointerTopBit;
+    if ((bits & 0x7u) != 0u) {
         return false;
     }
     return bits >= 0x10000u;
@@ -496,6 +500,7 @@ void* rt_object_getClass(void* obj) {
             return static_cast<ObjcClass*>(
                 get_or_create_metaclass_locked(static_cast<ObjcClass*>(obj)));
         }
+        if (ObjcClass* resolved = objc_class_from_pointer(hdr->isa)) return resolved;
         return hdr->isa;
     }
 }
@@ -546,7 +551,9 @@ int rt_class_respondsToSelector(void* cls, const char* sel) {
 
 size_t rt_class_getInstanceSize(void* cls) {
     if (!cls) return 0u;
-    return sizeof(ObjcObject) + static_cast<const ObjcClass*>(cls)->extra_bytes;
+    const auto* c = static_cast<const ObjcClass*>(cls);
+    if (c->guest_layout) return objc_class_total_size(c);
+    return sizeof(ObjcObject) + c->extra_bytes;
 }
 
 // ============================================================================
@@ -616,6 +623,59 @@ void rt_objc_storeStrong(void** location, void* obj) {
         }
         rt_release(prev);
     }
+}
+
+extern "C" void* bir_objc_lookup_imp(void* obj, const char* sel);
+
+void* rt_objc_getProperty(void* self, const char* _cmd, long offset, int atomic) {
+    (void)_cmd;
+    (void)atomic;
+    if (!self) return nullptr;
+    void* value = nullptr;
+    memcpy(&value, static_cast<const char*>(self) + offset, sizeof(value));
+    return value;
+}
+
+static void rt_objc_store_property_value(void* self, long offset, void* value, bool copy_value) {
+    if (!self) return;
+    void* stored = value;
+    if (copy_value && value) {
+        const char* sel = "copy";
+        void* imp = bir_objc_lookup_imp(value, sel);
+        if (!imp) {
+            sel = "copyWithZone:";
+            imp = bir_objc_lookup_imp(value, sel);
+        }
+        if (imp) {
+            if (sel[0] == 'c' && sel[4] == ':') {
+                auto fn = reinterpret_cast<void* (*)(void*, const char*, void*)>(imp);
+                stored = fn(value, sel, nullptr);
+            } else {
+                auto fn = reinterpret_cast<void* (*)(void*, const char*)>(imp);
+                stored = fn(value, sel);
+            }
+        }
+    }
+    void** slot = reinterpret_cast<void**>(static_cast<char*>(self) + offset);
+    rt_objc_storeStrong(slot, stored);
+    if (copy_value && stored && stored != value) rt_release(stored);
+}
+
+void rt_objc_setProperty_nonatomic(void* self, const char* _cmd, void* value, long offset) {
+    (void)_cmd;
+    rt_objc_store_property_value(self, offset, value, false);
+}
+void rt_objc_setProperty_atomic(void* self, const char* _cmd, void* value, long offset) {
+    (void)_cmd;
+    rt_objc_store_property_value(self, offset, value, false);
+}
+void rt_objc_setProperty_nonatomic_copy(void* self, const char* _cmd, void* value, long offset) {
+    (void)_cmd;
+    rt_objc_store_property_value(self, offset, value, true);
+}
+void rt_objc_setProperty_atomic_copy(void* self, const char* _cmd, void* value, long offset) {
+    (void)_cmd;
+    rt_objc_store_property_value(self, offset, value, true);
 }
 
 void* rt_objc_autorelease(void* obj) {
@@ -776,10 +836,23 @@ void rt_objc_moveWeak(void** dst, void** src) {
 
 void* rt_objc_alloc(void* cls) {
     if (!cls) return nullptr;
-    if (void* imp = bir_objc_lookup_imp(cls, "alloc")) {
-        return reinterpret_cast<void* (*)(void*, const char*)>(imp)(cls, "alloc");
+    cls = bir::objc_resolve_raw_class(cls);
+    if (auto* gc = static_cast<bir::ObjcClass*>(cls); gc && gc->guest_layout) {
+        void* r = objc_alloc_object(gc);
+        bir_diag_log(BIR_DIAG_INFO, "objc", "alloc cls=%p name=%s guest obj=%p",
+                     cls, gc->name.c_str(), r);
+        return r;
     }
-    return objc_alloc_object(static_cast<ObjcClass*>(cls));
+    if (void* imp = bir_objc_lookup_imp(cls, "alloc")) {
+        void* r = reinterpret_cast<void* (*)(void*, const char*)>(imp)(cls, "alloc");
+        bir_diag_log(BIR_DIAG_INFO, "objc", "alloc cls=%p name=%s via alloc imp=%p obj=%p",
+                     cls, static_cast<bir::ObjcClass*>(cls)->name.c_str(), imp, r);
+        return r;
+    }
+    void* r = objc_alloc_object(static_cast<ObjcClass*>(cls));
+    bir_diag_log(BIR_DIAG_INFO, "objc", "alloc cls=%p name=%s default obj=%p",
+                 cls, static_cast<bir::ObjcClass*>(cls)->name.c_str(), r);
+    return r;
 }
 
 void* rt_objc_alloc_init(void* cls) {
@@ -815,6 +888,7 @@ void* rt_objc_opt_class(void* obj) {
     if (is_root_metaclass_obj(hdr->isa)) {
         return obj;
     }
+    if (ObjcClass* resolved = objc_class_from_pointer(hdr->isa)) return resolved;
     return hdr->isa;
 }
 
@@ -896,9 +970,21 @@ extern "C" void* bir_resolve_objc_ext_symbol(const char* sym) {
     if (strcmp(s, "objc_getMetaClass") == 0)
         return reinterpret_cast<void*>(bir::rt_objc_getMetaClass);
 
-    // 3. ARC Weak Reference Table & Fast ARC Helpers
+    // 3. ARC Weak Reference Table, Property Accessors & Fast ARC Helpers
     if (strcmp(s, "objc_storeStrong") == 0)
         return reinterpret_cast<void*>(bir::rt_objc_storeStrong);
+    if (strcmp(s, "objc_getProperty") == 0)
+        return reinterpret_cast<void*>(bir::rt_objc_getProperty);
+    if (strcmp(s, "objc_setProperty_nonatomic") == 0 ||
+        strcmp(s, "objc_setProperty_atomic") == 0)
+        return reinterpret_cast<void*>(
+            strcmp(s, "objc_setProperty_nonatomic") == 0
+                ? bir::rt_objc_setProperty_nonatomic
+                : bir::rt_objc_setProperty_atomic);
+    if (strcmp(s, "objc_setProperty_nonatomic_copy") == 0)
+        return reinterpret_cast<void*>(bir::rt_objc_setProperty_nonatomic_copy);
+    if (strcmp(s, "objc_setProperty_atomic_copy") == 0)
+        return reinterpret_cast<void*>(bir::rt_objc_setProperty_atomic_copy);
     if (strcmp(s, "objc_retainAutoreleasedReturnValue") == 0)
         return reinterpret_cast<void*>(bir::rt_objc_retainAutoreleasedReturnValue);
     if (strcmp(s, "objc_autoreleaseReturnValue") == 0)

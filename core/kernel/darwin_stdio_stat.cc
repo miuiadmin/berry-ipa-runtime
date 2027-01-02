@@ -4,6 +4,7 @@
 //   - Path-sandboxed & flag-translated POSIX I/O wrappers (readlink, getcwd, chdir, chmod,
 //     ftruncate, truncate, lseek, pread, pwrite, dup, dup2, pipe, fcntl)
 #include "bir/darwin.h"
+#include "bir/asm_sym.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -591,19 +592,16 @@ int darwin_fcntl_lock(int fd, int host_cmd, DarwinFlock* dlock) {
     return rc;
 }
 
-int darwin_fcntl(int fd, int darwin_cmd, ...) {
-    va_list ap;
-    va_start(ap, darwin_cmd);
-
+extern "C" __attribute__((used)) int darwin_fcntl_fixed(int fd, int darwin_cmd, uintptr_t arg3) {
     int rc = -1;
     switch (darwin_cmd) {
         case kDarwinFDupfd: {
-            const int min_fd = va_arg(ap, int);
+            const int min_fd = static_cast<int>(arg3);
             rc = ::fcntl(fd, F_DUPFD, min_fd);
             break;
         }
         case kDarwinFDupfdCloexec: {
-            const int min_fd = va_arg(ap, int);
+            const int min_fd = static_cast<int>(arg3);
             rc = ::fcntl(fd, F_DUPFD_CLOEXEC, min_fd);
             break;
         }
@@ -612,7 +610,7 @@ int darwin_fcntl(int fd, int darwin_cmd, ...) {
             break;
         }
         case kDarwinFSetfd: {
-            const int flags = va_arg(ap, int);
+            const int flags = static_cast<int>(arg3);
             rc = ::fcntl(fd, F_SETFD, flags);
             break;
         }
@@ -622,7 +620,7 @@ int darwin_fcntl(int fd, int darwin_cmd, ...) {
             break;
         }
         case kDarwinFSetfl: {
-            const int darwin_flags = va_arg(ap, int);
+            const int darwin_flags = static_cast<int>(arg3);
             rc = ::fcntl(fd, F_SETFL, darwin_status_flags_to_host(darwin_flags));
             break;
         }
@@ -631,27 +629,27 @@ int darwin_fcntl(int fd, int darwin_cmd, ...) {
             break;
         }
         case kDarwinFSetown: {
-            const int owner = va_arg(ap, int);
+            const int owner = static_cast<int>(arg3);
             rc = ::fcntl(fd, F_SETOWN, owner);
             break;
         }
         case kDarwinFGetlk: {
-            auto* dlock = static_cast<DarwinFlock*>(va_arg(ap, void*));
+            auto* dlock = reinterpret_cast<DarwinFlock*>(arg3);
             rc = darwin_fcntl_lock(fd, F_GETLK, dlock);
             break;
         }
         case kDarwinFSetlk: {
-            auto* dlock = static_cast<DarwinFlock*>(va_arg(ap, void*));
+            auto* dlock = reinterpret_cast<DarwinFlock*>(arg3);
             rc = darwin_fcntl_lock(fd, F_SETLK, dlock);
             break;
         }
         case kDarwinFSetlkw: {
-            auto* dlock = static_cast<DarwinFlock*>(va_arg(ap, void*));
+            auto* dlock = reinterpret_cast<DarwinFlock*>(arg3);
             rc = darwin_fcntl_lock(fd, F_SETLKW, dlock);
             break;
         }
         case kDarwinFNocache: {
-            const int enable = va_arg(ap, int);
+            const int enable = static_cast<int>(arg3);
 #if defined(__APPLE__) && defined(F_NOCACHE)
             rc = ::fcntl(fd, F_NOCACHE, enable);
 #else
@@ -669,7 +667,7 @@ int darwin_fcntl(int fd, int darwin_cmd, ...) {
             break;
         }
         case kDarwinFGetpath: {
-            char* out_path = static_cast<char*>(va_arg(ap, void*));
+            char* out_path = reinterpret_cast<char*>(arg3);
             if (!out_path) {
                 errno = EFAULT;
                 rc = -1;
@@ -694,7 +692,7 @@ int darwin_fcntl(int fd, int darwin_cmd, ...) {
             break;
         }
         case kDarwinFPreallocate: {
-            void* store = va_arg(ap, void*);
+            void* store = reinterpret_cast<void*>(arg3);
 #if defined(__APPLE__) && defined(F_PREALLOCATE)
             rc = ::fcntl(fd, F_PREALLOCATE, store);
 #else
@@ -710,9 +708,20 @@ int darwin_fcntl(int fd, int darwin_cmd, ...) {
         }
     }
 
-    va_end(ap);
     return rc;
 }
+
+#if defined(__aarch64__)
+extern "C" __attribute__((naked)) int darwin_fcntl_apple() {
+    __asm__ volatile(
+        "ldr x2, [sp]\n\t"
+        "b " BIR_ASM_SYM("darwin_fcntl_fixed") "\n\t");
+}
+#else
+int darwin_fcntl_apple(int fd, int cmd, uintptr_t arg3) {
+    return darwin_fcntl_fixed(fd, cmd, arg3);
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // 8. Symbol resolver
@@ -797,7 +806,7 @@ void* resolve_exact(const char* s) {
     if (std::strcmp(s, "pipe") == 0) return reinterpret_cast<void*>(darwin_pipe);
     if (std::strcmp(s, "fcntl") == 0 ||
         std::strcmp(s, "fcntl$NOCANCEL") == 0) {
-        return reinterpret_cast<void*>(darwin_fcntl);
+        return reinterpret_cast<void*>(darwin_fcntl_apple);
     }
 
     return nullptr;

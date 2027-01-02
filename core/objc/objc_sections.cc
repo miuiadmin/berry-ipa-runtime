@@ -8,6 +8,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
+#include <vector>
+#include <functional>
 
 namespace bir {
 namespace {
@@ -97,10 +100,36 @@ void load_method_list(ObjcClass* target, const void* raw_list, bool is_class_met
         }
 
         if (sel_name && imp) {
+            if (target->name == "ASDisplayNode" || target->name.find("StatusBar") != std::string::npos) {
+                if (strcmp(sel_name, "view") == 0 || strcmp(sel_name, "setViewBlock:") == 0 || strcmp(sel_name, "init") == 0) {
+                    bir_diag_log(BIR_DIAG_INFO, "objc", "methodload %s sel=%s imp=%p class_method=%d",
+                                 target->name.c_str(), sel_name, imp, is_class_method ? 1 : 0);
+                }
+            }
             auto regSel = reinterpret_cast<const char* (*)(const char*)>(bir_resolve_objc_symbol("sel_registerName"));
             const char* interned = regSel ? regSel(sel_name) : sel_name;
             if (is_class_method) objc_add_class_method(target, interned, imp);
             else objc_add_instance_method(target, interned, imp);
+        }
+    }
+}
+
+struct PendingSuperclass {
+    ObjcClass* cls;
+    std::string super_name;
+};
+std::vector<PendingSuperclass> g_pending_superclasses;
+
+void patch_pending_superclasses(const std::function<void*(const char*)>& getCls) {
+    if (!getCls) return;
+    for (size_t i = 0; i < g_pending_superclasses.size();) {
+        auto& p = g_pending_superclasses[i];
+        void* hit = getCls(p.super_name.c_str());
+        if (hit) {
+            p.cls->superclass = static_cast<ObjcClass*>(hit);
+            g_pending_superclasses.erase(g_pending_superclasses.begin() + static_cast<long>(i));
+        } else {
+            ++i;
         }
     }
 }
@@ -123,21 +152,63 @@ ObjcClass* resolve_or_create_apple_class(const AppleClass64* ac) {
 
     auto getCls = reinterpret_cast<void* (*)(const char*)>(bir_resolve_objc_symbol("objc_getClass"));
     ObjcClass* super_cls = nullptr;
+    std::string pending_super_name;
     if (ac->superclass) {
-        // superclass 可能是已由 dyld 绑定好的 bir::ObjcClass* 或同映像内的 AppleClass64*
-        auto* candidate = reinterpret_cast<const ObjcObject*>(ac->superclass);
-        if (candidate->refcount >= 1000000 && candidate->isa) {
-            super_cls = reinterpret_cast<ObjcClass*>(ac->superclass);
+        // 1) 已注册的包装类（符号绑定/先前 classlist 条目或其它框架）
+        if (ObjcClass* reg = objc_class_from_pointer(const_cast<AppleClass64*>(ac->superclass))) {
+            super_cls = reg;
+        } else if (bir_diag_is_module_address(ac->superclass)) {
+            // 2) 同映像/其它映像的原始 AppleClass64：读取 ro->name，按名称查找包装类
+            const AppleClass64* raw_super = ac->superclass;
+            auto* sro = reinterpret_cast<const AppleClassRo64*>(raw_super->data_bits & ~7ull);
+            if (sro && sro->name && sro->name[0]) {
+                pending_super_name = sro->name;
+                if (getCls) super_cls = static_cast<ObjcClass*>(getCls(sro->name));
+            }
         } else {
-            auto* sro = reinterpret_cast<const AppleClassRo64*>(ac->superclass->data_bits & ~7ull);
-            if (sro && sro->name && getCls) {
-                super_cls = static_cast<ObjcClass*>(getCls(sro->name));
+            // 3) 外部绑定进来的 VTable/包装对象（ObjcClass*）
+            auto* candidate = reinterpret_cast<const ObjcObject*>(ac->superclass);
+            if (candidate->isa && candidate->refcount > 0 && candidate->refcount <= 1000000) {
+                // 已绑定包装类：来自 objc_getClass 返回的 ObjcClass 堆对象
+                super_cls = objc_class_from_pointer(const_cast<ObjcObject*>(candidate));
             }
         }
     }
     if (!super_cls && getCls) super_cls = static_cast<ObjcClass*>(getCls("NSObject"));
 
     ObjcClass* cls = objc_register_builtin_class(ro->name, super_cls, ro->instanceSize);
+    if (strstr(ro->name, "StatusBar") || strstr(ro->name, "ASDisplayNode")) {
+        if (ro->ivars) {
+            const uint8_t* ivp = reinterpret_cast<const uint8_t*>(ro->ivars);
+            uint32_t entsz = 0, cnt = 0;
+            memcpy(&entsz, ivp, 4); memcpy(&cnt, ivp + 4, 4);
+            bir_diag_log(BIR_DIAG_INFO, "objc", "ivarlist %s ptr=%p entsz=%08x cnt=%u", ro->name, ro->ivars, entsz, cnt);
+            const uint32_t stride = (entsz & 0xffffu) ? (entsz & 0xffffu) : 32u;
+            for (uint32_t ii = 0; ii < cnt && ii < 12; ++ii) {
+                const uint8_t* ent = ivp + 8 + static_cast<size_t>(ii) * stride;
+                const uint8_t* offptr = nullptr;
+                memcpy(&offptr, ent, sizeof(offptr));
+                uint64_t offval = 0;
+                if (offptr && bir_diag_is_module_address(offptr)) memcpy(&offval, offptr, 8);
+                bir_diag_log(BIR_DIAG_INFO, "objc", "  ivar[%u] offptr=%p offval=%llu", ii, offptr, (unsigned long long)offval);
+            }
+        }
+
+        bir_diag_log(BIR_DIAG_INFO, "objc",
+                     "classmeta %s ac=%p ro=%p flags=%08x istart=%u isize=%u raw_super=%p pending=%s super=%s super_extra=%zu",
+                     ro->name, ac, ro, ro->flags, ro->instanceStart, ro->instanceSize,
+                     ac->superclass, pending_super_name.c_str(),
+                     super_cls ? super_cls->name.c_str() : "(nil)",
+                     super_cls ? super_cls->extra_bytes : 0u);
+    }
+    if (!pending_super_name.empty() &&
+        cls->superclass != static_cast<ObjcClass*>(getCls ? getCls(pending_super_name.c_str()) : nullptr)) {
+        g_pending_superclasses.push_back({cls, pending_super_name});
+    }
+    cls->guest_layout = true;
+    // 将 guest 静态 ObjC 类对象及其 metaclass 映射到运行时类包装
+    const void* raw_meta = (ac->isa && bir_diag_is_module_address(ac->isa)) ? ac->isa : nullptr;
+    objc_register_raw_class_objects(ac, raw_meta, cls);
     load_method_list(cls, ro->baseMethods, false);
 
     // 注册元类上的 +classMethod
@@ -181,6 +252,7 @@ void register_macho_objc_sections(const std::vector<const Section64*>& all_secti
         }
         bir_diag_log(BIR_DIAG_INFO, "objc", "classlist done count=%zu", n);
     }
+    patch_pending_superclasses([&](const char* nm) -> void* { return getCls ? getCls(nm) : nullptr; });
 
     // 3. 应用 __objc_catlist Objective-C Category 扩展方法
     for (const auto* s : all_sections) {

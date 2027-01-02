@@ -784,6 +784,7 @@ void* imp_NSAttrStr_initWithStringAttrs(void* self, const char*, void* ns_str, v
     std::lock_guard<std::mutex> lk(g_state_mu);
     AttrStringState& st = g_attr_states[self];
     st.text = std::move(txt);
+    if (attrs_dict) bir::objc_rt_retain(attrs_dict);
     st.attributes_dict = attrs_dict;
     st.direct_font = font;
     st.direct_color = col;

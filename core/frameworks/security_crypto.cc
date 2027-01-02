@@ -369,7 +369,13 @@ size_t displaylink_tick_vsync() {
 
 } // namespace bir
 
+namespace {
+uint64_t g_sec_random_default_obj = 0x53454352414E44ull;
+void*    g_sec_random_default_cell = &g_sec_random_default_obj;
+} // namespace
+
 extern "C" void* bir_resolve_security_symbol(const char* s) {
+    if (strcmp(s, "kSecRandomDefault") == 0) return &g_sec_random_default_cell;
     if (strcmp(s, "CC_SHA256") == 0) return reinterpret_cast<void*>(bir::darwin_CC_SHA256);
     if (strcmp(s, "CC_MD5") == 0) return reinterpret_cast<void*>(bir::darwin_CC_MD5);
     if (strcmp(s, "SecItemAdd") == 0) return reinterpret_cast<void*>(bir::sec_SecItemAdd);

@@ -1,4 +1,5 @@
 build/
+.cxx/
 .gradle/
 local.properties
 app/build/
@@ -21,3 +22,5 @@ app/src/main/assets/bir-overlay/
 .DS_Store
 .idea/
 *.iml
+__pycache__/
+*.pyc

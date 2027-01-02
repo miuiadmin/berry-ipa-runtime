@@ -26,6 +26,7 @@
 #include <vector>
 
 namespace bir {
+extern "C" void bir_block_invoke_with_arg(void*, void*);
 
 struct BirDataObj { ObjcObject hdr; std::vector<uint8_t> bytes; };
 struct BirDictObj { ObjcObject hdr; std::unordered_map<std::string, void*> kv; };
@@ -37,6 +38,7 @@ struct BirTimerObj {
     void* target = nullptr;
     std::string sel;
     void* user_info = nullptr;
+    void* block = nullptr;
     bool repeats = false;
     bool valid = true;
 };
@@ -437,15 +439,44 @@ void* imp_Timer_sched(void*, const char*, double sec, void* target, const char* 
     return t;
 }
 
+void* imp_Timer_sched_block(void* cls, const char* sel, double sec, int repeats, void* block) {
+    (void)cls; (void)sel;
+    if (!block) return nullptr;
+    auto* t = new BirTimerObj();
+    t->hdr.isa = g_timer_cls;
+    t->interval_sec = sec > 0.0 ? sec : 0.001;
+    t->next_fire_ns = now_monotonic_ns() + (uint64_t)(t->interval_sec * 1e9);
+    auto copy = reinterpret_cast<void* (*)(const void*)>(bir_resolve_symbol("_Block_copy"));
+    t->block = copy ? copy(block) : block;
+    t->repeats = repeats != 0;
+    t->valid = true;
+    std::lock_guard<std::mutex> lk(g_rl_mu);
+    g_timers.push_back(t);
+    return t;
+}
+
 void imp_Timer_fire(void* self, const char*) {
     if (!self) return;
     auto* t = static_cast<BirTimerObj*>(self);
-    if (!t->valid || !t->target || t->sel.empty()) return;
-    if (void* imp = bir_objc_lookup_imp(t->target, t->sel.c_str())) {
-        reinterpret_cast<void (*)(void*, const char*, void*)>(imp)(t->target, t->sel.c_str(), t);
+    if (!t->valid) return;
+    if (t->block) {
+        bir_block_invoke_with_arg(t->block, t);
+    } else {
+        if (!t->target || t->sel.empty()) return;
+        if (void* imp = bir_objc_lookup_imp(t->target, t->sel.c_str())) {
+            reinterpret_cast<void (*)(void*, const char*, void*)>(imp)(t->target, t->sel.c_str(), t);
+        }
     }
-    if (!t->repeats) t->valid = false;
-    else t->next_fire_ns = now_monotonic_ns() + (uint64_t)(t->interval_sec * 1e9);
+    if (!t->repeats) {
+        t->valid = false;
+        if (t->block) {
+            auto rel = reinterpret_cast<void (*)(const void*)>(bir_resolve_symbol("_Block_release"));
+            if (rel) rel(t->block);
+            t->block = nullptr;
+        }
+    } else {
+        t->next_fire_ns = now_monotonic_ns() + (uint64_t)(t->interval_sec * 1e9);
+    }
 }
 
 void imp_Timer_invalidate(void* self, const char*) {
@@ -513,6 +544,68 @@ void* imp_URL_abs(void* self, const char*) { return make_nsstr(self ? static_cas
 void* imp_URL_scheme(void* self, const char*) { return make_nsstr(self ? static_cast<BirUrlObj*>(self)->scheme : ""); }
 void* imp_URL_host(void* self, const char*) { return make_nsstr(self ? static_cast<BirUrlObj*>(self)->host : ""); }
 void* imp_URL_path(void* self, const char*) { return make_nsstr(self ? static_cast<BirUrlObj*>(self)->path : ""); }
+void* imp_URL_fileWithPath(void* cls, const char*, void* ns_path) {
+    const std::string p = ns_path ? nsstring_to_cstr(ns_path) : "";
+    auto* u = new BirUrlObj();
+    u->hdr.isa = cls ? static_cast<ObjcClass*>(cls) : g_url_cls;
+    u->scheme = "file";
+    u->path = p;
+    u->raw = p.empty() ? "file:///" : ("file://" + p);
+    u->host.clear();
+    u->port = 0;
+    return u;
+}
+void* imp_URL_appendPath(void* self, const char*, void* comp) {
+    if (!self || !comp) return self;
+    auto* u = static_cast<BirUrlObj*>(self);
+    auto* n = new BirUrlObj(*u);
+    std::string c = nsstring_to_cstr(comp);
+    if (!c.empty() && c[0] == '/') c.erase(0, 1);
+    if (!n->path.empty() && n->path.back() != '/') n->path.push_back('/');
+    n->path += c;
+    n->raw = "file://" + n->path;
+    return n;
+}
+int imp_URL_checkReachable(void* self, const char*, void**) {
+    if (!self) return 0;
+    const std::string& p = static_cast<BirUrlObj*>(self)->path;
+    return access(p.c_str(), F_OK) == 0 ? 1 : 0;
+}
+void* imp_URL_self(void* self, const char*) { return self; }
+void* imp_URL_pathExtension(void* self, const char*) {
+    if (!self) return make_nsstr("");
+    const std::string& p = static_cast<BirUrlObj*>(self)->path;
+    size_t slash = p.find_last_of('/');
+    size_t dot = p.find_last_of('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) return make_nsstr("");
+    return make_nsstr(p.substr(dot + 1));
+}
+void* imp_URL_deletingPathExtension(void* self, const char*) {
+    if (!self) return self;
+    auto* u = static_cast<BirUrlObj*>(self);
+    auto* n = new BirUrlObj(*u);
+    size_t slash = n->path.find_last_of('/');
+    size_t dot = n->path.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) n->path.erase(dot);
+    n->raw = "file://" + n->path;
+    return n;
+}
+void* imp_URL_lastPathComponent(void* self, const char*) {
+    if (!self) return make_nsstr("");
+    const std::string& p = static_cast<BirUrlObj*>(self)->path;
+    size_t slash = p.find_last_of('/');
+    return make_nsstr(slash == std::string::npos ? p : p.substr(slash + 1));
+}
+void* imp_URL_URLByDeletingLastPathComponent(void* self, const char*) {
+    if (!self) return self;
+    auto* u = static_cast<BirUrlObj*>(self);
+    auto* n = new BirUrlObj(*u);
+    size_t slash = n->path.find_last_of('/');
+    if (slash == 0) n->path = "/";
+    else if (slash != std::string::npos) n->path.erase(slash);
+    n->raw = "file://" + n->path;
+    return n;
+}
 
 void* imp_Req_alloc(void* cls, const char*) {
     auto* r = new BirRequestObj();
@@ -1029,9 +1122,21 @@ void* imp_Sess_dataTaskWithURL(void* self, const char*, void* url, void* blk) {
     void* req = imp_Req_withURL(g_req_cls, "requestWithURL:", url);
     return imp_Sess_dataTaskWithReq(self, "dataTaskWithRequest:completionHandler:", req, blk);
 }
+void* imp_Sess_downloadTaskWithURL(void* self, const char*, void* url, void*) {
+    (void)url;
+    auto* t = new BirDataTaskObj();
+    t->hdr.isa = g_task_cls;
+    t->req = nullptr;
+    t->completion_block = nullptr;
+    return t;
+}
+void* imp_Sess_sessionWithCfg(void*, const char*, void*, void*, void*) {
+    return g_shared_session;
+}
 
 } // namespace
 
+extern "C" void bir_dispatch_drain_main_queue();
 size_t runloop_pump_once() {
     uint64_t now = now_monotonic_ns();
     std::vector<BirTimerObj*> due;
@@ -1048,7 +1153,46 @@ size_t runloop_pump_once() {
                                       [](BirTimerObj* t) { return !t->valid; }),
                        g_timers.end());
     }
+    bir_dispatch_drain_main_queue();
     return due.size();
+}
+
+void bir_schedule_block_after(double delay_sec, void* block) {
+    if (!block) return;
+    auto* t = new BirTimerObj();
+    t->hdr.isa = g_timer_cls;
+    t->interval_sec = delay_sec > 0.0 ? delay_sec : 0.001;
+    t->next_fire_ns = now_monotonic_ns() + (uint64_t)(t->interval_sec * 1e9);
+    auto copy = reinterpret_cast<void* (*)(const void*)>(bir_resolve_symbol("_Block_copy"));
+    t->block = copy ? copy(block) : block;
+    t->repeats = false;
+    t->valid = true;
+    std::lock_guard<std::mutex> lk(g_rl_mu);
+    g_timers.push_back(t);
+}
+
+void* bir_schedule_timer_block(double first_delay_sec, double interval_sec, void* block) {
+    if (!block) return nullptr;
+    auto* t = new BirTimerObj();
+    t->hdr.isa = g_timer_cls;
+    t->interval_sec = interval_sec > 0.0 ? interval_sec :
+                      (first_delay_sec > 0.0 ? first_delay_sec : 0.001);
+    t->next_fire_ns = now_monotonic_ns() +
+                      (uint64_t)((first_delay_sec > 0.0 ? first_delay_sec : 0.001) * 1e9);
+    auto copy = reinterpret_cast<void* (*)(const void*)>(bir_resolve_symbol("_Block_copy"));
+    t->block = copy ? copy(block) : block;
+    t->repeats = interval_sec > 0.0;
+    t->valid = true;
+    std::lock_guard<std::mutex> lk(g_rl_mu);
+    g_timers.push_back(t);
+    return t;
+}
+
+void bir_cancel_timer_block(void* handle) {
+    if (!handle) return;
+    std::lock_guard<std::mutex> lk(g_rl_mu);
+    auto* t = static_cast<BirTimerObj*>(handle);
+    t->valid = false;
 }
 
 void register_network_and_runloop_classes() {
@@ -1057,6 +1201,8 @@ void register_network_and_runloop_classes() {
     g_timer_cls = objc_register_builtin_class("NSTimer", nsObj);
     objc_add_class_method(g_timer_cls, "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
                           reinterpret_cast<void*>(imp_Timer_sched));
+    objc_add_class_method(g_timer_cls, "scheduledTimerWithTimeInterval:repeats:block:",
+                          reinterpret_cast<void*>(imp_Timer_sched_block));
     objc_add_instance_method(g_timer_cls, "fire", reinterpret_cast<void*>(imp_Timer_fire));
     objc_add_instance_method(g_timer_cls, "invalidate", reinterpret_cast<void*>(imp_Timer_invalidate));
     objc_add_instance_method(g_timer_cls, "isValid", reinterpret_cast<void*>(imp_Timer_isValid));
@@ -1073,6 +1219,16 @@ void register_network_and_runloop_classes() {
     objc_add_instance_method(g_url_cls, "scheme", reinterpret_cast<void*>(imp_URL_scheme));
     objc_add_instance_method(g_url_cls, "host", reinterpret_cast<void*>(imp_URL_host));
     objc_add_instance_method(g_url_cls, "path", reinterpret_cast<void*>(imp_URL_path));
+    objc_add_class_method(g_url_cls, "fileURLWithPath:", reinterpret_cast<void*>(imp_URL_fileWithPath));
+    objc_add_instance_method(g_url_cls, "URLByAppendingPathComponent:", reinterpret_cast<void*>(imp_URL_appendPath));
+    objc_add_instance_method(g_url_cls, "checkResourceIsReachableAndReturnError:", reinterpret_cast<void*>(imp_URL_checkReachable));
+    objc_add_instance_method(g_url_cls, "standardizedFileURL", reinterpret_cast<void*>(imp_URL_self));
+    objc_add_instance_method(g_url_cls, "fileURL", reinterpret_cast<void*>(imp_URL_self));
+    objc_add_instance_method(g_url_cls, "isFileURL", reinterpret_cast<void*>(imp_URL_self));
+    objc_add_instance_method(g_url_cls, "pathExtension", reinterpret_cast<void*>(imp_URL_pathExtension));
+    objc_add_instance_method(g_url_cls, "URLByDeletingPathExtension", reinterpret_cast<void*>(imp_URL_deletingPathExtension));
+    objc_add_instance_method(g_url_cls, "lastPathComponent", reinterpret_cast<void*>(imp_URL_lastPathComponent));
+    objc_add_instance_method(g_url_cls, "URLByDeletingLastPathComponent", reinterpret_cast<void*>(imp_URL_URLByDeletingLastPathComponent));
 
     g_req_cls = objc_register_builtin_class("NSURLRequest", nsObj);
     objc_add_class_method(g_req_cls, "alloc", reinterpret_cast<void*>(imp_Req_alloc));
@@ -1112,6 +1268,8 @@ void register_network_and_runloop_classes() {
 
     g_sess_cls = objc_register_builtin_class("NSURLSession", nsObj);
     objc_add_class_method(g_sess_cls, "sharedSession", reinterpret_cast<void*>(imp_Sess_shared));
+    objc_add_class_method(g_sess_cls, "sessionWithConfiguration:delegate:delegateQueue:", reinterpret_cast<void*>(imp_Sess_sessionWithCfg));
+    objc_add_instance_method(g_sess_cls, "downloadTaskWithURL:completionHandler:", reinterpret_cast<void*>(imp_Sess_downloadTaskWithURL));
     objc_add_instance_method(g_sess_cls, "dataTaskWithURL:completionHandler:",
                              reinterpret_cast<void*>(imp_Sess_dataTaskWithURL));
     objc_add_instance_method(g_sess_cls, "dataTaskWithRequest:completionHandler:",

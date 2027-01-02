@@ -1713,6 +1713,10 @@ int64_t imp_Progress_style(void* self, const char*) {
 
 } // namespace
 
+static void* imp_UIViewController_init_generic(void* self, const char*, ...) {
+    return self;
+}
+
 void register_uikit_containers_classes() {
     auto* nsObj  = objc_register_builtin_class("NSObject", nullptr);
     auto* resp   = objc_register_builtin_class("UIResponder", nsObj);
@@ -1721,6 +1725,10 @@ void register_uikit_containers_classes() {
     auto* ctrl   = objc_register_builtin_class("UIControl", view);
     auto* vc     = objc_register_builtin_class("UIViewController", resp);
 
+    // UIViewController 常见初始化方法（guest 子类 super 调用链）
+    objc_add_instance_method(vc, "init", reinterpret_cast<void*>(imp_UIViewController_init_generic));
+    objc_add_instance_method(vc, "initWithNibName:bundle:", reinterpret_cast<void*>(imp_UIViewController_init_generic));
+    objc_add_instance_method(vc, "initWithCoder:", reinterpret_cast<void*>(imp_UIViewController_init_generic));
     // UIViewController tabBarItem 绑定扩展
     objc_add_instance_method(vc, "setTabBarItem:", reinterpret_cast<void*>(imp_VC_setTabBarItem));
     objc_add_instance_method(vc, "tabBarItem", reinterpret_cast<void*>(imp_VC_tabBarItem));

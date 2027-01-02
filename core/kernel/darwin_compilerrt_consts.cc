@@ -958,6 +958,15 @@ void* g_UIApplicationDidBecomeActiveNotification = nullptr;
 void* g_UICollectionElementKindSectionHeader = nullptr;
 void* g_UICollectionElementKindSectionFooter = nullptr;
 void* g_UIImagePickerControllerOriginalImage = nullptr;
+void* g_UIFontTextStyleBody = nullptr;
+void* g_UIFontDescriptorFeatureSettingsAttribute = nullptr;
+void* g_UIFontDescriptorTraitsAttribute = nullptr;
+void* g_UIFontFeatureSelectorIdentifierKey = nullptr;
+void* g_UIFontFeatureTypeIdentifierKey = nullptr;
+void* g_UIFontDescriptorSystemDesignDefault = nullptr;
+void* g_UIFontDescriptorSystemDesignMonospaced = nullptr;
+void* g_UIFontDescriptorSystemDesignRounded = nullptr;
+void* g_UIFontDescriptorSystemDesignSerif = nullptr;
 
 // AVFoundation constants
 void* g_AVMediaTypeVideo = nullptr;
@@ -978,6 +987,14 @@ double g_UIFontWeightRegular = 0.0;
 double g_UIFontWeightMedium = 0.23;
 double g_UIFontWeightSemibold = 0.3;
 double g_UIFontWeightBold = 0.4;
+double g_UIFontWeightThin = -0.6;
+double g_UIFontWeightLight = -0.4;
+double g_UIFontWeightHeavy = 0.56;
+double g_UIFontWidthCondensed = -0.2;
+double g_UIFontWidthCompressed = -0.3;
+double g_UIFontWidthExpanded = 0.2;
+double g_UIFontWeightTrait = 0.0;
+double g_UIFontWidthTrait = 0.0;
 
 // ============================================================================
 // 4. Symbol Dispatch
@@ -1114,6 +1131,40 @@ void* resolve_exact(const char* s) {
     if (std::strcmp(s, "UIFontWeightMedium") == 0) return &g_UIFontWeightMedium;
     if (std::strcmp(s, "UIFontWeightSemibold") == 0) return &g_UIFontWeightSemibold;
     if (std::strcmp(s, "UIFontWeightBold") == 0) return &g_UIFontWeightBold;
+    if (std::strcmp(s, "UIFontWeightThin") == 0) return &g_UIFontWeightThin;
+    if (std::strcmp(s, "UIFontWeightLight") == 0) return &g_UIFontWeightLight;
+    if (std::strcmp(s, "UIFontWeightHeavy") == 0) return &g_UIFontWeightHeavy;
+    if (std::strcmp(s, "UIFontWidthCondensed") == 0) return &g_UIFontWidthCondensed;
+    if (std::strcmp(s, "UIFontWidthCompressed") == 0) return &g_UIFontWidthCompressed;
+    if (std::strcmp(s, "UIFontWidthExpanded") == 0) return &g_UIFontWidthExpanded;
+    if (std::strcmp(s, "UIFontWeightTrait") == 0) return &g_UIFontWeightTrait;
+    if (std::strcmp(s, "UIFontWidthTrait") == 0) return &g_UIFontWidthTrait;
+    if (std::strcmp(s, "UIFontTextStyleBody") == 0)
+        return resolve_const_nsstring(g_UIFontTextStyleBody, "UIFontTextStyleBody");
+    if (std::strcmp(s, "UIFontDescriptorFeatureSettingsAttribute") == 0)
+        return resolve_const_nsstring(g_UIFontDescriptorFeatureSettingsAttribute,
+                                      "UIFontDescriptorFeatureSettingsAttribute");
+    if (std::strcmp(s, "UIFontDescriptorTraitsAttribute") == 0)
+        return resolve_const_nsstring(g_UIFontDescriptorTraitsAttribute,
+                                      "UIFontDescriptorTraitsAttribute");
+    if (std::strcmp(s, "UIFontFeatureSelectorIdentifierKey") == 0)
+        return resolve_const_nsstring(g_UIFontFeatureSelectorIdentifierKey,
+                                      "UIFontFeatureSelectorIdentifierKey");
+    if (std::strcmp(s, "UIFontFeatureTypeIdentifierKey") == 0)
+        return resolve_const_nsstring(g_UIFontFeatureTypeIdentifierKey,
+                                      "UIFontFeatureTypeIdentifierKey");
+    if (std::strcmp(s, "UIFontDescriptorSystemDesignDefault") == 0)
+        return resolve_const_nsstring(g_UIFontDescriptorSystemDesignDefault,
+                                      "UIFontDescriptorSystemDesignDefault");
+    if (std::strcmp(s, "UIFontDescriptorSystemDesignMonospaced") == 0)
+        return resolve_const_nsstring(g_UIFontDescriptorSystemDesignMonospaced,
+                                      "UIFontDescriptorSystemDesignMonospaced");
+    if (std::strcmp(s, "UIFontDescriptorSystemDesignRounded") == 0)
+        return resolve_const_nsstring(g_UIFontDescriptorSystemDesignRounded,
+                                      "UIFontDescriptorSystemDesignRounded");
+    if (std::strcmp(s, "UIFontDescriptorSystemDesignSerif") == 0)
+        return resolve_const_nsstring(g_UIFontDescriptorSystemDesignSerif,
+                                      "UIFontDescriptorSystemDesignSerif");
 
     return nullptr;
 }

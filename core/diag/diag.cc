@@ -20,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/mman.h>
 
 #include <ucontext.h>
 
@@ -38,7 +39,7 @@ constexpr size_t kCrashReportCap = 16384;
 constexpr size_t kMaxModules = 64;
 constexpr size_t kMaxModuleName = 192;
 
-std::mutex g_diag_mu;
+std::recursive_mutex g_diag_mu;
 FILE* g_diag_file = nullptr;
 std::string g_diag_mem_tail;
 char g_diag_log_path[kMaxLogPath] = {0};
@@ -206,14 +207,38 @@ void cb_append_symbolic(CrashBuf* b, unsigned long long addr, const char* lead) 
     cb_append_ch(b, '\n');
 }
 
+static bool cb_addr_readable(uintptr_t addr, size_t len) {
+    if (!addr || addr < 0x10000ull) return false;
+    uintptr_t end = addr + len;
+    if (end < addr) return false;
+    uintptr_t p = addr & ~(uintptr_t)4095u;
+    while (p < end) {
+#if defined(__APPLE__)
+        char vec = 0;
+#else
+        unsigned char vec = 0;
+#endif
+        if (mincore(reinterpret_cast<void*>(p), 4096u, &vec) != 0) return false;
+        p += 4096u;
+    }
+    return true;
+}
+
+static bool cb_read_u64(uintptr_t addr, uint64_t& val) {
+    if (!cb_addr_readable(addr, 8u)) return false;
+    memcpy(&val, reinterpret_cast<const void*>(addr), 8u);
+    return true;
+}
+
 void cb_append_stack(CrashBuf* b, unsigned long long sp, unsigned long long fp) {
     if (!sp) return;
     cb_append_str(b, "=== stack backtrace (conservative) ===\n");
     // 1. 帧指针链：fp -> [saved fp, lr]
     unsigned long long cur_fp = fp;
-    for (int depth = 0; depth < 24; ++depth) {
+    for (int depth = 0; depth < 96; ++depth) {
         if (!cur_fp || (cur_fp & 7ULL) != 0) break;
         if (cur_fp < sp || cur_fp > sp + (1ULL << 20)) break;
+        if (!cb_addr_readable((uintptr_t)cur_fp, 16u)) break;
         const unsigned long long* frame = reinterpret_cast<const unsigned long long*>(cur_fp);
         unsigned long long saved_fp = frame[0];
         unsigned long long lr = frame[1];
@@ -222,6 +247,23 @@ void cb_append_stack(CrashBuf* b, unsigned long long sp, unsigned long long fp) 
         cb_append_u64(b, (unsigned long long)depth);
         cb_append_str(b, " lr=");
         cb_append_symbolic(b, lr, "");
+        {
+            uint64_t maybe_x20 = 0;
+            if (cb_read_u64((uintptr_t)(cur_fp - 0x10u), maybe_x20) &&
+                maybe_x20 >= 0x10000ull && maybe_x20 < 0x7f0000000000ull) {
+                cb_append_str(b, "    f");
+                cb_append_u64(b, (unsigned long long)depth);
+                cb_append_str(b, "-x20=");
+                cb_append_hex(b, maybe_x20);
+                for (int mi = 0; mi < 10; ++mi) {
+                    uint64_t mv = 0;
+                    if (!cb_read_u64((uintptr_t)maybe_x20 + (uintptr_t)mi * 8u, mv)) break;
+                    cb_append_str(b, " ");
+                    cb_append_hex(b, mv);
+                }
+                cb_append_ch(b, '\n');
+            }
+        }
         if (saved_fp <= cur_fp) break;
         cur_fp = saved_fp;
     }
@@ -229,6 +271,7 @@ void cb_append_stack(CrashBuf* b, unsigned long long sp, unsigned long long fp) 
     const unsigned long long* scan = reinterpret_cast<const unsigned long long*>(sp);
     int shown = 0;
     for (int i = 0; i < 192 && shown < 40; ++i) {
+        if (!cb_addr_readable((uintptr_t)(sp + (unsigned long long)i * 8ULL), 8u)) break;
         unsigned long long v = scan[i];
         const int cnt = g_module_count.load(std::memory_order_acquire);
         for (int mi = 0; mi < cnt && mi < (int)kMaxModules; ++mi) {
@@ -270,7 +313,58 @@ void raw_write_all(int fd, const char* p, size_t n) {
     }
 }
 
+extern "C" size_t bir_low_recent_lookup(uintptr_t probe, uintptr_t* out_ra, size_t* out_size);
+
 void crash_handler(int sig, siginfo_t* info, void* uctx) {
+    {
+        const char* lp0 = g_diag_log_path;
+        if (lp0 && lp0[0]) {
+            char p0[kMaxLogPath + 16];
+            CrashBuf b0{p0, sizeof(p0), 0};
+            p0[0] = '\0';
+            cb_append_str(&b0, lp0);
+            cb_append_str(&b0, ".crash");
+            int fd0 = open(p0, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd0 >= 0) {
+                raw_write_all(fd0, "CRASHSTART\n", 11);
+#if defined(__aarch64__) && !defined(__APPLE__)
+                if (uctx) {
+                    const ucontext_t* ucm = (const ucontext_t*)uctx;
+                    char mini[256];
+                    CrashBuf mb{mini, sizeof(mini), 0};
+                    mini[0] = '\0';
+                    cb_append_str(&mb, "sig=");
+                    cb_append_u64(&mb, (unsigned long long)(unsigned)sig);
+                    cb_append_str(&mb, " pc=");
+                    cb_append_hex_plain(&mb, (unsigned long long)ucm->uc_mcontext.pc);
+                    cb_append_str(&mb, " lr=");
+                    cb_append_hex_plain(&mb, (unsigned long long)ucm->uc_mcontext.regs[30]);
+                    cb_append_str(&mb, " sp=");
+                    cb_append_hex_plain(&mb, (unsigned long long)ucm->uc_mcontext.sp);
+                    cb_append_str(&mb, " x0=");
+                    cb_append_hex_plain(&mb, (unsigned long long)ucm->uc_mcontext.regs[0]);
+                    cb_append_str(&mb, " x1=");
+                    cb_append_hex_plain(&mb, (unsigned long long)ucm->uc_mcontext.regs[1]);
+                    if (const DiagModuleEntry* mm = find_best_module((unsigned long long)ucm->uc_mcontext.pc)) {
+                        cb_append_str(&mb, " pcmod=");
+                        cb_append_str(&mb, mm->name);
+                        cb_append_str(&mb, "+0x");
+                        cb_append_hex_plain(&mb, (unsigned long long)ucm->uc_mcontext.pc - (unsigned long long)mm->start);
+                    }
+                    if (const DiagModuleEntry* mm = find_best_module((unsigned long long)ucm->uc_mcontext.regs[30])) {
+                        cb_append_str(&mb, " lrmod=");
+                        cb_append_str(&mb, mm->name);
+                        cb_append_str(&mb, "+0x");
+                        cb_append_hex_plain(&mb, (unsigned long long)ucm->uc_mcontext.regs[30] - (unsigned long long)mm->start);
+                    }
+                    cb_append_str(&mb, "\n");
+                    raw_write_all(fd0, mini, mb.len);
+                }
+#endif
+                close(fd0);
+            }
+        }
+    }
     char report[kCrashReportCap];
     CrashBuf w{report, sizeof(report), 0};
     report[0] = '\0';
@@ -310,6 +404,11 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
         cb_append_str(&w, " x5: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[5]);
         cb_append_str(&w, " x6: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[6]);
         cb_append_str(&w, " x7: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[7]);
+        cb_append_str(&w, " x8: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[8]);
+        cb_append_str(&w, " x9: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[9]);
+        cb_append_str(&w, " x10: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[10]);
+        cb_append_str(&w, " x11: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[11]);
+        cb_append_str(&w, " x12: "); cb_append_hex(&w, (unsigned long long)uc->uc_mcontext.regs[12]);
         cb_append_ch(&w, '\n');
         cb_append_str(&w, "callee-saved:");
         for (int ri = 19; ri <= 28; ++ri) {
@@ -321,6 +420,210 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
         cb_append_ch(&w, '\n');
         cb_append_module(&w, "pc_module", crash_pc);
         cb_append_module(&w, "lr_module", crash_lr);
+        if (crash_sp >= 0x10000ull && (crash_sp & 7ull) == 0ull) {
+            cb_append_str(&w, "mem_sp:");
+            for (int mi = 0; mi < 96; ++mi) {
+                uint64_t val = 0;
+                if (!cb_read_u64((uintptr_t)crash_sp + (uintptr_t)mi * 8u, val)) break;
+                cb_append_str(&w, " ");
+                cb_append_hex(&w, val);
+            }
+            cb_append_ch(&w, '\n');
+        }
+        {
+            const uintptr_t probe = (uintptr_t)uc->uc_mcontext.regs[0];
+            if (probe >= 0x10000ull && probe < 0x7f0000000000ull &&
+                (probe >> 32) == 0x2ull) {
+                cb_append_str(&w, "mem_x0:");
+                const uintptr_t base = probe - 0x20u;
+                for (int mi = 0; mi < 20; ++mi) {
+                    uint64_t val = 0;
+                    if (!cb_read_u64(base + (uintptr_t)mi * 8u, val)) break;
+                    cb_append_str(&w, " ");
+                    cb_append_hex(&w, val);
+                }
+                cb_append_ch(&w, '\n');
+                {
+                    uint64_t metap = 0;
+                    if (cb_read_u64(probe - 0x18u, metap) && metap >= 0x10000ull &&
+                        cb_addr_readable(metap + 0x30u, 0x20u)) {
+                        uint64_t mk = 0, mdesc = 0, marg = 0, mvwt = 0;
+                        cb_read_u64(metap, mk);
+                        cb_read_u64(metap + 0x8u, mdesc);
+                        cb_read_u64(metap + 0x10u, marg);
+                        cb_read_u64(metap - 8u, mvwt);
+                        uint64_t vsz = 0, vstr = 0, vfl = 0;
+                        if (mvwt >= 0x10000ull && cb_addr_readable(mvwt + 0x40u, 0x18u)) {
+                            cb_read_u64(mvwt + 0x40u, vsz);
+                            cb_read_u64(mvwt + 0x48u, vstr);
+                            cb_read_u64(mvwt + 0x50u, vfl);
+                        }
+                        cb_append_str(&w, "obj_meta: p=");
+                        cb_append_hex(&w, metap);
+                        cb_append_str(&w, " kind="); cb_append_hex(&w, mk);
+                        cb_append_str(&w, " desc="); cb_append_hex(&w, mdesc);
+                        cb_append_str(&w, " arg0="); cb_append_hex(&w, marg);
+                        cb_append_str(&w, " vwt="); cb_append_hex(&w, mvwt);
+                        cb_append_str(&w, " size="); cb_append_hex(&w, vsz);
+                        cb_append_str(&w, " stride="); cb_append_hex(&w, vstr);
+                        cb_append_str(&w, " flags="); cb_append_hex(&w, vfl);
+                        cb_append_ch(&w, '\n');
+                        if (mdesc >= 0x10000ull && cb_addr_readable(mdesc + 0x30u, 0x20u)) {
+                            uint64_t dflags = 0; cb_read_u64(mdesc, dflags);
+                            cb_append_str(&w, "obj_meta_desc_flags="); cb_append_hex(&w, dflags); cb_append_ch(&w, '\n');
+                        }
+                    }
+                }
+                uintptr_t ra = 0; size_t asz = 0;
+                if (bir_low_recent_lookup(probe, &ra, &asz)) {
+                    cb_append_str(&w, "low_recent: size=");
+                    cb_append_u64(&w, (unsigned long long)asz);
+                    cb_append_str(&w, " ra=");
+                    cb_append_hex(&w, (unsigned long long)ra);
+                    cb_append_ch(&w, '\n');
+                }
+            }
+        }
+        {
+            const uintptr_t x9v = (uintptr_t)uc->uc_mcontext.regs[9];
+            if (x9v >= 0x10000ull && x9v < 0x7f0000000000ull) {
+                cb_append_str(&w, "x9="); cb_append_hex(&w, x9v);
+                uintptr_t ra9 = 0; size_t sz9 = 0;
+                if (bir_low_recent_lookup(x9v, &ra9, &sz9)) {
+                    cb_append_str(&w, " low_size="); cb_append_u64(&w, (unsigned long long)sz9);
+                    cb_append_str(&w, " low_ra="); cb_append_hex(&w, (unsigned long long)ra9);
+                }
+                cb_append_str(&w, " mem:");
+                if (cb_addr_readable(x9v, 64u)) {
+                    for (int mi = 0; mi < 8; ++mi) {
+                        uint64_t v = 0;
+                        if (!cb_read_u64(x9v + (uintptr_t)mi * 8u, v)) break;
+                        cb_append_str(&w, " "); cb_append_hex(&w, v);
+                    }
+                }
+                cb_append_ch(&w, '\n');
+            }
+        }
+        {
+            const uintptr_t x22v = (uintptr_t)uc->uc_mcontext.regs[22];
+            if (x22v >= 0x10000ull && cb_addr_readable(x22v + 0x20u, 8u)) {
+                uint64_t tmp = 0;
+                if (cb_read_u64(x22v + 0x20u, tmp)) {
+                    cb_append_str(&w, "x22_p20:");
+                    cb_append_hex(&w, tmp);
+                    cb_append_ch(&w, '\n');
+                }
+                if (cb_addr_readable(x22v + 0xb0u, 0x50u)) {
+                    cb_append_str(&w, "x22_plus_b0:");
+                    for (int mi = 0; mi < 10; ++mi) {
+                        uint64_t val = 0;
+                        if (!cb_read_u64(x22v + 0xb0u + (uintptr_t)mi * 8u, val)) break;
+                        cb_append_str(&w, " ");
+                        cb_append_hex(&w, val);
+                    }
+                    cb_append_ch(&w, '\n');
+                }
+            }
+        }
+        {
+                const uintptr_t x20v = (uintptr_t)uc->uc_mcontext.regs[20];
+                if (x20v >= 0x10000ull && x20v < 0x7f0000000000ull &&
+                    (x20v >> 32) != 0x2ull) {
+                    uintptr_t ra2 = 0; size_t asz2 = 0;
+                    if (bir_low_recent_lookup(x20v, &ra2, &asz2)) {
+                        cb_append_str(&w, "low_x20: size=");
+                        cb_append_u64(&w, (unsigned long long)asz2);
+                        cb_append_str(&w, " ra=");
+                        cb_append_hex(&w, (unsigned long long)ra2);
+                        cb_append_ch(&w, '\n');
+                        cb_append_str(&w, "mem_x20:");
+                        for (int mi = 0; mi < 12; ++mi) {
+                            uint64_t val = 0;
+                            if (!cb_read_u64(x20v + (uintptr_t)mi * 8u, val)) break;
+                            cb_append_str(&w, " ");
+                            cb_append_hex(&w, val);
+                        }
+                        cb_append_ch(&w, '\n');
+                    }
+                }
+                {
+                    const uintptr_t x13v = (uintptr_t)uc->uc_mcontext.regs[13];
+                    if (x13v >= 0x10000ull && (x13v & 7ull) == 0ull) {
+                        cb_append_str(&w, "mem_x13:");
+                        for (int mi = 0; mi < 12; ++mi) {
+                            uint64_t val = 0;
+                            if (!cb_read_u64(x13v + (uintptr_t)mi * 8u, val)) break;
+                            cb_append_str(&w, " ");
+                            cb_append_hex(&w, val);
+                        }
+                        cb_append_ch(&w, '\n');
+                    }
+                    uint64_t s10 = 0;
+                    if (cb_read_u64((uintptr_t)crash_sp + 0x10u, s10)) {
+                        cb_append_str(&w, "sp10:"); cb_append_hex(&w, s10);
+                        if (s10 >= 0x10000ull && (s10 & 7ull) == 0ull) {
+                            cb_append_str(&w, " mem_s10:");
+                            for (int mi = 0; mi < 8; ++mi) {
+                                uint64_t val = 0;
+                                if (!cb_read_u64((uintptr_t)s10 + (uintptr_t)mi * 8u, val)) break;
+                                cb_append_str(&w, " "); cb_append_hex(&w, val);
+                            }
+                        }
+                        cb_append_ch(&w, '\n');
+                    }
+                }
+                {
+                    const uintptr_t x21v = (uintptr_t)uc->uc_mcontext.regs[21];
+                    if (x21v >= 0x10000ull && (x21v & 7ull) == 0ull) {
+                        cb_append_str(&w, "mem_x21m16:");
+                        for (int mi = -2; mi < 2; ++mi) {
+                            uint64_t val = 0;
+                            if (!cb_read_u64(x21v + (uintptr_t)(intptr_t)mi * 8u, val)) break;
+                            cb_append_str(&w, " ");
+                            cb_append_hex(&w, val);
+                        }
+                        cb_append_ch(&w, '\n');
+                        cb_append_str(&w, "mem_x21:");
+                        for (int mi = 0; mi < 40; ++mi) {
+                            uint64_t val = 0;
+                            if (!cb_read_u64(x21v + (uintptr_t)mi * 8u, val)) break;
+                            cb_append_str(&w, " ");
+                            cb_append_hex(&w, val);
+                        }
+                        cb_append_ch(&w, '\n');
+                    }
+                }
+                if (x20v >= 0x10000ull && x20v < 0x7f0000000000ull &&
+                    (x20v & 7ull) == 0ull) {
+                    cb_append_str(&w, "mem_x20_any:");
+                    for (int mi = 0; mi < 12; ++mi) {
+                        uint64_t val = 0;
+                        if (!cb_read_u64(x20v + (uintptr_t)mi * 8u, val)) break;
+                        cb_append_str(&w, " ");
+                        cb_append_hex(&w, val);
+                    }
+                    cb_append_ch(&w, '\n');
+                }
+                if (x20v >= 0x10000ull && x20v < 0x7f0000000000ull &&
+                    (x20v >> 32) == 0x2ull) {
+                    uintptr_t ra2 = 0; size_t asz2 = 0;
+                    cb_append_str(&w, "mem_x20:");
+                    for (int mi = 0; mi < 12; ++mi) {
+                        uint64_t val = 0;
+                        if (!cb_read_u64(x20v + (uintptr_t)mi * 8u, val)) break;
+                        cb_append_str(&w, " ");
+                        cb_append_hex(&w, val);
+                    }
+                    cb_append_ch(&w, '\n');
+                    if (bir_low_recent_lookup(x20v, &ra2, &asz2)) {
+                        cb_append_str(&w, "low_x20: size=");
+                        cb_append_u64(&w, (unsigned long long)asz2);
+                        cb_append_str(&w, " ra=");
+                        cb_append_hex(&w, (unsigned long long)ra2);
+                        cb_append_ch(&w, '\n');
+                    }
+                }
+        }
     } else {
         cb_append_str(&w, "registers unavailable (no ucontext)\n");
     }
@@ -425,7 +728,7 @@ void crash_handler(int sig, siginfo_t* info, void* uctx) {
 extern "C" {
 
 void bir_diag_init(const char* log_path) {
-    std::lock_guard<std::mutex> lk(g_diag_mu);
+    std::lock_guard<std::recursive_mutex> lk(g_diag_mu);
     if (g_diag_file) {
         fflush(g_diag_file);
         fclose(g_diag_file);
@@ -492,7 +795,7 @@ void bir_diag_log(int level, const char* tag, const char* fmt, ...) {
     if (ln < 0) return;
     if ((size_t)ln >= sizeof(line)) ln = (int)(sizeof(line) - 1);
 
-    std::lock_guard<std::mutex> lk(g_diag_mu);
+    std::lock_guard<std::recursive_mutex> lk(g_diag_mu);
     g_diag_mem_tail.append(line, (size_t)ln);
     if (g_diag_mem_tail.size() > kMaxMemTail) {
         size_t cut = g_diag_mem_tail.size() - kKeepMemTail;
@@ -516,7 +819,7 @@ void bir_diag_set_context(const char* key, const char* value) {
 
 size_t bir_diag_tail(char* out, size_t cap) {
     if (!out || cap == 0) return 0;
-    std::lock_guard<std::mutex> lk(g_diag_mu);
+    std::lock_guard<std::recursive_mutex> lk(g_diag_mu);
     size_t n = g_diag_mem_tail.size();
     if (n > cap - 1) n = cap - 1;
     const char* src = g_diag_mem_tail.data() + (g_diag_mem_tail.size() - n);
@@ -535,7 +838,7 @@ const char* bir_diag_log_path(void) {
 
 void bir_diag_session_end(int exit_code) {
     bir_diag_log(BIR_DIAG_INFO, "session", "end exit_code=%d", exit_code);
-    std::lock_guard<std::mutex> lk(g_diag_mu);
+    std::lock_guard<std::recursive_mutex> lk(g_diag_mu);
     if (g_diag_file) fflush(g_diag_file);
 }
 
@@ -544,7 +847,7 @@ void bir_diag_register_module(const void* start, size_t size, const char* name) 
     const uintptr_t st = (uintptr_t)start;
     uintptr_t en = st + size;
     if (en < st) en = UINTPTR_MAX;
-    std::lock_guard<std::mutex> lk(g_diag_mu);
+    std::lock_guard<std::recursive_mutex> lk(g_diag_mu);
     int cnt = g_module_count.load(std::memory_order_relaxed);
     int slot = -1;
     for (int i = 0; i < cnt && i < (int)kMaxModules; ++i) {
@@ -594,12 +897,16 @@ int bir_diag_is_module_address(const void* addr) {
     return 0;
 }
 
-void bir_diag_install_crash_handlers(void) {
+void bir_diag_install_thread_altstack(void) {
     stack_t ss{};
     ss.ss_sp = g_crash_alt_stack;
     ss.ss_size = sizeof(g_crash_alt_stack);
     ss.ss_flags = 0;
     sigaltstack(&ss, nullptr);
+}
+
+void bir_diag_install_crash_handlers(void) {
+    bir_diag_install_thread_altstack();
 
     struct sigaction sa{};
     memset(&sa, 0, sizeof(sa));

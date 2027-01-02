@@ -46,6 +46,26 @@ void invoke_block_void(void* blk) {
     }
 }
 
+} // namespace bir
+
+extern "C" void bir_block_invoke_with_arg(void* blk, void* arg) {
+    if (!blk) return;
+    auto* b = static_cast<bir::BlockLayout*>(blk);
+    if (b->invoke) {
+        reinterpret_cast<void (*)(void*, void*)>(b->invoke)(b, arg);
+    }
+}
+
+extern "C" int bir_is_block_ptr(void* blk) {
+    if (!blk) return 0;
+    uintptr_t isa = *reinterpret_cast<const uintptr_t*>(blk);
+    return isa == reinterpret_cast<uintptr_t>(bir::g_ns_concrete_stack_block) ||
+           isa == reinterpret_cast<uintptr_t>(bir::g_ns_concrete_global_block) ||
+           isa == reinterpret_cast<uintptr_t>(bir::g_ns_concrete_malloc_block);
+}
+
+namespace bir {
+
 namespace {
 
 void* rt_Block_copy(const void* arg) {
@@ -117,6 +137,15 @@ void rt_Block_object_dispose(const void* obj, int flags) {
 } // namespace
 } // namespace bir
 
+extern "C" void* bir_objc_block_copy_imp(void* blk, const char*) {
+    if (!blk) return nullptr;
+    return bir::rt_Block_copy(blk);
+}
+
+extern "C" void* bir_objc_block_identity_imp(void* blk, const char*) {
+    return blk;
+}
+
 extern "C" void* bir_resolve_blocks_symbol(const char* s) {
     if (strcmp(s, "_NSConcreteStackBlock") == 0 || strcmp(s, "NSConcreteStackBlock") == 0)
         return bir::g_ns_concrete_stack_block;
@@ -124,7 +153,8 @@ extern "C" void* bir_resolve_blocks_symbol(const char* s) {
         return bir::g_ns_concrete_global_block;
     if (strcmp(s, "_NSConcreteMallocBlock") == 0 || strcmp(s, "NSConcreteMallocBlock") == 0)
         return bir::g_ns_concrete_malloc_block;
-    if (strcmp(s, "_Block_copy") == 0 || strcmp(s, "Block_copy") == 0)
+    if (strcmp(s, "_Block_copy") == 0 || strcmp(s, "Block_copy") == 0 ||
+        strcmp(s, "objc_retainBlock") == 0 || strcmp(s, "_objc_retainBlock") == 0)
         return reinterpret_cast<void*>(bir::rt_Block_copy);
     if (strcmp(s, "_Block_release") == 0 || strcmp(s, "Block_release") == 0)
         return reinterpret_cast<void*>(bir::rt_Block_release);

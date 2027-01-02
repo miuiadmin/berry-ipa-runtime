@@ -2,6 +2,7 @@ package com.berry.iparuntime
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -90,6 +91,7 @@ import java.util.concurrent.Executors
 object BirNative {
     val loaded: Boolean = runCatching { System.loadLibrary("bir_android"); true }.getOrDefault(false)
     @JvmStatic external fun version(): String
+    @JvmStatic external fun startAutomation(baseDir: String)
     @JvmStatic external fun startDisplay(spaceId: String, width: Int, height: Int): Boolean
     @JvmStatic external fun attachSurface(surface: Surface?)
     @JvmStatic external fun runMachO(path: String, spaceId: String, dataDir: String): Int
@@ -194,9 +196,27 @@ class MainActivity : ComponentActivity() {
         return last.endsWith(".ipa") || path.endsWith(".ipa")
     }
 
+    private fun handleE2eLaunchIntent(intent: Intent?) {
+        val macho = intent?.getStringExtra("bir_e2e_macho") ?: return
+        val space = intent.getStringExtra("bir_e2e_space") ?: "default"
+        val label = intent.getStringExtra("bir_e2e_label") ?: "App"
+        intent.removeExtra("bir_e2e_macho")
+        startActivity(
+            Intent(this, AppSessionActivity::class.java).apply {
+                putExtra(AppSessionActivity.EXTRA_SPACE_ID, space)
+                putExtra(AppSessionActivity.EXTRA_LABEL, label)
+                putExtra(AppSessionActivity.EXTRA_MACHO_PATH, macho)
+            },
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 && BirNative.loaded) {
+            runCatching { BirNative.startAutomation(filesDir.absolutePath) }
+        }
+        handleE2eLaunchIntent(intent)
         appliedLanguage = AppLocaleHelper.getLanguage(this)
         if (BirNative.loaded) {
             BirNative.setStubMissing(AppLocaleHelper.getStubMissing(this))
@@ -275,6 +295,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleE2eLaunchIntent(intent)
         if (isIpaViewIntent(intent)) {
             intent.data?.let { uri -> launchImportActivity(uri, null) }
         }

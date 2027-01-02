@@ -1,3 +1,4 @@
+#include "bir/diag.h"
 // Objective-C 2.0 异常 ABI、@synchronized 每对象递归互斥锁表、NSException 与 NSArray 快速枚举
 #include "bir/objc.h"
 
@@ -49,7 +50,10 @@ constexpr uintptr_t kTaggedPointerTopBit = static_cast<uintptr_t>(1) << 63;
 inline bool is_heap_objc_object(const void* obj) {
     if (!obj) return false;
     const uintptr_t bits = reinterpret_cast<uintptr_t>(obj);
-    if ((bits & kTaggedPointerTopBit) != 0u || (bits & 0x7u) != 0u) {
+    // Android bionic/scudo 堆指针带顶字节 0xB4 标签（bit63=1），属于真实堆对象；
+    // 仅以低位标记判定 tagged pointer。
+    (void)kTaggedPointerTopBit;
+    if ((bits & 0x7u) != 0u) {
         return false;
     }
     return bits >= 0x10000u;
@@ -58,7 +62,8 @@ inline bool is_heap_objc_object(const void* obj) {
 inline bool is_constant_string_obj(const void* obj) {
     if (!is_heap_objc_object(obj)) return false;
     const auto* h = static_cast<const ObjcObject*>(obj);
-    return h->isa && h->isa->name == "NSConstantString";
+    ObjcClass* c = objc_class_from_pointer(h->isa);
+    return c && c->name == "NSConstantString";
 }
 
 inline void* rt_retain(void* obj) {
@@ -220,7 +225,7 @@ thread_local ThreadExceptionState g_tls_exc{};
 bool is_nsexception_instance(const void* obj) {
     if (!is_heap_objc_object(obj) || !g_nsexception_cls) return false;
     const auto* h = static_cast<const ObjcObject*>(obj);
-    for (const ObjcClass* c = h->isa; c; c = c->superclass) {
+    for (const ObjcClass* c = objc_class_from_pointer(h->isa); c; c = c->superclass) {
         if (c == g_nsexception_cls || c->name == "NSException") {
             return true;
         }
@@ -237,8 +242,9 @@ void log_exception_diagnostic(void* exc) {
     }
     if (is_nsexception_instance(exc)) {
         const auto* ex = static_cast<const BirExceptionObj*>(exc);
-        const char* cls_name = (ex->hdr.isa && !ex->hdr.isa->name.empty())
-                                   ? ex->hdr.isa->name.c_str()
+        ObjcClass* exc_cls = objc_class_from_pointer(ex->hdr.isa);
+        const char* cls_name = (exc_cls && !exc_cls->name.empty())
+                                   ? exc_cls->name.c_str()
                                    : "NSException";
         const char* nm  = ex->name   ? nsstring_to_cstr(ex->name)   : "<nil>";
         const char* rsn = ex->reason ? nsstring_to_cstr(ex->reason) : "<nil>";
@@ -250,7 +256,8 @@ void log_exception_diagnostic(void* exc) {
     }
     if (is_heap_objc_object(exc)) {
         const auto* h = static_cast<const ObjcObject*>(exc);
-        const char* cls_name = (h->isa && !h->isa->name.empty()) ? h->isa->name.c_str() : "<unknown>";
+        ObjcClass* thrown_cls = objc_class_from_pointer(h->isa);
+        const char* cls_name = (thrown_cls && !thrown_cls->name.empty()) ? thrown_cls->name.c_str() : "<unknown>";
         fprintf(stderr, "[bir][objc_exception] thrown object <%s: %p>\n", cls_name, exc);
         fflush(stderr);
         return;
@@ -402,8 +409,9 @@ void rt_objc_enumerationMutation(void* obj) {
     const char* cls_name = "Collection";
     if (is_heap_objc_object(obj)) {
         const auto* hdr = static_cast<const ObjcObject*>(obj);
-        if (hdr->isa && !hdr->isa->name.empty()) {
-            cls_name = hdr->isa->name.c_str();
+        ObjcClass* coll_cls = objc_class_from_pointer(hdr->isa);
+        if (coll_cls && !coll_cls->name.empty()) {
+            cls_name = coll_cls->name.c_str();
         }
     }
 
@@ -434,7 +442,7 @@ int rt_objc_exception_match(void* cls, void* exc) {
     if (!cls || !is_heap_objc_object(exc)) return 0;
     const auto* target = static_cast<const ObjcClass*>(cls);
     const auto* hdr    = static_cast<const ObjcObject*>(exc);
-    for (const ObjcClass* c = hdr->isa; c; c = c->superclass) {
+    for (const ObjcClass* c = objc_class_from_pointer(hdr->isa); c; c = c->superclass) {
         if (c == target) return 1;
         if (c->superclass == c) break;
     }
@@ -454,6 +462,17 @@ unsigned long imp_NSArray_countByEnumerating(void* self,
 
     auto* arr          = static_cast<BirArrayObj*>(self);
     const size_t total = arr->items.size();
+    for (size_t i = 0; i < total; ++i) {
+        void* item = arr->items[i];
+        const uintptr_t ftop = reinterpret_cast<uintptr_t>(item) >> 48;
+        if (item && ftop != 0u && ftop != 0xb400u) {
+            ObjcClass* oc = objc_class_from_pointer(static_cast<ObjcObject*>(self)->isa);
+            bir_diag_log(BIR_DIAG_WARN, "arr", "enum-susp self=%p cls=%s count=%zu idx=%zu item=%p top=%llx",
+                         self, oc ? oc->name.c_str() : "?", total, i, item,
+                         (unsigned long long)ftop);
+            break;
+        }
+    }
 
     // mutationsPtr 指向调用方栈上 state->extra[0]：无全局共享状态、多线程安全，
     // 且若批次间数组长度发生变化会自然触发 Xcode 生成循环里的 objc_enumerationMutation 检查。

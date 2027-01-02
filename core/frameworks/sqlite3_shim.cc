@@ -6,6 +6,7 @@
 //    seamlessly falls back to a clean-room pure-C++20 embedded SQL table engine supporting
 //    CREATE/DROP TABLE, INSERT, SELECT (WHERE/ORDER BY/LIMIT/OFFSET/DISTINCT/aggregates),
 //    UPDATE, DELETE, transactions, PRAGMA, parameter binding (?/?N/:name), and step/column_* iteration.
+#include "bir/diag.h"
 #include "bir/darwin.h"
 #include "bir/objc.h"
 
@@ -2613,12 +2614,16 @@ int shim_sqlite3_open_v2(const char* filename, void** ppDb, int flags, const cha
 
     std::string host_path;
     if (!translate_sqlite_path(filename, host_path)) {
+        bir_diag_log(BIR_DIAG_WARN, "sqlite", "open translate fail path=%s", filename ? filename : "(null)");
         return kSqliteCantOpen;
     }
 
     const NativeSqliteApi& nat = native_api();
+    bir_diag_log(BIR_DIAG_INFO, "sqlite", "open path=%s native=%d flags=%d", filename ? filename : "(null)", nat.loaded ? 1 : 0, flags);
     if (nat.loaded) {
-        return nat.open_v2(host_path.c_str(), ppDb, flags, zVfs);
+        int rc = nat.open_v2(host_path.c_str(), ppDb, flags, zVfs);
+        bir_diag_log(BIR_DIAG_INFO, "sqlite", "open native rc=%d db=%p path=%s", rc, ppDb ? *ppDb : nullptr, filename ? filename : "(null)");
+        return rc;
     }
 
     auto emb = std::make_shared<EmbeddedDb>();
@@ -2761,6 +2766,17 @@ int shim_sqlite3_prepare_v2(
     const char** pzTail) {
     if (ppStmt) *ppStmt = nullptr;
     if (!db || !ppStmt) return kSqliteMisuse;
+    if (zSql) {
+        char sqbuf[160];
+        size_t sqn = 0;
+        while (sqn < sizeof(sqbuf) - 1 && zSql[sqn] && (nByte < 0 || (int)sqn < nByte)) {
+            char c = zSql[sqn];
+            sqbuf[sqn] = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+            ++sqn;
+        }
+        sqbuf[sqn] = 0;
+        bir_diag_log(BIR_DIAG_INFO, "sqlite", "prepare sql=[%s]", sqbuf);
+    }
 
     const NativeSqliteApi& nat = native_api();
     if (nat.loaded) {

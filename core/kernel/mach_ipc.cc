@@ -31,6 +31,22 @@ int darwin_mach_port_allocate(uint32_t, int, uint32_t* out_port) {
 
 int darwin_mach_port_deallocate(uint32_t, uint32_t) { return 0; }
 
+int darwin_task_info(uint32_t, int flavor, void* out_info, uint32_t* out_count) {
+    if (!out_info || !out_count) return 4; // KERN_INVALID_ARGUMENT
+    uint32_t cap = *out_count;
+    // 依据 flavor 返回合理大小的零填充结构，足够 Telegram 读取内存信息。
+    uint32_t want = 0;
+    if (flavor == 22 || flavor == 23) want = 0x5d;       // TASK_VM_INFO(64/REV1)
+    else if (flavor == 3) want = 0x24;                   // TASK_BASIC_INFO_64
+    else if (flavor == 4) want = 0x0c;                   // TASK_ABS_TIME
+    else if (flavor == 5) want = 0x4c;                   // TASK_THREAD_TIMES_INFO
+    else want = cap;
+    if (want > cap) want = cap;
+    memset(out_info, 0, want);
+    *out_count = want;
+    return 0; // KERN_SUCCESS
+}
+
 } // namespace
 
 extern "C" void* bir_resolve_mach_symbol(const char* s) {
@@ -40,5 +56,6 @@ extern "C" void* bir_resolve_mach_symbol(const char* s) {
     if (strcmp(s, "mach_timebase_info") == 0) return reinterpret_cast<void*>(darwin_mach_timebase_info);
     if (strcmp(s, "mach_port_allocate") == 0) return reinterpret_cast<void*>(darwin_mach_port_allocate);
     if (strcmp(s, "mach_port_deallocate") == 0) return reinterpret_cast<void*>(darwin_mach_port_deallocate);
+    if (strcmp(s, "task_info") == 0) return reinterpret_cast<void*>(darwin_task_info);
     return nullptr;
 }

@@ -436,6 +436,10 @@ int imp_BGTaskScheduler_submitTask(void*, const char*, void*, void** out_error) 
     if (out_error) *out_error = nullptr;
     return 1;
 }
+void imp_BGTaskScheduler_getPending(void*, const char*, void* completion_blk) {
+    invoke_block_obj_error(completion_blk, make_nsarray({}), nullptr);
+}
+void imp_NSURLSessionCfg_setNoop(void*, const char*, void*) {}
 
 void* imp_CIDetector_detectorOfType(void*, const char*, void*, void*, void*) {
     return g_ci_detector_cls ? objc_alloc_object(g_ci_detector_cls) : nullptr;
@@ -656,6 +660,8 @@ void register_commercial_objc_classes() {
                              reinterpret_cast<void*>(imp_BGTaskScheduler_registerTask));
     objc_add_instance_method(bgSched, "submitTaskRequest:error:",
                              reinterpret_cast<void*>(imp_BGTaskScheduler_submitTask));
+    objc_add_instance_method(bgSched, "getPendingTaskRequestsWithCompletionHandler:",
+                             reinterpret_cast<void*>(imp_BGTaskScheduler_getPending));
     if (!g_bg_scheduler_shared) {
         g_bg_scheduler_shared = static_cast<ObjcObject*>(objc_alloc_object(bgSched));
         if (g_bg_scheduler_shared) g_bg_scheduler_shared->refcount = 1000000;
@@ -687,6 +693,8 @@ void register_commercial_objc_classes() {
         if (g_url_cache_shared) g_url_cache_shared->refcount = 1000000;
     }
     g_url_session_cfg_cls = objc_register_builtin_class("NSURLSessionConfiguration", nsObj);
+    objc_add_instance_method(g_url_session_cfg_cls, "setSharedContainerIdentifier:", reinterpret_cast<void*>(imp_NSURLSessionCfg_setNoop));
+    objc_add_instance_method(g_url_session_cfg_cls, "setDiscretionary:", reinterpret_cast<void*>(imp_NSURLSessionCfg_setNoop));
     objc_add_class_method(g_url_session_cfg_cls, "defaultSessionConfiguration",
                           reinterpret_cast<void*>(imp_NSURLSessionCfg_factory));
     objc_add_class_method(g_url_session_cfg_cls, "ephemeralSessionConfiguration",

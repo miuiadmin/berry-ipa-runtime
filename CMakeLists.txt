@@ -42,6 +42,8 @@ set(BIR_CORE_SOURCES
     core/objc/objc_exceptions.cc
     core/objc/objc_sections.cc
     core/objc/blocks.cc
+    core/swift/low_alloc.cc
+    core/swift/swift_array_abi.cc
     core/swift/swift_runtime.cc
     core/swift/swift_stdlib_ext.cc
     core/swift/swift_collections_bridge.cc
@@ -66,6 +68,7 @@ set(BIR_CORE_SOURCES
     core/frameworks/coretext_ttf.cc
     core/frameworks/imageio_jpeg.cc
     core/frameworks/uikit.cc
+    core/frameworks/uikit_automation.cc
     core/frameworks/uikit_controls.cc
     core/frameworks/uikit_table.cc
     core/frameworks/uikit_containers.cc

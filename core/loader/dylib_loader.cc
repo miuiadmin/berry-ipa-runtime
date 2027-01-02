@@ -18,6 +18,8 @@
 #include <unordered_set>
 #include <vector>
 
+extern "C" void bir_register_static_metadata_section(uintptr_t start, size_t size);
+
 namespace bir {
 
 namespace {
@@ -328,6 +330,13 @@ bool load_bundled_dylib_recursive(
         bir_diag_log(BIR_DIAG_INFO, "dylib", "lazy binds start path=%s size=%u", path.c_str(), lazy_bind_sz);
         apply_dyld_info_binds(bin, ssz, lazy_bind_off, lazy_bind_sz, dyld_segs, slide, true);
         bir_diag_log(BIR_DIAG_INFO, "dylib", "lazy binds done path=%s", path.c_str());
+    }
+    for (const auto* s : all_sects) {
+        if (s && s->size >= 16u && strncmp(s->segname, "__DATA", 6) == 0 &&
+            strcmp(s->sectname, "__const") == 0) {
+            uintptr_t sec_start = static_cast<uintptr_t>(static_cast<int64_t>(s->addr) + slide);
+            bir_register_static_metadata_section(sec_start, static_cast<size_t>(s->size));
+        }
     }
     bir_diag_log(BIR_DIAG_INFO, "dylib", "objc sections start path=%s", path.c_str());
     register_macho_objc_sections(all_sects, slide);

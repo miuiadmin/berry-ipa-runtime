@@ -23,6 +23,9 @@ struct ObjcClass {
     std::vector<ObjcMethod> instance_methods;
     std::vector<ObjcMethod> class_methods;
     size_t extra_bytes = 0;
+    bool guest_layout = false; // 真实 guest ObjC/Swift 类：实例偏移从 +8 开始，引用计数走旁路表
+    const void* raw_class_obj = nullptr; // guest 原始 ObjC/Swift 类对象（Swift 类可作 metadata 使用）
+    void*       swift_meta_override = nullptr; // 偏移修正后的合成 Swift metadata
 };
 
 struct BirStringObj { ObjcObject hdr; std::string text; };
@@ -43,10 +46,19 @@ struct BirViewObj   {
 void objc_init_runtime();
 void* objc_get_class(const char* name);
 ObjcClass* objc_class_from_pointer(void* ptr);
+ObjcClass* objc_class_from_isa(const void* isa);
+int bir_objc_is_tracked_guest_object(const void* obj);
+void objc_register_raw_class_objects(const void* raw_class, const void* raw_meta, ObjcClass* cls);
+void* objc_resolve_raw_class(const void* ptr);
+void* objc_swift_metadata_for_isa(const void* isa);
 ObjcClass* objc_register_builtin_class(const char* name, ObjcClass* super, size_t extra = 0);
+size_t objc_class_total_size(const ObjcClass* cls);
 void objc_add_instance_method(ObjcClass* cls, const char* sel, void* imp);
 void objc_add_class_method(ObjcClass* cls, const char* sel, void* imp);
 void* objc_alloc_object(ObjcClass* cls);
+void* objc_rt_retain(void* obj);
+void  objc_rt_release(void* obj);
+struct BirViewControllerObj { ObjcObject hdr; BirViewObj* view = nullptr; bool loaded = false; };
 
 void register_foundation_classes();
 void register_foundation_ext_classes();

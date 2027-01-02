@@ -6,6 +6,7 @@
 //   - Darwin pthread ABI shims (1-arg pthread_setname_np, 64B mutex, 16B once, 8B key)
 //   - Apple os_log stubs & sandboxed BSD string/env/time/filesystem helpers
 #include "bir/darwin.h"
+#include "bir/diag.h"
 
 #include <atomic>
 #include <cstddef>
@@ -475,13 +476,32 @@ struct DarwinMutexState {
 };
 static_assert(sizeof(DarwinMutexState) == 32);
 
+int darwin_pthread_mutexattr_init(void* attr_ptr) {
+    if (!attr_ptr) return kDarwinEinval;
+    *reinterpret_cast<int64_t*>(attr_ptr) = 0;
+    return 0;
+}
+int darwin_pthread_mutexattr_destroy(void*) { return 0; }
+int darwin_pthread_mutexattr_settype(void* attr_ptr, int type) {
+    if (!attr_ptr) return kDarwinEinval;
+    *reinterpret_cast<int64_t*>(attr_ptr) = static_cast<int64_t>(type);
+    return 0;
+}
+int darwin_pthread_mutexattr_setpolicy_np(void*, int) { return 0; }
+
 int darwin_pthread_mutex_init(void* mutex_ptr, const void* attr_ptr) {
-    (void)attr_ptr;
     if (!mutex_ptr) return kDarwinEinval;
+    int32_t mt = kDarwinMutexNormal;
+    if (attr_ptr) {
+        const int64_t t = *reinterpret_cast<const int64_t*>(attr_ptr);
+        if (t >= 0 && t <= 3) mt = static_cast<int32_t>(t);
+    }
     auto* m = reinterpret_cast<DarwinMutexState*>(mutex_ptr);
+    bir_diag_log(BIR_DIAG_INFO, "mutex", "init ptr=%p before=%llx",
+                 mutex_ptr, (unsigned long long)m->sig);
     m->sig = kDarwinMutexSigInit;
     m->lock_word = 0u;
-    m->type = kDarwinMutexNormal;
+    m->type = mt;
     m->recursion = 0u;
     m->reserved = 0u;
     m->owner = 0ull;
@@ -491,6 +511,15 @@ int darwin_pthread_mutex_init(void* mutex_ptr, const void* attr_ptr) {
 int darwin_pthread_mutex_lock(void* mutex_ptr) {
     if (!mutex_ptr) return kDarwinEinval;
     auto* m = reinterpret_cast<DarwinMutexState*>(mutex_ptr);
+    if (m->sig != kDarwinMutexSigInit && m->sig > 0 && m->sig < 0x100000000LL) {
+        bir_diag_log(BIR_DIAG_WARN, "mutex", "bad ptr=%p sig=%llx lockword=%x ra=%p",
+                     mutex_ptr, (unsigned long long)m->sig, m->lock_word,
+                     __builtin_return_address(0));
+        fprintf(stderr, "[bir/mutex] bad ptr=%p sig=%llx lockword=%x ra=%p\n",
+                mutex_ptr, (unsigned long long)m->sig, m->lock_word,
+                __builtin_return_address(0));
+        sleep(60);
+    }
     const uint64_t self = current_thread_id();
     auto* owner_atom = reinterpret_cast<std::atomic<uint64_t>*>(&m->owner);
 
@@ -819,6 +848,118 @@ char* darwin_realpath(const char* path, char* resolved_path) {
     return resolved_path;
 }
 
+void darwin_atomic_store_generic(size_t size, void* ptr, const void* val, int) {
+    if (!ptr || !val || size == 0u) return;
+    memcpy(ptr, val, size);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+void darwin_atomic_load_generic(size_t size, const void* ptr, void* ret, int) {
+    if (!ptr || !ret || size == 0u) return;
+    memcpy(ret, ptr, size);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+void darwin_atomic_exchange_generic(size_t size, void* ptr, const void* val, void* ret, int) {
+    if (!ptr || !val || size == 0u) return;
+    if (ret) memcpy(ret, ptr, size);
+    memcpy(ptr, val, size);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+bool darwin_atomic_compare_exchange_generic(size_t size, void* ptr, void* expected,
+                                            const void* desired, int, int) {
+    if (!ptr || !expected || !desired || size == 0u) return false;
+    if (memcmp(ptr, expected, size) == 0) {
+        memcpy(ptr, desired, size);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return true;
+    }
+    memcpy(expected, ptr, size);
+    return false;
+}
+
+// ---- libc++ C++ ABI mutex / condition_variable / thread minimal shims ----
+static std::atomic<int> g_cxx_mutex_logs{0};
+static void cxx_mutex_dbg(const char* op, void* p) {
+    if (g_cxx_mutex_logs.fetch_add(1) > 120) return;
+    unsigned long long sig = 0, owner = 0; uint32_t lw = 0, typ = 0;
+    if (p) {
+        auto* m = reinterpret_cast<const DarwinMutexState*>(p);
+        sig = (unsigned long long)m->sig; lw = m->lock_word; typ = m->type;
+        owner = (unsigned long long)m->owner;
+    }
+    bir_diag_log(BIR_DIAG_INFO, "cxx", "mutex %s p=%p sig=%llx lw=%x type=%u owner=%llx",
+                 op, p, sig, lw, typ, owner);
+}
+void libcxx_mutex_lock_shim(void* p) {
+    if (p) {
+        auto* m = reinterpret_cast<DarwinMutexState*>(p);
+        if (m->type == kDarwinMutexNormal) m->type = kDarwinMutexRecursive;
+    }
+    cxx_mutex_dbg("lock>", p);
+    darwin_pthread_mutex_lock(p);
+    cxx_mutex_dbg("lock<", p);
+}
+void libcxx_mutex_unlock_shim(void* p) {
+    cxx_mutex_dbg("unlock>", p);
+    darwin_pthread_mutex_unlock(p);
+    cxx_mutex_dbg("unlock<", p);
+}
+int libcxx_mutex_trylock_shim(void* p) {
+    if (p) {
+        auto* m = reinterpret_cast<DarwinMutexState*>(p);
+        if (m->type == kDarwinMutexNormal) m->type = kDarwinMutexRecursive;
+    }
+    return darwin_pthread_mutex_trylock(p) == 0 ? 1 : 0;
+}
+void libcxx_mutex_destroy_shim(void*) {}
+void libcxx_recursive_mutex_ctor(void* p) {
+    if (!p) return;
+    darwin_pthread_mutex_init(p, nullptr);
+    reinterpret_cast<DarwinMutexState*>(p)->type = kDarwinMutexRecursive;
+}
+static void ensure_recursive_mutex_state(void* p) {
+    if (!p) return;
+    auto* m = reinterpret_cast<DarwinMutexState*>(p);
+    if (m->sig == 0) {
+        darwin_pthread_mutex_init(p, nullptr);
+    }
+    if (m->type == kDarwinMutexNormal) m->type = kDarwinMutexRecursive;
+}
+void libcxx_recursive_mutex_lock_shim(void* p) {
+    ensure_recursive_mutex_state(p);
+    cxx_mutex_dbg("rlock>", p);
+    darwin_pthread_mutex_lock(p);
+    cxx_mutex_dbg("rlock<", p);
+}
+void libcxx_recursive_mutex_unlock_shim(void* p) {
+    cxx_mutex_dbg("runlock>", p);
+    darwin_pthread_mutex_unlock(p);
+    cxx_mutex_dbg("runlock<", p);
+}
+int libcxx_recursive_mutex_trylock_shim(void* p) {
+    ensure_recursive_mutex_state(p);
+    return darwin_pthread_mutex_trylock(p) == 0 ? 1 : 0;
+}
+void libcxx_condvar_notify_shim(void*) {}
+void libcxx_condvar_wait_shim(void*, void*) {}
+void libcxx_condvar_destroy_shim(void*) {}
+void libcxx_thread_struct_ctor(void*) {}
+void libcxx_thread_struct_dtor(void*) {}
+void* libcxx_thread_local_data() {
+    static int dummy = 0;
+    return &dummy;
+}
+void libcxx_thread_detach(void*) {}
+void libcxx_thread_dtor(void*) {}
+void libcxx_this_thread_sleep_for(const void* dur_ptr) {
+    if (!dur_ptr) return;
+    int64_t ns = *reinterpret_cast<const int64_t*>(dur_ptr);
+    if (ns <= 0) return;
+    long long us = static_cast<long long>(ns / 1000);
+    if (us <= 0) us = 1;
+    if (us > 2000000) us = 2000000;
+    usleep(static_cast<useconds_t>(us));
+}
+
 void* resolve_exact(const char* s) {
     // errno & stdio globals
     if (strcmp(s, "__error") == 0) return reinterpret_cast<void*>(darwin_error);
@@ -834,6 +975,40 @@ void* resolve_exact(const char* s) {
         if (!g_darwin_stderrp) g_darwin_stderrp = stderr;
         return &g_darwin_stderrp;
     }
+
+    // compiler-rt outlined atomics (Apple libSystem ___atomic_*)
+    if (strcmp(s, "__atomic_store") == 0)
+        return reinterpret_cast<void*>(darwin_atomic_store_generic);
+    if (strcmp(s, "__atomic_load") == 0)
+        return reinterpret_cast<void*>(darwin_atomic_load_generic);
+    if (strcmp(s, "__atomic_exchange") == 0)
+        return reinterpret_cast<void*>(darwin_atomic_exchange_generic);
+    if (strcmp(s, "__atomic_compare_exchange") == 0)
+        return reinterpret_cast<void*>(darwin_atomic_compare_exchange_generic);
+
+    // libc++ C++ ABI（mutex / recursive_mutex / condition_variable / thread 基础件）
+    if (strcmp(s, "_ZNSt3__15mutex4lockEv") == 0) return reinterpret_cast<void*>(libcxx_mutex_lock_shim);
+    if (strcmp(s, "_ZNSt3__15mutex6unlockEv") == 0) return reinterpret_cast<void*>(libcxx_mutex_unlock_shim);
+    if (strcmp(s, "_ZNSt3__15mutex8try_lockEv") == 0) return reinterpret_cast<void*>(libcxx_mutex_trylock_shim);
+    if (strcmp(s, "_ZNSt3__15mutexD1Ev") == 0 || strcmp(s, "_ZNSt3__15mutexC1Ev") == 0) return reinterpret_cast<void*>(libcxx_mutex_destroy_shim);
+    if (strcmp(s, "_ZNSt3__115recursive_mutexC1Ev") == 0 || strcmp(s, "_ZNSt3__115recursive_mutexC2Ev") == 0) return reinterpret_cast<void*>(libcxx_recursive_mutex_ctor);
+    if (strcmp(s, "_ZNSt3__115recursive_mutexD1Ev") == 0) return reinterpret_cast<void*>(libcxx_mutex_destroy_shim);
+    if (strcmp(s, "_ZNSt3__115recursive_mutex4lockEv") == 0) return reinterpret_cast<void*>(libcxx_recursive_mutex_lock_shim);
+    if (strcmp(s, "_ZNSt3__115recursive_mutex6unlockEv") == 0) return reinterpret_cast<void*>(libcxx_recursive_mutex_unlock_shim);
+    if (strcmp(s, "_ZNSt3__115recursive_mutex8try_lockEv") == 0) return reinterpret_cast<void*>(libcxx_recursive_mutex_trylock_shim);
+    if (strcmp(s, "_ZNSt3__118condition_variable10notify_allEv") == 0 ||
+        strcmp(s, "_ZNSt3__118condition_variable10notify_oneEv") == 0 ||
+        strcmp(s, "_ZNSt3__118condition_variableD1Ev") == 0)
+        return reinterpret_cast<void*>(libcxx_condvar_notify_shim);
+    if (strcmp(s, "_ZNSt3__118condition_variable4waitERNS_11unique_lockINS_5mutexEEE") == 0)
+        return reinterpret_cast<void*>(libcxx_condvar_wait_shim);
+    if (strcmp(s, "_ZNSt3__115__thread_structC1Ev") == 0) return reinterpret_cast<void*>(libcxx_thread_struct_ctor);
+    if (strcmp(s, "_ZNSt3__115__thread_structD1Ev") == 0) return reinterpret_cast<void*>(libcxx_thread_struct_dtor);
+    if (strcmp(s, "_ZNSt3__119__thread_local_dataEv") == 0) return reinterpret_cast<void*>(libcxx_thread_local_data);
+    if (strcmp(s, "_ZNSt3__16thread6detachEv") == 0) return reinterpret_cast<void*>(libcxx_thread_detach);
+    if (strcmp(s, "_ZNSt3__16threadD1Ev") == 0) return reinterpret_cast<void*>(libcxx_thread_dtor);
+    if (strcmp(s, "_ZNSt3__111this_thread9sleep_forERKNS_6chrono8durationIxNS_5ratioILl1ELl1000000000EEEEE") == 0)
+        return reinterpret_cast<void*>(libcxx_this_thread_sleep_for);
 
     // Apple _FORTIFY_SOURCE checked functions
     if (strcmp(s, "__memset_chk") == 0) return reinterpret_cast<void*>(darwin_memset_chk);
@@ -863,6 +1038,12 @@ void* resolve_exact(const char* s) {
     if (strcmp(s, "pthread_setname_np") == 0) return reinterpret_cast<void*>(darwin_pthread_setname_np);
     if (strcmp(s, "pthread_main_np") == 0) return reinterpret_cast<void*>(darwin_pthread_main_np);
     if (strcmp(s, "pthread_mach_thread_np") == 0) return reinterpret_cast<void*>(darwin_pthread_mach_thread_np);
+    if (strcmp(s, "pthread_mutexattr_init") == 0) return reinterpret_cast<void*>(darwin_pthread_mutexattr_init);
+    if (strcmp(s, "pthread_mutexattr_destroy") == 0) return reinterpret_cast<void*>(darwin_pthread_mutexattr_destroy);
+    if (strcmp(s, "pthread_mutexattr_settype") == 0) return reinterpret_cast<void*>(darwin_pthread_mutexattr_settype);
+    if (strcmp(s, "pthread_mutexattr_setpolicy_np") == 0) return reinterpret_cast<void*>(darwin_pthread_mutexattr_setpolicy_np);
+    if (strcmp(s, "pthread_self") == 0) return reinterpret_cast<void*>(+[]() -> uint64_t { return (uint64_t)(uintptr_t)::pthread_self(); });
+    if (strcmp(s, "pthread_equal") == 0) return reinterpret_cast<void*>(+[](uint64_t a, uint64_t b) -> int { return a == b ? 1 : 0; });
     if (strcmp(s, "pthread_mutex_init") == 0) return reinterpret_cast<void*>(darwin_pthread_mutex_init);
     if (strcmp(s, "pthread_mutex_lock") == 0) return reinterpret_cast<void*>(darwin_pthread_mutex_lock);
     if (strcmp(s, "pthread_mutex_trylock") == 0) return reinterpret_cast<void*>(darwin_pthread_mutex_trylock);

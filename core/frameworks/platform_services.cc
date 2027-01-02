@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <time.h>
 
 #include <mutex>
@@ -24,6 +25,25 @@ struct BirLocationManagerObj {
 
 static_assert(sizeof(BirLocationManagerObj) >= sizeof(ObjcObject),
               "BirLocationManagerObj must start with ObjcObject header");
+
+struct BirCLCoord {
+    double latitude;
+    double longitude;
+};
+
+BirCLCoord imp_CLLocationCoordinate2DMake(double latitude, double longitude) {
+    return BirCLCoord{latitude, longitude};
+}
+
+static double g_cl_accuracy_best = -1.0;
+static double g_cl_accuracy_best_for_navigation = -2.0;
+static double g_cl_accuracy_nearest_ten = 10.0;
+static double g_cl_accuracy_hundred = 100.0;
+static double g_cl_accuracy_kilometer = 1000.0;
+static double g_cl_accuracy_three_kilometers = 3000.0;
+static double g_cl_accuracy_reduced = 5000.0;
+static double g_cl_distance_filter_none = -1.0;
+static BirCLCoord g_cl_coordinate_invalid = {-180.0, -180.0};
 
 ObjcObject* g_current_device = nullptr;
 ObjcObject* g_current_locale = nullptr;
@@ -82,6 +102,9 @@ void* imp_UIDevice_systemName(void*, const char*) { return make_nsstring("iOS");
 void* imp_UIDevice_systemVersion(void*, const char*) { return make_nsstring("18.0"); }
 void* imp_UIDevice_identifierForVendor(void*, const char*) { return make_nsstring(kDefaultVendorUuid); }
 int64_t imp_UIDevice_userInterfaceIdiom(void*, const char*) { return 0; /* UIUserInterfaceIdiomPhone */ }
+double imp_UIDevice_batteryLevel(void*, const char*) { return 1.0; }
+int64_t imp_UIDevice_int0(void*, const char*) { return 0; }
+void imp_UIDevice_noop(void*, const char*) {}
 
 // ---- NSLocale ----
 void* imp_NSLocale_currentLocale(void*, const char*) { return g_current_locale; }
@@ -114,6 +137,11 @@ int64_t imp_NSTimeZone_secondsFromGMT(void*, const char*) {
 }
 
 // ---- CoreLocation: CLLocationManager ----
+void imp_CL_setNoop(void*, const char*, void*) {}
+int imp_CL_int0(void*, const char*) { return 0; }
+void* imp_CL_nil(void*, const char*) { return nullptr; }
+void imp_UN_setDelegate(void*, const char*, void*) {}
+int64_t imp_AV_recordPermission(void*, const char*) { return 0; }
 int32_t imp_CL_authorizationStatus(void*, const char*) {
     return kClAuthAuthorizedWhenInUse;
 }
@@ -195,6 +223,17 @@ void register_platform_service_classes() {
                              reinterpret_cast<void*>(imp_UIDevice_identifierForVendor));
     objc_add_instance_method(dev_cls, "userInterfaceIdiom",
                              reinterpret_cast<void*>(imp_UIDevice_userInterfaceIdiom));
+    objc_add_instance_method(dev_cls, "batteryLevel", reinterpret_cast<void*>(imp_UIDevice_batteryLevel));
+    objc_add_instance_method(dev_cls, "batteryState", reinterpret_cast<void*>(imp_UIDevice_int0));
+    objc_add_instance_method(dev_cls, "isBatteryMonitoringEnabled", reinterpret_cast<void*>(imp_UIDevice_int0));
+    objc_add_instance_method(dev_cls, "setBatteryMonitoringEnabled:", reinterpret_cast<void*>(imp_UIDevice_noop));
+    objc_add_instance_method(dev_cls, "isProximityMonitoringEnabled", reinterpret_cast<void*>(imp_UIDevice_int0));
+    objc_add_instance_method(dev_cls, "setProximityMonitoringEnabled:", reinterpret_cast<void*>(imp_UIDevice_noop));
+    objc_add_instance_method(dev_cls, "proximityState", reinterpret_cast<void*>(imp_UIDevice_int0));
+    objc_add_instance_method(dev_cls, "orientation", reinterpret_cast<void*>(imp_UIDevice_int0));
+    objc_add_instance_method(dev_cls, "beginGeneratingDeviceOrientationNotifications", reinterpret_cast<void*>(imp_UIDevice_noop));
+    objc_add_instance_method(dev_cls, "endGeneratingDeviceOrientationNotifications", reinterpret_cast<void*>(imp_UIDevice_noop));
+    objc_add_instance_method(dev_cls, "isGeneratingDeviceOrientationNotifications", reinterpret_cast<void*>(imp_UIDevice_int0));
     if (!g_current_device) g_current_device = alloc_singleton(dev_cls);
 
     // NSLocale
@@ -229,6 +268,18 @@ void register_platform_service_classes() {
                              reinterpret_cast<void*>(imp_CL_startUpdatingLocation));
     objc_add_instance_method(cl_cls, "stopUpdatingLocation",
                              reinterpret_cast<void*>(imp_CL_stopUpdatingLocation));
+    objc_add_instance_method(cl_cls, "setDelegate:", reinterpret_cast<void*>(imp_CL_setNoop));
+    objc_add_instance_method(cl_cls, "setActivityType:", reinterpret_cast<void*>(imp_CL_setNoop));
+    objc_add_instance_method(cl_cls, "setDesiredAccuracy:", reinterpret_cast<void*>(imp_CL_setNoop));
+    objc_add_instance_method(cl_cls, "setDistanceFilter:", reinterpret_cast<void*>(imp_CL_setNoop));
+    objc_add_instance_method(cl_cls, "setHeadingFilter:", reinterpret_cast<void*>(imp_CL_setNoop));
+    objc_add_instance_method(cl_cls, "setPausesLocationUpdatesAutomatically:", reinterpret_cast<void*>(imp_CL_setNoop));
+    objc_add_instance_method(cl_cls, "setShowsBackgroundLocationIndicator:", reinterpret_cast<void*>(imp_CL_setNoop));
+
+    // CoreLocation value / geocoding classes
+    (void)objc_register_builtin_class("CLLocation", nsObj);
+    (void)objc_register_builtin_class("CLPlacemark", nsObj);
+    (void)objc_register_builtin_class("CLGeocoder", nsObj);
 
     // UNUserNotificationCenter
     auto* un_cls = objc_register_builtin_class("UNUserNotificationCenter", nsObj);
@@ -236,6 +287,7 @@ void register_platform_service_classes() {
                           reinterpret_cast<void*>(imp_UN_currentNotificationCenter));
     objc_add_instance_method(un_cls, "requestAuthorizationWithOptions:completionHandler:",
                              reinterpret_cast<void*>(imp_UN_requestAuthorization));
+    objc_add_instance_method(un_cls, "setDelegate:", reinterpret_cast<void*>(imp_UN_setDelegate));
     if (!g_user_notif_center) g_user_notif_center = alloc_singleton(un_cls);
 
     // AVAudioSession
@@ -252,7 +304,54 @@ void register_platform_service_classes() {
                              reinterpret_cast<void*>(imp_AVAudioSession_setActiveWithOptions));
     objc_add_instance_method(av_cls, "category",
                              reinterpret_cast<void*>(imp_AVAudioSession_category));
+    objc_add_instance_method(av_cls, "availableInputs", reinterpret_cast<void*>(imp_CL_nil));
+    objc_add_instance_method(av_cls, "currentRoute", reinterpret_cast<void*>(imp_CL_nil));
+    objc_add_instance_method(av_cls, "recordPermission", reinterpret_cast<void*>(imp_AV_recordPermission));
     if (!g_audio_session) g_audio_session = alloc_singleton(av_cls);
 }
 
+void* bir_platform_make_string(const char* s) { return make_nsstring(std::string(s ? s : "")); }
+
 } // namespace bir
+
+#define BIR_UTI_CONST(name_literal, value_literal) \
+    if (strcmp(n, name_literal) == 0) { \
+        static void* slot = nullptr; \
+        if (!slot) slot = bir::bir_platform_make_string(value_literal); \
+        return &slot; \
+    }
+
+extern "C" void* bir_resolve_platform_service_symbol(const char* sym) {
+    if (!sym || !sym[0]) return nullptr;
+    const char* n = (sym[0] == '_') ? sym + 1 : sym;
+    BIR_UTI_CONST("kUTTypeAudio", "public.audio")
+    BIR_UTI_CONST("kUTTypeData", "public.data")
+    BIR_UTI_CONST("kUTTypeFileURL", "public.file-url")
+    BIR_UTI_CONST("kUTTypeGIF", "com.compuserve.gif")
+    BIR_UTI_CONST("kUTTypeImage", "public.image")
+    BIR_UTI_CONST("kUTTypeJPEG", "public.jpeg")
+    BIR_UTI_CONST("kUTTypeMovie", "public.movie")
+    BIR_UTI_CONST("kUTTypePNG", "public.png")
+    BIR_UTI_CONST("kUTTypeRTF", "public.rtf")
+    BIR_UTI_CONST("kUTTypeText", "public.text")
+    BIR_UTI_CONST("kUTTypeURL", "public.url")
+    BIR_UTI_CONST("kUTTypeUTF8PlainText", "public.utf8-plain-text")
+    BIR_UTI_CONST("kUTTypeVCard", "public.vcard")
+    if (strcmp(n, "CLLocationCoordinate2DMake") == 0)
+        return reinterpret_cast<void*>(&bir::imp_CLLocationCoordinate2DMake);
+    if (strcmp(n, "kCLLocationAccuracyBest") == 0) return &bir::g_cl_accuracy_best;
+    if (strcmp(n, "kCLLocationAccuracyBestForNavigation") == 0)
+        return &bir::g_cl_accuracy_best_for_navigation;
+    if (strcmp(n, "kCLLocationAccuracyNearestTenMeters") == 0)
+        return &bir::g_cl_accuracy_nearest_ten;
+    if (strcmp(n, "kCLLocationAccuracyHundredMeters") == 0)
+        return &bir::g_cl_accuracy_hundred;
+    if (strcmp(n, "kCLLocationAccuracyKilometer") == 0) return &bir::g_cl_accuracy_kilometer;
+    if (strcmp(n, "kCLLocationAccuracyThreeKilometers") == 0)
+        return &bir::g_cl_accuracy_three_kilometers;
+    if (strcmp(n, "kCLLocationAccuracyReduced") == 0) return &bir::g_cl_accuracy_reduced;
+    if (strcmp(n, "kCLDistanceFilterNone") == 0) return &bir::g_cl_distance_filter_none;
+    if (strcmp(n, "kCLLocationCoordinate2DInvalid") == 0)
+        return &bir::g_cl_coordinate_invalid;
+    return nullptr;
+}

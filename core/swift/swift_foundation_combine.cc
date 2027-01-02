@@ -4,7 +4,10 @@
 // - Foundation NSURL / NSData / NSJSONSerialization 双向桥接（复用现有 ObjC 运行时类）
 // - 单前导 '_' 容忍；仅处理 $s7Combine... 与 $s10Foundation... 两模块
 // - 具体 ABI 包装（ARM64 x20 self + x0.. 参数，兼容 C 风格回退）+ 结构化描述符/元数据/见证表回退
+#include "bir/diag.h"
+#include "bir/low_alloc.h"
 #include "bir/objc.h"
+#include "bir/darwin.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -131,6 +134,7 @@ struct alignas(16) StructuralEntry {
 };
 std::unordered_map<std::string, std::unique_ptr<StructuralEntry>> g_struct_cache;
 std::unordered_set<const void*> g_metadata_ptrs;
+std::unordered_map<const void*, std::array<size_t, 4>> g_synth_desc_layouts;
 std::unordered_map<std::string, size_t> g_meta_slot_index;
 size_t g_next_meta_slot = 0;
 
@@ -242,6 +246,47 @@ void track_nsdata(void* obj) {
     g_known_nsdata.insert(obj);
 }
 
+struct SwiftDataStorageABI {
+    void*    nsdata;
+    uint64_t length;
+};
+
+const void* nsdata_bytes_ptr(void* ns_data) {
+    if (!ns_data) return nullptr;
+    void* imp = bir_objc_lookup_imp(ns_data, "bytes");
+    if (!imp) return nullptr;
+    auto fn = reinterpret_cast<const void* (*)(void*, const char*)>(imp);
+    return fn(ns_data, "bytes");
+}
+
+SwiftValueBoxABI swift_data_from_nsdata(void* ns_data) {
+    if (!ns_data) {
+        return SwiftValueBoxABI{nullptr, 0xC000000000000000ull};
+    }
+    const uint64_t len = nsdata_length(ns_data);
+    const void* bytes = nsdata_bytes_ptr(ns_data);
+    if (len <= 14u) {
+        uint64_t a = 0u, b = 0u;
+        const size_t first = (len < 8u) ? static_cast<size_t>(len) : 8u;
+        if (bytes && first) std::memcpy(&a, bytes, first);
+        if (bytes && len > 8u) std::memcpy(&b, static_cast<const uint8_t*>(bytes) + 8u, static_cast<size_t>(len - 8u));
+        b |= (len << 48u);
+        return SwiftValueBoxABI{reinterpret_cast<void*>(static_cast<uintptr_t>(a)), b};
+    }
+    auto* storage = static_cast<SwiftDataStorageABI*>(
+        bir::low_alloc(sizeof(SwiftDataStorageABI), 8u));
+    if (!storage) {
+        return SwiftValueBoxABI{nullptr, 0xC000000000000000ull};
+    }
+    storage->nsdata = ns_data;
+    storage->length = len;
+    bir::objc_rt_retain(ns_data);
+    const uint64_t a = (len << 32u);
+    const uint64_t b = 0x4000000000000000ull |
+                       (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(storage)) & 0x3FFFFFFFFFFFFFFFull);
+    return SwiftValueBoxABI{reinterpret_cast<void*>(static_cast<uintptr_t>(a)), b};
+}
+
 void track_nsurl(void* obj) {
     if (!obj) return;
     std::lock_guard<std::mutex> lk(g_track_mu);
@@ -303,6 +348,46 @@ SwiftStringABI nsstring_to_swift_string(const void* ns_str) {
         return empty;
     }
     return fn(ns_str);
+}
+
+extern "C" SwiftStringABI bir_sfc_bridge_string_replacing_occurrences(void* self_ptr,
+                                                                  void* of_ptr,
+                                                                  void* with_ptr) {
+    SwiftStringABI empty{0u, nullptr};
+    if (!self_ptr || !of_ptr || !with_ptr) return empty;
+    auto decode = [](const void* slot_ptr, std::string& out) -> bool {
+        if (!slot_ptr) return false;
+        const auto* s = static_cast<const SwiftStringABI*>(slot_ptr);
+        void* ns = swift_string_to_nsstring(*s);
+        if (!ns) { out.clear(); return false; }
+        const char* c = nsstring_to_cstr(ns);
+        out = c ? c : "";
+        return true;
+    };
+    std::string selfv, ofv, withv;
+    if (!decode(self_ptr, selfv)) return empty;
+    if (!decode(of_ptr, ofv)) return empty;
+    if (!decode(with_ptr, withv)) return empty;
+    if (!ofv.empty()) {
+        std::string out;
+        size_t pos = 0u;
+        while (pos <= selfv.size()) {
+            const size_t hit = selfv.find(ofv, pos);
+            if (hit == std::string::npos) break;
+            out.append(selfv, pos, hit - pos);
+            out.append(withv);
+            pos = hit + ofv.size();
+        }
+        out.append(selfv, pos, std::string::npos);
+        selfv.swap(out);
+    }
+    void* ns_out = make_nsstring(selfv);
+    return nsstring_to_swift_string(ns_out);
+}
+
+extern "C" void* bir_sfc_bridge_convert_nserror_to_error(void* ns_error) {
+    static uint64_t dummy_error[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    return ns_error ? ns_error : static_cast<void*>(&dummy_error[0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -448,6 +533,36 @@ StructuralEntry* get_or_create_entry_locked(const std::string& sym) {
     return slot.get();
 }
 
+void nominal_layout_from_symbol(const std::string& sym, uint32_t kind_flag,
+                               size_t& size, size_t& stride, size_t& align, uint32_t& extra) {
+    if (kind_flag == 16u) {
+        size = 8u; stride = 8u; align = 8u; extra = 1u;
+        return;
+    }
+    size = 16u; stride = 16u; align = 8u; extra = 0u;
+    auto is_nominal = [&](const char* needle) -> bool {
+        const size_t pos = sym.find(needle);
+        if (pos == std::string::npos) return false;
+        const size_t end = pos + std::strlen(needle);
+        if (end >= sym.size()) return false;
+        const char c = sym[end];
+        return c == 'M' || c == 'N';
+    };
+    if (sym.find("10Foundation12NotificationV4NameV") != std::string::npos) {
+        size = 8u; stride = 8u; align = 8u; extra = 0u;
+    } else if (sym.find("10Foundation12NotificationV") != std::string::npos) {
+        size = 48u; stride = 48u; align = 8u; extra = 0u;
+    } else if (is_nominal("10Foundation4DataV")) {
+        size = 16u; stride = 16u; align = 8u; extra = 1u;
+    } else if (is_nominal("10Foundation3URLV")) {
+        size = 16u; stride = 16u; align = 8u; extra = 1u;
+    } else if (is_nominal("10Foundation4DateV")) {
+        size = 8u; stride = 8u; align = 8u; extra = 0u;
+    } else if (is_nominal("10Foundation4UUIDV")) {
+        size = 16u; stride = 16u; align = 1u; extra = 0u;
+    }
+}
+
 uint32_t nominal_kind_from_symbol(const std::string& sym, size_t suffix_len) {
     // 例如 $s7Combine4JustVN（N 前为 V=struct）、...SubjectCMa（Ma 前为 C=class）、...PublishersON
     if (sym.size() > suffix_len) {
@@ -484,12 +599,30 @@ void init_nominal_descriptor(StructuralEntry& entry, const std::string& sym, siz
     std::memcpy(d + name_off, sym.data(), name_len);
     d[name_off + name_len] = 0u;
 
-    // 空 FieldDescriptor（offset 112 起）
+    // 空 FieldDescriptor（offset 112 起）：MangledTypeName / Superclass / Kind(u16) / FieldRecordSize(u16) / NumFields(u32)
     write_u32(d, 112u, 44u); // MangledTypeName relative (unused)
     write_u32(d, 116u, 0u);  // Superclass relative (null)
     write_u32(d, 120u, 0u);  // Kind
-    write_u32(d, 124u, 0u);  // FieldRecordSize
-    write_u32(d, 128u, 0u);  // NumFields
+    write_u32(d, 124u, 0u);  // FieldRecordSize + NumFields low
+    // 显式写入标准布局：FieldRecordSize=8 位于 fields+10，NumFields=0 位于 fields+12
+    write_u32(d, 122u, 0x00000008u); // low16=rec_size 8, high16=type kind 0
+    write_u32(d, 124u, 0u);
+    size_t lsz = 8u, lst = 8u, lal = 8u; uint32_t lex = 0u;
+    nominal_layout_from_symbol(sym, kind_flag, lsz, lst, lal, lex);
+    g_synth_desc_layouts[d] = {lsz, lst, lal, static_cast<size_t>(lex)};
+}
+
+bool synthetic_descriptor_layout_lookup(const void* p, size_t* size, size_t* stride,
+                                        size_t* align, int* extra) {
+    if (!p) return false;
+    std::lock_guard<std::mutex> lk(g_struct_mu);
+    auto it = g_synth_desc_layouts.find(p);
+    if (it == g_synth_desc_layouts.end()) return false;
+    if (size) *size = it->second[0];
+    if (stride) *stride = it->second[1];
+    if (align) *align = it->second[2];
+    if (extra) *extra = static_cast<int>(it->second[3]);
+    return true;
 }
 
 // ---- Swift ABI 值见证表桩：metadata[-1] 指向该表，slot 0x38=storeEnumTagSinglePayload ----
@@ -518,11 +651,17 @@ uint8_t* init_metadata_buffer(StructuralEntry& entry, const std::string& sym, si
     write_u64(v, 0x28u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_copy_stub)));
     write_u64(v, 0x30u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_get_tag_stub)));
     write_u64(v, 0x38u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_store_tag_stub)));
-    const uint64_t sz = (kind == 0u) ? 8ull : 16ull;
-    write_u64(v, 0x40u, sz);
-    write_u64(v, 0x48u, sz);
-    write_u32(v, 0x50u, 7u);
-    write_u32(v, 0x54u, 0u);
+    size_t lsz = (kind == 0u) ? 8u : 16u, lst = lsz, lal = 8u;
+    uint32_t lex = 0u;
+    nominal_layout_from_symbol(sym, nominal_kind_from_symbol(sym, suffix_len),
+                               lsz, lst, lal, lex);
+    write_u64(v, 0x40u, static_cast<uint64_t>(lsz));
+    write_u64(v, 0x48u, static_cast<uint64_t>(lst));
+    write_u32(v, 0x50u, static_cast<uint32_t>(lal > 0u ? lal - 1u : 0u));
+    write_u32(v, 0x54u, lex);
+    write_u64(v, 0x58u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_get_tag_stub)));
+    write_u64(v, 0x60u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_destroy_stub)));
+    write_u64(v, 0x68u, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&sfc_vwt_store_tag_stub)));
     return m;
 }
 
@@ -571,6 +710,9 @@ void* resolve_structural(const std::string& sym) {
         }
         case Kind::Mn: {
             init_nominal_descriptor(*entry, sym, suffix_len);
+            bir_diag_log(BIR_DIAG_INFO, "swiftmeta", "synth desc sym=%s ptr=%p layout=%d",
+                         sym.c_str(), entry->descriptor,
+                         g_synth_desc_layouts.count(entry->descriptor) ? 1 : 0);
             return entry->descriptor;
         }
         case Kind::Nominal: {
@@ -806,6 +948,146 @@ void* swift_foundation_json_encode(void* objc_object) {
 
 } // namespace bir
 
+// ---------------------------------------------------------------------------
+// Foundation.__DataStorage 最小实现（Data 的堆存储桥接）
+// ---------------------------------------------------------------------------
+struct DataStorageState {
+    std::vector<uint8_t> bytes;
+    size_t offset = 0u;
+};
+std::mutex g_data_storage_mu;
+std::unordered_map<uintptr_t, DataStorageState> g_data_storage;
+
+DataStorageState* ds_state_for(void* self, bool create) {
+    const uintptr_t key = reinterpret_cast<uintptr_t>(self);
+    if (!key) return nullptr;
+    auto it = g_data_storage.find(key);
+    if (it != g_data_storage.end()) return &it->second;
+    if (!create) return nullptr;
+    auto& st = g_data_storage[key];
+    st.offset = 0u;
+    return &st;
+}
+
+extern "C" const uint8_t* bir_ds_bytes_for_storage(const void* storage, size_t* out_len) {
+    if (out_len) *out_len = 0u;
+    if (!storage) return nullptr;
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    auto it = g_data_storage.find(reinterpret_cast<uintptr_t>(storage));
+    if (it == g_data_storage.end()) return nullptr;
+    if (out_len) *out_len = it->second.bytes.size();
+    return it->second.bytes.empty() ? nullptr : it->second.bytes.data();
+}
+
+struct SwiftDataValueABI {
+    uint64_t w0;
+    uint64_t w1;
+};
+
+extern "C" SwiftDataValueABI bir_ds_make_data_from_buffer(const uint8_t* start,
+                                                          const uint8_t* end) {
+    size_t len = 0u;
+    if (start && end && end > start) len = static_cast<size_t>(end - start);
+    void* obj = bir::low_alloc(16u, 16u);
+    if (!obj) return SwiftDataValueABI{0u, 0xC000000000000000ull};
+    memset(obj, 0, 16u);
+    *reinterpret_cast<void**>(obj) = nullptr;
+    *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(obj) + 8u) = 1u;
+    {
+        std::lock_guard<std::mutex> lk(g_data_storage_mu);
+        auto& st = g_data_storage[reinterpret_cast<uintptr_t>(obj)];
+        st.bytes.clear();
+        if (start && len) st.bytes.assign(start, start + len);
+        st.offset = 0u;
+    }
+    const uint64_t w0 = static_cast<uint64_t>(len) << 32;
+    const uint64_t w1 = 0x4000000000000000ull |
+                        (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj)) &
+                         0x0000FFFFFFFFFFFFull);
+    return SwiftDataValueABI{w0, w1};
+}
+
+extern "C" void* bir_ds_init_bytes(void* self, const void* bytes, size_t len) {
+    if (!self) return self;
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    auto& st = g_data_storage[reinterpret_cast<uintptr_t>(self)];
+    st.bytes.assign(len, 0u);
+    if (bytes && len) memcpy(st.bytes.data(), bytes, len);
+    st.offset = 0u;
+    return self;
+}
+
+extern "C" void* bir_ds_init_len(void* self, size_t len) {
+    return bir_ds_init_bytes(self, nullptr, len);
+}
+
+extern "C" void* bir_ds_init_full(void* self, const void* bytes, size_t len,
+                                  uint64_t copy_flag, uint64_t, uint64_t,
+                                  int64_t offset) {
+    (void)copy_flag;
+    if (!self) return self;
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    auto& st = g_data_storage[reinterpret_cast<uintptr_t>(self)];
+    st.bytes.clear();
+    if (bytes && len) {
+        // 只支持安全读取；copy/offset 参数按常见调用兼容
+        st.bytes.assign(reinterpret_cast<const uint8_t*>(bytes),
+                        reinterpret_cast<const uint8_t*>(bytes) + len);
+    }
+    st.offset = (offset >= 0 && static_cast<size_t>(offset) <= st.bytes.size())
+                    ? static_cast<size_t>(offset) : 0u;
+    return self;
+}
+
+extern "C" void* bir_ds_bytes_getter(void* self) {
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    DataStorageState* st = ds_state_for(self, false);
+    if (!st) return nullptr;
+    const size_t off = st->offset <= st->bytes.size() ? st->offset : st->bytes.size();
+    return st->bytes.empty() ? nullptr : st->bytes.data() + off;
+}
+
+extern "C" uint64_t bir_ds_length_getter(void* self) {
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    DataStorageState* st = ds_state_for(self, false);
+    return st ? static_cast<uint64_t>(st->bytes.size()) : 0u;
+}
+
+extern "C" uint64_t bir_ds_offset_getter(void* self) {
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    DataStorageState* st = ds_state_for(self, false);
+    return st ? static_cast<uint64_t>(st->offset) : 0u;
+}
+
+extern "C" void bir_ds_copy_bytes(void* self, void* dst, int64_t lo, int64_t hi) {
+    if (!self || !dst) return;
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    DataStorageState* st = ds_state_for(self, false);
+    if (!st) return;
+    if (lo < 0) lo = 0;
+    if (hi < lo) hi = lo;
+    if (hi > static_cast<int64_t>(st->bytes.size())) hi = static_cast<int64_t>(st->bytes.size());
+    if (hi > lo) memcpy(dst, st->bytes.data() + lo, static_cast<size_t>(hi - lo));
+}
+
+extern "C" void bir_ds_replace_bytes(void* self, int64_t lo, int64_t hi,
+                                     const void* src, int64_t src_len) {
+    if (!self) return;
+    std::lock_guard<std::mutex> lk(g_data_storage_mu);
+    DataStorageState* st = ds_state_for(self, true);
+    if (!st) return;
+    if (lo < 0) lo = 0;
+    if (lo > static_cast<int64_t>(st->bytes.size())) lo = static_cast<int64_t>(st->bytes.size());
+    if (hi < lo) hi = lo;
+    if (hi > static_cast<int64_t>(st->bytes.size())) hi = static_cast<int64_t>(st->bytes.size());
+    if (src_len < 0) src_len = 0;
+    st->bytes.erase(st->bytes.begin() + lo, st->bytes.begin() + hi);
+    if (src && src_len > 0) {
+        const uint8_t* p = static_cast<const uint8_t*>(src);
+        st->bytes.insert(st->bytes.begin() + lo, p, p + static_cast<size_t>(src_len));
+    }
+}
+
 // ===========================================================================
 // ABI 桥接辅助（裸汇编 trampoline 的尾调用目标；extern "C" 保持符号稳定）
 // ===========================================================================
@@ -852,20 +1134,19 @@ extern "C" uint64_t bir_sfc_bridge_data_empty(void* self20, void* a0, void* a1) 
 }
 
 extern "C" SwiftValueBoxABI bir_sfc_bridge_data_init_empty(void* self20, void* a0, void* a1) {
-    (void)self20;
-    (void)a0;
-    (void)a1;
-    void* data = swift_foundation_data_create(nullptr, 0u);
-    SwiftValueBoxABI out{data, 0u};
-    return out;
+    (void)self20; (void)a0; (void)a1;
+    return swift_data_from_nsdata(nullptr);
 }
 
 extern "C" SwiftValueBoxABI bir_sfc_bridge_data_init_bytes(void* self20, void* a0, void* a1) {
     (void)self20;
     const size_t len = static_cast<size_t>(reinterpret_cast<uintptr_t>(a1));
     void* data = swift_foundation_data_create(a0, len);
-    SwiftValueBoxABI out{data, 0u};
-    return out;
+    return swift_data_from_nsdata(data);
+}
+
+extern "C" SwiftValueBoxABI bir_sfc_imp_data_bridge_from_nsdata(const void* ns_data) {
+    return swift_data_from_nsdata(const_cast<void*>(ns_data));
 }
 
 extern "C" SwiftValueBoxABI bir_sfc_bridge_url_init_string(void* self20, void* a0, void* a1) {
@@ -893,6 +1174,68 @@ extern "C" SwiftStringABI bir_sfc_bridge_url_abs_string(void* self20, void* a0, 
     auto fn = reinterpret_cast<void* (*)(void*, const char*)>(imp);
     void* ns_str = fn(const_cast<void*>(url), "absoluteString");
     return nsstring_to_swift_string(ns_str);
+}
+
+extern "C" SwiftStringABI bir_sfc_bridge_url_path(void* self20, void* a0, void* a1) {
+    const void* url = pick_known_with_deref(g_known_nsurl, self20, a0, a1);
+    if (!url) {
+        uint64_t w0 = 0, w1 = 0;
+        const uintptr_t sp = reinterpret_cast<uintptr_t>(self20);
+        if (self20 && sp >= 0x1000u && (sp & 7u) == 0u) {
+            std::memcpy(&w0, self20, 8u);
+            std::memcpy(&w1, static_cast<const uint8_t*>(self20) + 8u, 8u);
+        }
+        uint64_t q0 = 0, q1 = 0, q2 = 0, q3 = 0;
+        const uintptr_t sbase = reinterpret_cast<uintptr_t>(self20);
+        const uintptr_t pw = static_cast<uintptr_t>(w0);
+        if (pw && (pw & 7u) == 0u && pw > 0x1000u &&
+            (pw > sbase ? (pw - sbase) : (sbase - pw)) < 0x100000u) {
+            std::memcpy(&q0, reinterpret_cast<const void*>(pw), 8u);
+            std::memcpy(&q1, reinterpret_cast<const void*>(pw + 8u), 8u);
+            std::memcpy(&q2, reinterpret_cast<const void*>(pw + 16u), 8u);
+            std::memcpy(&q3, reinterpret_cast<const void*>(pw + 24u), 8u);
+        }
+        bir_diag_log(BIR_DIAG_WARN, "url", "path self=%p w0=%llx w1=%llx q=%llx,%llx,%llx,%llx",
+                     self20, (unsigned long long)w0, (unsigned long long)w1,
+                     (unsigned long long)q0, (unsigned long long)q1,
+                     (unsigned long long)q2, (unsigned long long)q3);
+        // 兜底：仅尝试明显的 ObjC 堆对象指针（top byte 0xB4）
+        const uintptr_t cands[3] = { reinterpret_cast<uintptr_t>(self20),
+                                     static_cast<uintptr_t>(w0),
+                                     static_cast<uintptr_t>(w1) };
+        for (uintptr_t c : cands) {
+            if (!c || (c & 7u) != 0u || (c >> 56) != 0xB4u) continue;
+            if (bir_objc_lookup_imp(reinterpret_cast<void*>(c), "path")) {
+                url = reinterpret_cast<void*>(c);
+                bir_diag_log(BIR_DIAG_INFO, "url", "path fallback url=%p", url);
+                break;
+            }
+        }
+        if (!url) {
+            // 未登记的 Foundation URL（通常为应用容器 URL）：给可写的沙箱临时根。
+            return nsstring_to_swift_string(make_nsstring("/tmp"));
+        }
+    }
+    void* imp = bir_objc_lookup_imp(const_cast<void*>(url), "path");
+    if (!imp) {
+        SwiftStringABI empty{0u, nullptr};
+        return empty;
+    }
+    auto fn = reinterpret_cast<void* (*)(void*, const char*)>(imp);
+    void* ns_str = fn(const_cast<void*>(url), "path");
+    bir_diag_log(BIR_DIAG_INFO, "url", "path url=%p ns=%s", const_cast<void*>(url),
+                 ns_str ? nsstring_to_cstr(ns_str) : "(null)");
+    return nsstring_to_swift_string(ns_str);
+}
+
+extern "C" SwiftStringABI bir_sfc_bridge_locale_region_code(void* self20, void* a0, void* a1) {
+    (void)self20; (void)a0; (void)a1;
+    return nsstring_to_swift_string(make_nsstring("US"));
+}
+
+extern "C" void* sfc_locale_current_helper(void* out) {
+    if (out) std::memset(out, 0, 16u);
+    return out;
 }
 
 extern "C" uint64_t bir_sfc_bridge_date_now(void* self20, void* a0, void* a1) {
@@ -981,6 +1324,53 @@ extern "C" void* bir_sfc_imp_userdefaults_standard(void* unused) {
     return foundation_class_value("NSUserDefaults", "standardUserDefaults");
 }
 
+extern "C" uint64_t bir_sfc_imp_string_contains_false(void) { return 0u; }
+
+extern "C" void* bir_swift_empty_dictionary_storage();
+
+extern "C" void* bir_sfc_imp_dict_bridge_to_objc(void*, void*, void*, void*) {
+    ensure_foundation_runtime();
+    return foundation_class_value("NSDictionary", "dictionary");
+}
+
+extern "C" void bir_sfc_imp_force_bridge_dict(void* source, void* result, void*, void*, void*) {
+    (void)source;
+    if (result) {
+        void* storage = bir_swift_empty_dictionary_storage();
+        *reinterpret_cast<void**>(result) = storage;
+    }
+}
+
+extern "C" SwiftStringABI bir_sfc_imp_locale_decimal_separator(void*) {
+    return nsstring_to_swift_string(make_nsstring("."));
+}
+
+extern "C" SwiftStringABI bir_sfc_imp_locale_grouping_separator(void*) {
+    return nsstring_to_swift_string(make_nsstring(","));
+}
+
+extern "C" void* bir_sfc_imp_locale_bridge_to_objc(void*) {
+    ensure_foundation_runtime();
+    void* loc = foundation_class_value("NSLocale", "currentLocale");
+    if (!loc) loc = foundation_class_value("NSLocale", "autoupdatingCurrentLocale");
+    return loc;
+}
+
+extern "C" __attribute__((naked)) void bir_sfc_imp_timezone_current() {
+    __asm__ volatile(
+        "mov x9, x8\n\t"
+        "stp xzr, xzr, [x8]\n\t"
+        "mov x0, x9\n\t"
+        "ret\n\t");
+}
+
+extern "C" void* bir_sfc_imp_timezone_bridge_to_objc(void*) {
+    ensure_foundation_runtime();
+    void* tz = foundation_class_value("NSTimeZone", "localTimeZone");
+    if (!tz) tz = foundation_class_value("NSTimeZone", "systemTimeZone");
+    return tz;
+}
+
 extern "C" void* bir_sfc_imp_notification_standard(void* unused) {
     (void)unused;
     ensure_foundation_runtime();
@@ -990,6 +1380,145 @@ extern "C" void* bir_sfc_imp_notification_standard(void* unused) {
 extern "C" uint64_t bir_sfc_generic_stub() {
     return 0u;
 }
+
+// ---- Foundation URLResourceValues / URL file helpers ----
+extern "C" void sfc_urlres_init_helper(void* out) {
+    if (out) std::memset(out, 0, 16u);
+}
+extern "C" void sfc_urlres_set_backup_helper(void*, uint64_t) {}
+extern "C" void sfc_url_file_path_helper(void* out, uint64_t a, uint64_t b) {
+    SwiftStringABI swift_str{a, reinterpret_cast<void*>(static_cast<uintptr_t>(b))};
+    void* ns_str = swift_string_to_nsstring(swift_str);
+    bir_diag_log(BIR_DIAG_INFO, "url", "fileURLWithPath a=%llx b=%p ns=%s",
+                 (unsigned long long)a, reinterpret_cast<void*>(static_cast<uintptr_t>(b)),
+                 ns_str ? nsstring_to_cstr(ns_str) : "(null)");
+    void* url = ns_str ? foundation_url_from_string(ns_str) : nullptr;
+    if (url) track_nsurl(url);
+    if (out) {
+        auto* box = static_cast<SwiftValueBoxABI*>(out);
+        box->storage = url;
+        box->aux = 0u;
+    }
+}
+extern "C" uint64_t sfc_url_set_resources_helper(void*) { return 0u; }
+
+#if defined(__aarch64__)
+#if defined(__APPLE__)
+#define BIR_SFC_URL_ASM_SYM(x) "_" #x
+#else
+#define BIR_SFC_URL_ASM_SYM(x) #x
+#endif
+extern "C" __attribute__((naked)) void bir_sfc_imp_urlres_init() {
+    __asm__ volatile("mov x0, x8\n\tb " BIR_SFC_URL_ASM_SYM(sfc_urlres_init_helper) "\n\t");
+}
+extern "C" __attribute__((naked)) void bir_sfc_imp_urlres_set_backup() {
+    __asm__ volatile("mov x1, x0\n\tmov x0, x20\n\tb " BIR_SFC_URL_ASM_SYM(sfc_urlres_set_backup_helper) "\n\t");
+}
+extern "C" __attribute__((naked)) void bir_sfc_imp_url_file_path() {
+    __asm__ volatile("mov x2, x1\n\tmov x1, x0\n\tmov x0, x8\n\tb " BIR_SFC_URL_ASM_SYM(sfc_url_file_path_helper) "\n\t");
+}
+extern "C" __attribute__((naked)) uint64_t bir_sfc_imp_url_set_resources() {
+    __asm__ volatile("mov x0, x20\n\tb " BIR_SFC_URL_ASM_SYM(sfc_url_set_resources_helper) "\n\t");
+}
+#else
+extern "C" SwiftStringABI bir_sfc_imp_url_path(void* self20, void* a0, void* a1) {
+    return bir_sfc_bridge_url_path(self20, a0, a1);
+}
+extern "C" void bir_sfc_imp_urlres_init(void* out) { sfc_urlres_init_helper(out); }
+extern "C" void bir_sfc_imp_urlres_set_backup(void*, uint64_t) {}
+extern "C" void bir_sfc_imp_url_file_path(void* out, uint64_t a, uint64_t b) { sfc_url_file_path_helper(out, a, b); }
+extern "C" uint64_t bir_sfc_imp_url_set_resources(void* self) { return sfc_url_set_resources_helper(self); }
+#endif
+
+extern "C" void* bir_runtime_make_error_object();
+extern "C" void sfc_data_contents_impl(void* url_arg, uint64_t options,
+                                       uint64_t* out_a, uint64_t* out_b,
+                                       void** out_err) {
+    (void)options;
+    if (out_a) *out_a = 0u;
+    if (out_b) *out_b = 0u;
+    if (out_err) *out_err = nullptr;
+    ensure_foundation_runtime();
+    uint64_t w0 = 0, w1 = 0;
+    if (url_arg) {
+        std::memcpy(&w0, url_arg, 8u);
+        std::memcpy(&w1, static_cast<const uint8_t*>(url_arg) + 8u, 8u);
+    }
+    void* nsurl = nullptr;
+    if (url_arg && g_known_nsurl.count(url_arg)) nsurl = url_arg;
+    else if (w0) {
+        const void* c = reinterpret_cast<const void*>(static_cast<uintptr_t>(w0));
+        if (g_known_nsurl.count(c) || bir_objc_lookup_imp(const_cast<void*>(c), "path"))
+            nsurl = const_cast<void*>(c);
+    }
+    if (!nsurl && url_arg && bir_objc_lookup_imp(url_arg, "path")) nsurl = url_arg;
+    std::string guest_path;
+    if (nsurl) {
+        void* imp = bir_objc_lookup_imp(nsurl, "path");
+        if (imp) {
+            auto fn = reinterpret_cast<void* (*)(void*, const char*)>(imp);
+            void* ns_path = fn(nsurl, "path");
+            if (ns_path) guest_path = nsstring_to_cstr(ns_path);
+        }
+    }
+    bir_diag_log(BIR_DIAG_INFO, "dataio", "contentsOf url_arg=%p w0=%llx w1=%llx path=%s",
+                 url_arg, (unsigned long long)w0, (unsigned long long)w1,
+                 guest_path.empty() ? "(none)" : guest_path.c_str());
+    std::string host_path;
+    if (guest_path.empty() || !translate_darwin_path(guest_path.c_str(), host_path)) {
+        if (out_err) *out_err = bir_runtime_make_error_object();
+        return;
+    }
+    FILE* f = std::fopen(host_path.c_str(), "rb");
+    if (!f) {
+        bir_diag_log(BIR_DIAG_WARN, "dataio", "open failed host=%s", host_path.c_str());
+        if (out_err) *out_err = bir_runtime_make_error_object();
+        return;
+    }
+    std::vector<uint8_t> bytes;
+    uint8_t buf[4096];
+    for (;;) {
+        size_t n = std::fread(buf, 1u, sizeof(buf), f);
+        if (n) bytes.insert(bytes.end(), buf, buf + n);
+        if (n < sizeof(buf)) {
+            if (std::ferror(f)) {
+                std::fclose(f);
+                if (out_err) *out_err = bir_runtime_make_error_object();
+                return;
+            }
+            break;
+        }
+    }
+    std::fclose(f);
+    void* nsdata = swift_foundation_data_create(bytes.empty() ? nullptr : bytes.data(), bytes.size());
+    SwiftValueBoxABI box = swift_data_from_nsdata(nsdata);
+    if (out_a) *out_a = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(box.storage));
+    if (out_b) *out_b = box.aux;
+    bir_diag_log(BIR_DIAG_INFO, "dataio", "read ok path=%s bytes=%zu", guest_path.c_str(), bytes.size());
+}
+
+#if defined(__aarch64__)
+extern "C" __attribute__((naked)) void bir_sfc_imp_data_contents_of() {
+    __asm__ volatile(
+        "stp x29, x30, [sp, #-48]!\n\t"
+        "mov x29, sp\n\t"
+        "add x2, sp, #16\n\t"
+        "add x3, sp, #24\n\t"
+        "add x4, sp, #32\n\t"
+        "str xzr, [x4]\n\t"
+        "bl " BIR_SFC_URL_ASM_SYM(sfc_data_contents_impl) "\n\t"
+        "ldr x21, [sp, #32]\n\t"
+        "ldp x0, x1, [sp, #16]\n\t"
+        "ldp x29, x30, [sp], #48\n\t"
+        "ret\n\t");
+}
+#else
+extern "C" SwiftValueBoxABI bir_sfc_imp_data_contents_of(void* url_arg, uint64_t options) {
+    uint64_t a = 0, b = 0; void* err = nullptr;
+    sfc_data_contents_impl(url_arg, options, &a, &b, &err);
+    return SwiftValueBoxABI{reinterpret_cast<void*>(static_cast<uintptr_t>(a)), b};
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // 裸汇编 trampoline：把 (x20, x0, x1) 规整为 (self20, arg0, arg1) 后尾调用桥接
@@ -1018,8 +1547,11 @@ BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_data_count, bir_sfc_bridge_data_count)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_data_empty, bir_sfc_bridge_data_empty)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_data_init_empty, bir_sfc_bridge_data_init_empty)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_data_init_bytes, bir_sfc_bridge_data_init_bytes)
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_string_replacing_occurrences, bir_sfc_bridge_string_replacing_occurrences)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_url_init_string, bir_sfc_bridge_url_init_string)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_url_abs_string, bir_sfc_bridge_url_abs_string)
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_url_path, bir_sfc_bridge_url_path)
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_locale_region_code, bir_sfc_bridge_locale_region_code)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_date_now, bir_sfc_bridge_date_now)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_date_unix_get, bir_sfc_bridge_date_unix_get)
 BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_date_ref_get, bir_sfc_bridge_date_ref_get)
@@ -1031,11 +1563,56 @@ extern "C" __attribute__((naked)) void bir_sfc_imp_date_unix_init() {
         "fmov x0, d0\n\t"
         "b " BIR_SFC_ASM_SYM(bir_sfc_bridge_date_unix_init) "\n\t");
 }
+extern "C" __attribute__((naked)) void bir_sfc_imp_locale_current() {
+    __asm__ volatile(
+        "mov x0, x8\n\t"
+        "b " BIR_SFC_ASM_SYM(sfc_locale_current_helper) "\n\t");
+}
+
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_ds_init_bytes, bir_ds_init_bytes)
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_ds_init_len, bir_ds_init_len)
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_ds_bytes_getter, bir_ds_bytes_getter)
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_ds_length_getter, bir_ds_length_getter)
+BIR_SFC_DEFINE_TRAMPOLINE(bir_sfc_imp_ds_offset_getter, bir_ds_offset_getter)
+
+extern "C" __attribute__((naked)) void bir_sfc_imp_ds_init_full() {
+    __asm__ volatile(
+        "mov x6, x5\n\t"
+        "mov x5, x4\n\t"
+        "mov x4, x3\n\t"
+        "mov x3, x2\n\t"
+        "mov x2, x1\n\t"
+        "mov x1, x0\n\t"
+        "mov x0, x20\n\t"
+        "b " BIR_SFC_ASM_SYM(bir_ds_init_full) "\n\t");
+}
+
+extern "C" __attribute__((naked)) void bir_sfc_imp_ds_copy_bytes() {
+    __asm__ volatile(
+        "mov x3, x2\n\t"
+        "mov x2, x1\n\t"
+        "mov x1, x0\n\t"
+        "mov x0, x20\n\t"
+        "b " BIR_SFC_ASM_SYM(bir_ds_copy_bytes) "\n\t");
+}
+
+extern "C" __attribute__((naked)) void bir_sfc_imp_ds_replace_bytes() {
+    __asm__ volatile(
+        "mov x4, x3\n\t"
+        "mov x3, x2\n\t"
+        "mov x2, x1\n\t"
+        "mov x1, x0\n\t"
+        "mov x0, x20\n\t"
+        "b " BIR_SFC_ASM_SYM(bir_ds_replace_bytes) "\n\t");
+}
 
 #undef BIR_SFC_DEFINE_TRAMPOLINE
 #undef BIR_SFC_ASM_SYM
 #else
 // 非 ARM64 主机（本地单测/交叉编译兜底）：C 风格包装
+extern "C" SwiftStringABI bir_sfc_imp_string_replacing_occurrences(void* self_ptr, void* of_ptr, void* with_ptr) {
+    return bir_sfc_bridge_string_replacing_occurrences(self_ptr, of_ptr, with_ptr);
+}
 extern "C" void bir_sfc_imp_send(void* self, void* value) {
     bir_sfc_bridge_send(nullptr, self, value);
 }
@@ -1069,6 +1646,10 @@ extern "C" SwiftValueBoxABI bir_sfc_imp_url_init_string(SwiftStringABI s) {
 extern "C" SwiftStringABI bir_sfc_imp_url_abs_string(void* url) {
     return bir_sfc_bridge_url_abs_string(nullptr, url, nullptr);
 }
+extern "C" void bir_sfc_imp_locale_current(void* out) { sfc_locale_current_helper(out); }
+extern "C" SwiftStringABI bir_sfc_imp_locale_region_code(void* self20) {
+    return bir_sfc_bridge_locale_region_code(self20, nullptr, nullptr);
+}
 extern "C" uint64_t bir_sfc_imp_date_now() {
     return bir_sfc_bridge_date_now(nullptr, nullptr, nullptr);
 }
@@ -1090,6 +1671,11 @@ extern "C" SwiftStringABI bir_sfc_imp_uuid_string(void* src) {
 #endif
 
 } // namespace bir
+
+extern "C" int bir_synthetic_descriptor_layout(const void* p, size_t* size,
+                                               size_t* stride, size_t* align, int* extra) {
+    return bir::synthetic_descriptor_layout_lookup(p, size, stride, align, extra) ? 1 : 0;
+}
 
 // ===========================================================================
 // 符号解析器：$s7Combine... / $s10Foundation...
@@ -1121,7 +1707,118 @@ void* resolve_combine_symbol(const std::string& s) {
     return nullptr;
 }
 
+struct SfcNSNumberObj {
+    ObjcObject hdr;
+    double     val;
+};
+
+void* bir_sfc_imp_nsnumber_bool_init(int64_t v) {
+    ensure_foundation_runtime();
+    ObjcClass* cls = lookup_class_raw("NSNumber");
+    if (!cls) return nullptr;
+    auto* n = new SfcNSNumberObj();
+    n->hdr.isa = cls;
+    n->val = v ? 1.0 : 0.0;
+    return n;
+}
+
+void* bir_sfc_make_nsnumber_double(double v) {
+    ensure_foundation_runtime();
+    ObjcClass* cls = lookup_class_raw("NSNumber");
+    if (!cls) return nullptr;
+    if (void* imp = bir_objc_lookup_imp(cls, "numberWithDouble:")) {
+        return reinterpret_cast<void* (*)(void*, const char*, double)>(imp)(
+            cls, "numberWithDouble:", v);
+    }
+    auto* n = new SfcNSNumberObj();
+    n->hdr.isa = cls;
+    n->val = v;
+    return n;
+}
+
+void* bir_sfc_imp_int_bridge_to_objc(int64_t v) {
+    return bir_sfc_make_nsnumber_double(static_cast<double>(v));
+}
+void* bir_sfc_imp_uint_bridge_to_objc(uint64_t v) {
+    return bir_sfc_make_nsnumber_double(static_cast<double>(v));
+}
+void* bir_sfc_imp_float_bridge_to_objc(float v) {
+    return bir_sfc_make_nsnumber_double(static_cast<double>(v));
+}
+void* bir_sfc_imp_double_bridge_to_objc(double v) {
+    return bir_sfc_make_nsnumber_double(v);
+}
+void* bir_sfc_imp_bool_bridge_to_objc(uint64_t v) {
+    return bir_sfc_make_nsnumber_double(v ? 1.0 : 0.0);
+}
+
+struct SfcNotification48 { uint64_t w[6]; };
+struct SfcAnyOpt32 { uint64_t w[4]; };
+
+SfcNotification48 sfc_imp_notification_bridge(void* ns_notif) {
+    SfcNotification48 out{{0,0,0,0,0,0}};
+    if (!ns_notif) return out;
+    // 读取 NSNotification 的 name/object/userInfo；object/userInfo 暂以 nil 呈现，
+    // 避免构造不完整的 Swift Any 元数据。
+    if (void* imp = bir_objc_lookup_imp(ns_notif, "name")) {
+        auto fn = reinterpret_cast<void* (*)(void*, const char*)>(imp);
+        void* name = fn(ns_notif, "name");
+        out.w[0] = reinterpret_cast<uint64_t>(name);
+    }
+    return out;
+}
+SfcAnyOpt32 sfc_imp_notification_object() {
+    uintptr_t self_ptr = 0;
+    __asm__ volatile("mov %0, x20" : "=r"(self_ptr));
+    SfcAnyOpt32 out{{0,0,0,0}};
+    if (self_ptr) {
+        memcpy(out.w, reinterpret_cast<const void*>(self_ptr + 8u), 32u);
+    }
+    return out;
+}
+void* sfc_imp_notification_userinfo() {
+    uintptr_t self_ptr = 0;
+    __asm__ volatile("mov %0, x20" : "=r"(self_ptr));
+    if (!self_ptr) return nullptr;
+    uint64_t v = 0;
+    memcpy(&v, reinterpret_cast<const void*>(self_ptr + 40u), 8u);
+    return reinterpret_cast<void*>(v);
+}
+
 void* resolve_foundation_concrete(const std::string& s) {
+    if (s.find("10Foundation12NotificationV36_unconditionallyBridgeFromObjectiveCyACSo14NSNotificationCSgFZ") != std::string::npos) {
+        return reinterpret_cast<void*>(&sfc_imp_notification_bridge);
+    }
+    if (s.find("10Foundation12NotificationV6objectypSgvg") != std::string::npos) {
+        return reinterpret_cast<void*>(&sfc_imp_notification_object);
+    }
+    if (s.find("10Foundation12NotificationV8userInfoSDys11AnyHashableVypGSgvg") != std::string::npos) {
+        return reinterpret_cast<void*>(&sfc_imp_notification_userinfo);
+    }
+    if (s.find("So8NSNumberC10FoundationE14booleanLiteral") != std::string::npos) {
+        return reinterpret_cast<void*>(bir_sfc_imp_nsnumber_bool_init);
+    }
+    if (contains(s.c_str(), "19_bridgeToObjectiveCSo8NSNumberC")) {
+        if (contains(s.c_str(), "Si10Foundation") || contains(s.c_str(), "s4Int8V") ||
+            contains(s.c_str(), "s5Int16V") || contains(s.c_str(), "s5Int32V") ||
+            contains(s.c_str(), "s5Int64V")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_int_bridge_to_objc);
+        }
+        if (contains(s.c_str(), "Su10Foundation") || contains(s.c_str(), "s5UInt8V") ||
+            contains(s.c_str(), "s6UInt16V") || contains(s.c_str(), "s6UInt32V") ||
+            contains(s.c_str(), "s6UInt64V")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_uint_bridge_to_objc);
+        }
+        if (contains(s.c_str(), "Sf10Foundation")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_float_bridge_to_objc);
+        }
+        if (contains(s.c_str(), "Sd10Foundation")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_double_bridge_to_objc);
+        }
+        if (contains(s.c_str(), "Sb10Foundation")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_bool_bridge_to_objc);
+        }
+    }
     // ---- URL ----
     if (contains(s.c_str(), "10Foundation3URLV")) {
         if (ends_with(s, "14absoluteStringSSvg")) {
@@ -1129,6 +1826,102 @@ void* resolve_foundation_concrete(const std::string& s) {
         }
         if (contains(s.c_str(), "3URLV6string") && is_combine_init_suffix(s)) {
             return reinterpret_cast<void*>(bir_sfc_imp_url_init_string);
+        }
+        if (contains(s.c_str(), "3URLV15fileURLWithPath")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_url_file_path);
+        }
+        if (ends_with(s, "3URLV4pathSSvg")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_url_path);
+        }
+        if (contains(s.c_str(), "3URLV17setResourceValues")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_url_set_resources);
+        }
+    }
+
+    // ---- Locale ----
+    if (contains(s.c_str(), "6LocaleV7current")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_locale_current);
+    }
+    if (contains(s.c_str(), "6LocaleV10regionCode")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_locale_region_code);
+    }
+    if (contains(s.c_str(), "SD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryC")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_dict_bridge_to_objc);
+    }
+    if (contains(s.c_str(), "26_forceBridgeFromObjectiveC_6result")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_force_bridge_dict);
+    }
+    if (contains(s.c_str(), "6LocaleV16decimalSeparatorSSSgvg")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_locale_decimal_separator);
+    }
+    if (contains(s.c_str(), "6LocaleV17groupingSeparatorSSSgvg")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_locale_grouping_separator);
+    }
+    if (contains(s.c_str(), "Sy10FoundationE8contains")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_string_contains_false);
+    }
+    if (contains(s.c_str(), "6LocaleV19_bridgeToObjectiveCSo8NSLocaleC")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_locale_bridge_to_objc);
+    }
+    if (contains(s.c_str(), "8TimeZoneV7currentACvgZ")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_timezone_current);
+    }
+    if (contains(s.c_str(), "8TimeZoneV19_bridgeToObjectiveC")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_timezone_bridge_to_objc);
+    }
+
+    // ---- Foundation NSError bridging ----
+    if (contains(s.c_str(), "22_convertNSErrorToError")) {
+        return reinterpret_cast<void*>(bir_sfc_bridge_convert_nserror_to_error);
+    }
+
+    // ---- String extension in Foundation ----
+    if (contains(s.c_str(), "replacingOccurrences2of4with")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_string_replacing_occurrences);
+    }
+
+    // ---- URLResourceValues ----
+    if (contains(s.c_str(), "17URLResourceValuesV")) {
+        if (ends_with(s, "VACycfC") || ends_with(s, "VACycfc")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_urlres_init);
+        }
+        if (contains(s.c_str(), "isExcludedFromBackup") && ends_with(s, "vs")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_urlres_set_backup);
+        }
+    }
+
+    if (contains(s.c_str(), "10Foundation4DataV15_RepresentationO")) {
+        if (contains(s.c_str(), "init") || contains(s.c_str(), "cfC") || contains(s.c_str(), "cfc")) {
+            return reinterpret_cast<void*>(&bir_ds_make_data_from_buffer);
+        }
+    }
+
+    // ---- __DataStorage (Foundation Data backing) ----
+    if (contains(s.c_str(), "10Foundation13__DataStorageC")) {
+        if (contains(s.c_str(), "5bytes6length4copy11deallocator6offset")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_init_full);
+        }
+        if (contains(s.c_str(), "5bytes6lengthACSVSg_Sit") ||
+            contains(s.c_str(), "5bytes6lengthACSV_Sit")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_init_bytes);
+        }
+        if (contains(s.c_str(), "6lengthACSi_tcfc")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_init_len);
+        }
+        if (ends_with(s, "6_bytesSvSgvg")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_bytes_getter);
+        }
+        if (ends_with(s, "7_lengthSivg")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_length_getter);
+        }
+        if (ends_with(s, "7_offsetSivg")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_offset_getter);
+        }
+        if (contains(s.c_str(), "9copyBytes2to4from")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_copy_bytes);
+        }
+        if (contains(s.c_str(), "12replaceBytes2in4with6length")) {
+            return reinterpret_cast<void*>(&bir_sfc_imp_ds_replace_bytes);
         }
     }
 
@@ -1138,6 +1931,9 @@ void* resolve_foundation_concrete(const std::string& s) {
         if (ends_with(s, "4DataV7isEmptySbvg")) return reinterpret_cast<void*>(bir_sfc_imp_data_empty);
         if (ends_with(s, "4DataVACycfC") || ends_with(s, "4DataVACycfc")) {
             return reinterpret_cast<void*>(bir_sfc_imp_data_init_empty);
+        }
+        if (contains(s.c_str(), "4DataV36_unconditionallyBridgeFromObjectiveC")) {
+            return reinterpret_cast<void*>(bir_sfc_imp_data_bridge_from_nsdata);
         }
         if (contains(s.c_str(), "4DataV5bytes") && contains(s.c_str(), "5count") &&
             is_combine_init_suffix(s)) {
@@ -1169,6 +1965,10 @@ void* resolve_foundation_concrete(const std::string& s) {
         if (ends_with(s, "4UUIDV10uuidStringSSvg")) {
             return reinterpret_cast<void*>(bir_sfc_imp_uuid_string);
         }
+    }
+
+    if (contains(s.c_str(), "10Foundation4DataV10contentsOf7options")) {
+        return reinterpret_cast<void*>(bir_sfc_imp_data_contents_of);
     }
 
     // ---- JSONEncoder / JSONDecoder ----
@@ -1205,6 +2005,7 @@ void* resolve_foundation_concrete(const std::string& s) {
 bool is_listed_foundation_overlay(const std::string& s) {
     return contains(s.c_str(), "4DataV") ||
            contains(s.c_str(), "3URLV") ||
+           contains(s.c_str(), "17URLResourceValuesV") ||
            contains(s.c_str(), "4DateV") ||
            contains(s.c_str(), "4UUIDV") ||
            contains(s.c_str(), "JSONEncoder") ||
@@ -1215,13 +2016,24 @@ bool is_listed_foundation_overlay(const std::string& s) {
 
 } // namespace
 
+extern "C" __attribute__((naked)) void bir_sfc_imp_stringprotocol_range_nil() {
+    __asm__ volatile("mov x0, #0\n\t"
+                     "mov x1, #0\n\t"
+                     "mov x2, #1\n\t"
+                     "ret\n\t");
+}
+
 extern "C" void* bir_resolve_swift_foundation_combine_symbol(const char* sym) {
     if (!sym || sym[0] == '\0') return nullptr;
     const char* s = sym;
     if (s[0] == '_') ++s;
+    if (std::strstr(s, "$sSy10FoundationE5range2of7options") != nullptr) {
+        return reinterpret_cast<void*>(bir_sfc_imp_stringprotocol_range_nil);
+    }
 
     const bool is_combine = std::strncmp(s, "$s7Combine", 10u) == 0;
-    const bool is_foundation = std::strncmp(s, "$s10Foundation", 14u) == 0;
+    const bool is_foundation = (std::strncmp(s, "$s10Foundation", 14u) == 0) ||
+                               (std::strstr(s, "10Foundation") != nullptr);
     if (!is_combine && !is_foundation) return nullptr;
 
     const std::string name(s);

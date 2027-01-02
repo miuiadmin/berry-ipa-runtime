@@ -3,7 +3,9 @@
 // 计数缩放 ARC / Weak / Unowned、泛型/不透明/关联/函数/元组 Metadata、动态类型转换、
 // 单/多负载 Enum 布局与标签编解码、KeyPath、Continuation/Coroutine/Task 并发运行时与 CSPRNG。
 #include "bir/diag.h"
+#include "bir/low_alloc.h"
 #include "bir/objc.h"
+#include "bir/swift_value_refcount.h"
 
 #include <fcntl.h>
 #include <limits.h>
@@ -15,6 +17,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -22,8 +25,22 @@
 #include <unordered_set>
 #include <vector>
 
+extern "C" const void* bir_get_generic_metadata_for_desc(const void* description);
+extern "C" const char* bir_debug_class_name_for_isa(const void* isa);
+extern "C" int bir_synthetic_descriptor_layout(const void* p, size_t* size,
+                                               size_t* stride, size_t* align, int* extra);
+extern "C" int bir_stdlib_descriptor_layout(const void* desc, size_t* size,
+                                            size_t* stride, size_t* align, int* extra);
+extern "C" void bir_collect_class_vtable_export(const void* desc, uintptr_t* out, size_t count);
+
 namespace bir {
+void* bir_tuple_metadata_for_runtime_full(size_t num_elements, const void* const* elements);
+extern "C" const void* bir_make_optional_metadata(const void* element_meta);
 namespace {
+const void* rt_swift_getTypeByMangledNameInContext(const char* type_name_start,
+                                                   size_t type_name_length,
+                                                   const void* context,
+                                                   const void* const* generic_args);
 
 // ============================================================================
 // 第一部分：Swift 5/6 ARM64 核心对象布局与安全辅助原语
@@ -59,6 +76,7 @@ static_assert(sizeof(SwiftUnownedReference) == sizeof(void*),
 constexpr uintptr_t kMetadataKindClass            = 0x000u;
 constexpr uintptr_t kMetadataKindStruct           = 0x200u;
 constexpr uintptr_t kMetadataKindEnum             = 0x201u;
+constexpr uintptr_t kMetadataKindOptional         = 0x202u;
 constexpr uintptr_t kMetadataKindOpaque           = 0x300u;
 constexpr uintptr_t kMetadataKindTuple            = 0x301u;
 constexpr uintptr_t kMetadataKindFunction         = 0x302u;
@@ -146,6 +164,10 @@ struct alignas(16) SwiftValueWitnessTable {
     uint32_t (*get_enum_tag_single_payload)(const void*, uint32_t, const void*);
     void     (*store_enum_tag_single_payload)(void*, uint32_t, uint32_t, const void*);
     SwiftTypeLayout layout;
+    // Swift ABI 在 layout 之后还有 3 个 enum 相关 witness：
+    uint32_t (*get_enum_tag)(const void*, const void*);
+    void     (*destructive_project_enum_data)(void*, const void*);
+    void     (*destructive_inject_enum_tag)(void*, uint32_t, const void*);
 };
 
 struct alignas(16) SwiftFullMetadata {
@@ -250,6 +272,7 @@ std::mutex                                          g_full_meta_mu;
 std::unordered_set<const void*>                     g_managed_metadata;
 std::unordered_map<const void*, const void*>        g_class_superclass;
 std::unordered_map<const void*, SwiftFullMetadata*> g_singleton_metadata;
+std::unordered_map<const void*, const void*> g_singleton_class_metadata_ptrs;
 std::unordered_map<const void*, const void*>        g_metatype_metadata;
 std::unordered_map<std::string, const void*>        g_opaque_metadata;
 std::unordered_map<std::string, const void*>        g_opaque_conformances;
@@ -292,12 +315,17 @@ thread_local void*                                   g_tls_executor_id = nullptr
 
 inline bool is_valid_user_ptr(const void* p) {
     const uintptr_t addr = reinterpret_cast<uintptr_t>(p);
-    return addr >= 0x10000u && (addr & (1ull << 63)) == 0u;
+    if (addr < 0x10000u) return false;
+    if ((addr & (1ull << 63)) == 0u) return true;
+    // Android scudo 堆指针带 top-byte 0xB4（bit63 置位），属于合法对象指针。
+    return (addr >> 56) == 0xB4u && (addr & 0x7u) == 0u;
 }
 
 inline bool is_tagged_or_null(const void* p) {
     const uintptr_t bits = reinterpret_cast<uintptr_t>(p);
-    return bits == 0u || (bits & (1ull << 63)) != 0u || (bits & 0x7u) != 0u;
+    if (bits == 0u) return true;
+    if ((bits >> 56) == 0xB4u) return (bits & 0x7u) != 0u;
+    return (bits & (1ull << 63)) != 0u || (bits & 0x7u) != 0u;
 }
 
 inline bool is_static_singleton(const void* p) {
@@ -337,6 +365,161 @@ size_t sanitize_element_align_from_flags(uint32_t flags) {
 void append_raw_u64(std::string& out, uint64_t v) {
     out.append(reinterpret_cast<const char*>(&v), sizeof(v));
 }
+
+#if defined(__ANDROID__) || defined(__linux__)
+bool pointer_readable(const void* p) {
+    if (!p) return false;
+    uintptr_t a = reinterpret_cast<uintptr_t>(p);
+    if ((a >> 56) != 0u) a &= 0x00FFFFFFFFFFFFFFull;
+    if (a < 0x1000u) return false;
+    struct Range { uintptr_t lo, hi; };
+    static std::mutex mu;
+    static std::vector<Range> ranges;
+    static bool loaded = false;
+    auto contains = [&a](const std::vector<Range>& rs) {
+        for (const auto& r : rs) {
+            if (a >= r.lo && a < r.hi) return true;
+        }
+        return false;
+    };
+    for (;;) {
+        bool need_reload = false;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (!loaded) {
+                loaded = true;
+                FILE* f = fopen("/proc/self/maps", "r");
+                if (f) {
+                    char line[512];
+                    while (fgets(line, sizeof(line), f)) {
+                        unsigned long lo = 0, hi = 0;
+                        char perms[8] = {};
+                        if (sscanf(line, "%lx-%lx %7s", &lo, &hi, perms) == 3 && perms[0] == 'r') {
+                            ranges.push_back({static_cast<uintptr_t>(lo), static_cast<uintptr_t>(hi)});
+                        }
+                    }
+                    fclose(f);
+                }
+            }
+            if (contains(ranges)) return true;
+            need_reload = true;
+        }
+        if (!need_reload) break;
+        // 映射可能在上次缓存后新增（如 scudo 堆区）：刷新一次再判断
+        std::vector<Range> fresh;
+        FILE* f = fopen("/proc/self/maps", "r");
+        if (f) {
+            char line[512];
+            while (fgets(line, sizeof(line), f)) {
+                unsigned long lo = 0, hi = 0;
+                char perms[8] = {};
+                if (sscanf(line, "%lx-%lx %7s", &lo, &hi, perms) == 3 && perms[0] == 'r') {
+                    fresh.push_back({static_cast<uintptr_t>(lo), static_cast<uintptr_t>(hi)});
+                }
+            }
+            fclose(f);
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            ranges.swap(fresh);
+        }
+        std::lock_guard<std::mutex> lk(mu);
+        if (contains(ranges)) return true;
+        break;
+    }
+    return false;
+}
+
+#else
+bool pointer_readable(const void* p) {
+    return p != nullptr && reinterpret_cast<uintptr_t>(p) >= 0x1000u;
+}
+#endif
+
+// 静态 Swift 值类型元数据索引（struct/enum）：从已映射 __DATA,__const 节中扫描
+// kind+descriptor 记录，避免对非泛型值类型重新推导布局而与编译器静态 VWT 不一致。
+struct StaticMetaSectionRange {
+    uintptr_t start;
+    size_t    size;
+};
+std::mutex g_static_meta_sections_mu;
+std::vector<StaticMetaSectionRange> g_static_meta_sections;
+std::unordered_map<const void*, const void*> g_static_desc_to_meta;
+bool g_static_meta_scanned = false;
+
+const void* static_value_metadata_for_descriptor_locked(const void* descriptor) {
+    if (!descriptor) return nullptr;
+    if (!g_static_meta_scanned) {
+        for (const auto& r : g_static_meta_sections) {
+            if (!r.start || r.size < 24u) continue;
+            uintptr_t a = (r.start + 7u) & ~static_cast<uintptr_t>(7u);
+            const uintptr_t end = r.start + r.size;
+            for (; a + 16u <= end; a += 8u) {
+                uint64_t kind = 0u;
+                memcpy(&kind, reinterpret_cast<const void*>(a), sizeof(kind));
+                if (kind != kMetadataKindStruct && kind != kMetadataKindEnum) continue;
+                uintptr_t desc = 0u;
+                memcpy(&desc, reinterpret_cast<const void*>(a + 8u), sizeof(desc));
+                if (!desc || !bir_diag_is_module_address(reinterpret_cast<const void*>(desc))) continue;
+                if (!pointer_readable(reinterpret_cast<const void*>(desc + 0x1cu))) continue;
+                uint32_t df = 0u;
+                memcpy(&df, reinterpret_cast<const void*>(desc), sizeof(df));
+                const uint32_t dk = df & 0x1Fu;
+                if (dk != 0x11u && dk != 0x12u) continue;
+                uintptr_t vwt = 0u;
+                memcpy(&vwt, reinterpret_cast<const void*>(a - 8u), sizeof(vwt));
+                if (vwt < 0x10000u || !pointer_readable(reinterpret_cast<const void*>(vwt + 0x58u))) continue;
+                uint64_t vsize = 0u, vstride = 0u;
+                memcpy(&vsize, reinterpret_cast<const void*>(vwt + 0x40u), sizeof(vsize));
+                memcpy(&vstride, reinterpret_cast<const void*>(vwt + 0x48u), sizeof(vstride));
+                if (vsize > 65536u || vstride < vsize || vstride > 131072u) continue;
+                g_static_desc_to_meta[reinterpret_cast<const void*>(desc)] = reinterpret_cast<const void*>(a);
+            }
+        }
+        g_static_meta_scanned = true;
+    }
+    auto it = g_static_desc_to_meta.find(descriptor);
+    return (it == g_static_desc_to_meta.end()) ? nullptr : it->second;
+}
+
+const void* static_value_metadata_for_descriptor(const void* descriptor) {
+    if (!descriptor) return nullptr;
+    std::lock_guard<std::mutex> lk(g_static_meta_sections_mu);
+    return static_value_metadata_for_descriptor_locked(descriptor);
+}
+
+extern "C" void bir_register_static_metadata_section(uintptr_t start, size_t size) {
+    if (!start || size < 16u) return;
+    std::lock_guard<std::mutex> lk(g_static_meta_sections_mu);
+    for (const auto& r : g_static_meta_sections) {
+        if (r.start == start && r.size == size) return;
+    }
+    g_static_meta_sections.push_back({start, size});
+    g_static_meta_scanned = false;
+}
+
+bool static_vwt_layout_for_descriptor(const void* descriptor, size_t& osz, size_t& oal, bool& extra) {
+    const void* sm = static_value_metadata_for_descriptor(descriptor);
+    if (!sm) return false;
+    const uintptr_t* vwt = reinterpret_cast<const uintptr_t* const*>(sm)[-1];
+    if (!vwt || !pointer_readable(vwt)) return false;
+    const uint8_t* vb = reinterpret_cast<const uint8_t*>(vwt);
+    uint64_t vsize = 0u, vstride = 0u;
+    uint32_t vflags = 0u, vextra = 0u;
+    memcpy(&vsize, vb + 0x40u, sizeof(vsize));
+    memcpy(&vstride, vb + 0x48u, sizeof(vstride));
+    memcpy(&vflags, vb + 0x50u, sizeof(vflags));
+    memcpy(&vextra, vb + 0x54u, sizeof(vextra));
+    if (vsize == 0u || vsize > 65536u) return false;
+    size_t al = static_cast<size_t>(vflags & 0xFFu) + 1u;
+    if (al == 0u || (al & (al - 1u)) != 0u || al > 64u) al = 8u;
+    osz = static_cast<size_t>(vsize);
+    oal = al;
+    extra = (vextra != 0u);
+    return true;
+}
+
+
 
 const SwiftValueWitnessTable* try_get_vwt(const void* meta) {
     if (!is_valid_user_ptr(meta)) return nullptr;
@@ -401,39 +584,168 @@ size_t vwt_size_of(const void* meta) {
 }
 
 void vwt_noop_destroy(void*, const void*) {}
+void vwt_destroy(void* value, const void* meta) {
+    if (!value || !meta) return;
+    swift_refcount::release_value(value, meta);
+}
+
+static void* vwt_copy_buffer_init(void* dest, void* src, const void* meta) {
+    if (!dest || !src || !meta) return dest;
+    const auto* vwt = reinterpret_cast<const SwiftValueWitnessTable* const*>(meta)[-1];
+    if (!vwt) return dest;
+    if ((vwt->layout.flags & 0x20000u) != 0u) {
+        void* box = *reinterpret_cast<void**>(src);
+        if (box) {
+            __atomic_fetch_add(reinterpret_cast<long*>(static_cast<uint8_t*>(box) + 8u), 1L, __ATOMIC_RELAXED);
+        }
+        *reinterpret_cast<void**>(dest) = box;
+        return box ? static_cast<uint8_t*>(box) + 16u : dest;
+    }
+    const size_t sz = vwt->layout.size;
+    if (sz > 0u) memcpy(dest, src, sz);
+    swift_refcount::retain_value(dest, meta);
+    return dest;
+}
 
 void* vwt_copy_init(void* dest, void* src, const void* meta) {
+    if (!dest || !src) return dest;
     const size_t sz = vwt_size_of(meta);
-    if (dest && src && sz > 0u) memcpy(dest, src, sz);
+    if (sz > 0u) memcpy(dest, src, sz);
+    if (meta) swift_refcount::retain_value(dest, meta);
     return dest;
 }
 
 void* vwt_copy_assign(void* dest, void* src, const void* meta) {
+    if (!dest || !src || dest == src) return dest;
     const size_t sz = vwt_size_of(meta);
-    if (dest && src && sz > 0u) memmove(dest, src, sz);
+    if (meta) swift_refcount::release_value(dest, meta);
+    if (sz > 0u) memcpy(dest, src, sz);
+    if (meta) swift_refcount::retain_value(dest, meta);
     return dest;
 }
 
-uint32_t vwt_get_tag_sp(const void*, uint32_t, const void*) { return 0u; }
-void     vwt_store_tag_sp(void*, uint32_t, uint32_t, const void*) {}
+void* vwt_copy_take(void* dest, void* src, const void* meta) {
+    if (dest && src) {
+        const size_t sz = vwt_size_of(meta);
+        if (sz > 0u && dest != src) memcpy(dest, src, sz);
+    }
+    return dest;
+}
+
+void* vwt_assign_take(void* dest, void* src, const void* meta) {
+    if (dest && src) {
+        const size_t sz = vwt_size_of(meta);
+        if (sz > 0u && dest != src) memmove(dest, src, sz);
+    }
+    return dest;
+}
+
+static void* fn_vwt_copy_log(char op, void* dest, void* src, const void* meta) {
+    unsigned long long v0 = 0, v1 = 0;
+    if (src) {
+        memcpy(&v0, src, 8);
+        memcpy(&v1, reinterpret_cast<const unsigned char*>(src) + 8, 8);
+    }
+    void* ra = __builtin_return_address(0);
+    bir_diag_log(BIR_DIAG_INFO, "fnvwt",
+                 "op=%c meta=%p dst=%p src=%p v0=%llx v1=%llx ra=%p",
+                 op, meta, dest, src, v0, v1, ra);
+    if (!dest || !src) return dest;
+    const size_t sz = vwt_size_of(meta);
+    if (dest == src) return dest;
+    if (op == 'A' && meta) swift_refcount::release_value(dest, meta);
+    if (sz > 0u) memcpy(dest, src, sz);
+    if (meta) swift_refcount::retain_value(dest, meta);
+    return dest;
+}
+static void* fn_vwt_init_copy(void* dest, void* src, const void* meta) {
+    return fn_vwt_copy_log('I', dest, src, meta);
+}
+static void* fn_vwt_assign_copy(void* dest, void* src, const void* meta) {
+    return fn_vwt_copy_log('A', dest, src, meta);
+}
+static void* fn_vwt_buffer_copy(void* dest, void* src, const void* meta) {
+    void* r = fn_vwt_copy_log('B', dest, src, meta);
+    return r;
+}
+
+uint32_t vwt_get_tag_sp(const void* value, uint32_t num_extra, const void* meta) {
+    if (!value || !meta) return 0u;
+    const uintptr_t kind = *reinterpret_cast<const uintptr_t*>(meta);
+    const void* vwt = reinterpret_cast<const void* const*>(meta)[-1];
+    if (!vwt) return 0u;
+    const SwiftTypeLayout* lay = reinterpret_cast<const SwiftTypeLayout*>(
+        static_cast<const uint8_t*>(vwt) + 0x40u);
+    const uint32_t ex = lay->extra_inhabitant_count;
+    const size_t sz = lay->size;
+    (void)num_extra;
+    // 单负载 Optional 用负载类型的额外居民检测 nil（对象/数组/字典/集合/存在类型等零值模式）
+    if (ex > 0u && (kind == kMetadataKindClass || kind == 0x302u || kind == 0x303u ||
+                    (kind == kMetadataKindStruct && sz == 8u))) {
+        uintptr_t v = 0u;
+        memcpy(&v, value, (sz < sizeof(v)) ? sz : sizeof(v));
+        return (v == 0u) ? 1u : 0u;
+    }
+    if (kind == kMetadataKindEnum && ex > 0u) {
+        const uintptr_t v = *reinterpret_cast<const uintptr_t*>(value);
+        if (v == 0xF000000000000007ull) return 1u;
+    }
+    return 0u;
+}
+void vwt_store_tag_sp(void* value, uint32_t tag, uint32_t num_extra, const void* meta) {
+    if (!value || !meta) return;
+    const uintptr_t kind = *reinterpret_cast<const uintptr_t*>(meta);
+    const void* vwt = reinterpret_cast<const void* const*>(meta)[-1];
+    if (!vwt) return;
+    const SwiftTypeLayout* lay = reinterpret_cast<const SwiftTypeLayout*>(
+        static_cast<const uint8_t*>(vwt) + 0x40u);
+    const uint32_t ex = lay->extra_inhabitant_count;
+    const size_t sz = lay->size;
+    (void)num_extra;
+    if (tag == 0u) {
+        if (ex == 0u && sz > 0u && sz <= 4096u) {
+            static_cast<uint8_t*>(value)[sz] = 0u;
+        }
+        return;
+    }
+    if (ex > 0u && (kind == kMetadataKindClass || kind == 0x302u || kind == 0x303u ||
+                    (kind == kMetadataKindStruct && sz == 8u))) {
+        const uint64_t v = static_cast<uint64_t>(tag - 1u);
+        memcpy(value, &v, (sz < sizeof(v)) ? sz : sizeof(v));
+    } else if (kind == kMetadataKindEnum && ex > 0u) {
+        if (tag == 1u) {
+            memset(value, 0, (sz <= 64u) ? sz : 64u);
+        } else {
+            const uint64_t nilpat = 0xF000000000000007ull;
+            memcpy(value, &nilpat, (sz < sizeof(nilpat)) ? sz : sizeof(nilpat));
+        }
+    }
+}
+
+uint32_t vwt_get_enum_tag_default(const void*, const void*) { return 0u; }
+void vwt_destructive_project_enum_data_default(void*, const void*) {}
+void vwt_destructive_inject_enum_tag_default(void*, uint32_t, const void*) {}
 
 void init_default_vwt(SwiftValueWitnessTable& vwt,
                       size_t size,
                       size_t stride,
                       uint32_t align_mask,
                       uint32_t extra_inhabitants = 0u) {
-    vwt.initialize_buffer_with_copy   = vwt_copy_init;
-    vwt.destroy                       = vwt_noop_destroy;
+    vwt.initialize_buffer_with_copy   = vwt_copy_buffer_init;
+    vwt.destroy                       = vwt_destroy;
     vwt.initialize_with_copy          = vwt_copy_init;
     vwt.assign_with_copy              = vwt_copy_assign;
-    vwt.initialize_with_take          = vwt_copy_init;
-    vwt.assign_with_take              = vwt_copy_assign;
+    vwt.initialize_with_take          = vwt_copy_take;
+    vwt.assign_with_take              = vwt_assign_take;
     vwt.get_enum_tag_single_payload   = vwt_get_tag_sp;
     vwt.store_enum_tag_single_payload = vwt_store_tag_sp;
     vwt.layout.size                   = size;
     vwt.layout.stride                 = stride;
-    vwt.layout.flags                  = align_mask & 0xFFu;
+    vwt.layout.flags                  = (align_mask & 0xFFu) | (size > 24u ? 0x20000u : 0u);
     vwt.layout.extra_inhabitant_count = extra_inhabitants;
+    vwt.get_enum_tag                  = vwt_get_enum_tag_default;
+    vwt.destructive_project_enum_data = vwt_destructive_project_enum_data_default;
+    vwt.destructive_inject_enum_tag   = vwt_destructive_inject_enum_tag_default;
 }
 
 SwiftFullMetadata* alloc_managed_full_metadata(uintptr_t kind,
@@ -446,7 +758,8 @@ SwiftFullMetadata* alloc_managed_full_metadata(uintptr_t kind,
     const size_t safe_tail = (extra_tail_bytes <= (1u << 20)) ? extra_tail_bytes : 0u;
     const size_t total     = align_up(sizeof(SwiftFullMetadata) + safe_tail, kSwiftDefaultAlign);
     void* mem = nullptr;
-    if (posix_memalign(&mem, kSwiftDefaultAlign, total) != 0 || !mem) {
+    mem = bir::low_alloc(total, kSwiftDefaultAlign);
+    if (!mem) {
         return nullptr;
     }
     memset(mem, 0, total);
@@ -457,7 +770,51 @@ SwiftFullMetadata* alloc_managed_full_metadata(uintptr_t kind,
     full->descriptor      = descriptor;
     full->generic_arg0    = arg0;
     *reinterpret_cast<const void**>(full->abi_extra + 0x30u) = arg0;
+    if (reinterpret_cast<uintptr_t>(full) < 0x200002000ull) {
+        bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                     "early alloc full=%p addr=%p kind=%llx vwt=%p arg0=%p",
+                     full, &full->kind, (unsigned long long)kind,
+                     (void*)full->value_witnesses, arg0);
+    }
     return full;
+}
+
+// ObjC 类引用（Swift mangling So<len>NameC）转 Swift 可用的 ObjCClassWrapperMetadata。
+// 返回结构：地址点 kind=0x305，[addr_point+8]=ObjcClass*，addr_point-8=VWT（size 8）。
+std::mutex g_objc_wrapper_meta_mu;
+std::unordered_map<const void*, const void*> g_objc_wrapper_meta_cache;
+const void* swift_metadata_wrapper_for_objc_class(void* cls) {
+    if (!cls) return nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_objc_wrapper_meta_mu);
+        auto it = g_objc_wrapper_meta_cache.find(cls);
+        if (it != g_objc_wrapper_meta_cache.end()) return it->second;
+    }
+    SwiftFullMetadata* full = alloc_managed_full_metadata(
+        kMetadataKindObjCClassWrapper, nullptr, nullptr,
+        sizeof(void*), sizeof(void*), static_cast<uint32_t>(alignof(void*) - 1u), 0x40u);
+    if (!full) return nullptr;
+    full->kind = kMetadataKindObjCClassWrapper;
+    full->descriptor = cls;              // ObjCClassWrapperMetadata::Class (+8)
+    full->owned_vwt.layout.extra_inhabitant_count = 0xFFFFu;
+    const void* addr = &full->kind;
+    {
+        std::lock_guard<std::mutex> lk(g_objc_wrapper_meta_mu);
+        g_objc_wrapper_meta_cache[cls] = addr;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_full_meta_mu);
+        g_managed_metadata.insert(addr);
+    }
+    bir_diag_log(BIR_DIAG_INFO, "swiftmeta", "objc wrapper meta=%p cls=%p", addr, cls);
+    return addr;
+}
+
+const void* swift_metadata_wrapper_for_objc_class_name(const char* name) {
+    if (!name || !name[0]) return nullptr;
+    void* cls = bir::objc_get_class(name);
+    if (!cls) return nullptr;
+    return swift_metadata_wrapper_for_objc_class(cls);
 }
 
 // 静态内置 Metadata 与单例初始化
@@ -469,7 +826,8 @@ const void* builtin_singleton_metadata(size_t slot_index) {
             init_default_vwt(s_metas[i].owned_vwt,
                              sizeof(void*),
                              sizeof(void*),
-                             static_cast<uint32_t>(alignof(void*) - 1u));
+                             static_cast<uint32_t>(alignof(void*) - 1u),
+                             0xFFFFu);
             s_metas[i].value_witnesses = &s_metas[i].owned_vwt;
             s_metas[i].kind            = kMetadataKindClass;
         }
@@ -525,7 +883,7 @@ void release_heap_object_n(SwiftHeapObject* obj, int64_t n) {
             g_deallocating_objects.erase(obj);
             g_unowned_counts.erase(obj);
         }
-        free(obj);
+        bir::low_free(obj);
     }
 }
 
@@ -557,6 +915,11 @@ bool looks_like_objc_class(const void* cls_ptr) {
         std::lock_guard<std::mutex> lk(g_full_meta_mu);
         if (g_managed_metadata.count(cls_ptr) != 0u) return false;
     }
+    // guest Swift/ObjC 类原始 metadata、运行时 ObjcClass 包装类均已在 objc 运行时登记
+    if (objc_class_from_pointer(const_cast<void*>(cls_ptr)) != nullptr) return true;
+    // 合成 ObjCClassWrapperMetadata（kind 0x305）
+    const uintptr_t first_word = *static_cast<const uintptr_t*>(cls_ptr);
+    if (first_word == kMetadataKindObjCClassWrapper) return true;
     const auto* obj = static_cast<const ObjcObject*>(cls_ptr);
     return is_valid_user_ptr(obj->isa) && obj->refcount == 1000000;
 }
@@ -564,7 +927,14 @@ bool looks_like_objc_class(const void* cls_ptr) {
 bool looks_like_objc_instance(const void* obj_ptr) {
     if (!is_valid_user_ptr(obj_ptr)) return false;
     const auto* hdr = static_cast<const ObjcObject*>(obj_ptr);
-    return looks_like_objc_class(hdr->isa);
+    ObjcClass* cls = objc_class_from_isa(hdr->isa);
+    if (!cls) return false;
+    if (cls->guest_layout) {
+        // guest Swift/ObjC 类既可能由 objc_alloc_object 分配（guest 对象），
+        // 也可能由 swift_allocObject 分配（Swift 原生堆对象）；以旁路登记表区分。
+        return bir_objc_is_tracked_guest_object(obj_ptr) != 0;
+    }
+    return true;
 }
 
 // ============================================================================
@@ -580,7 +950,8 @@ const SwiftBoxMetadataRecord* get_or_create_box_metadata(const void* elem_type,
         return it->second;
     }
     void* mem = nullptr;
-    if (posix_memalign(&mem, kSwiftDefaultAlign, sizeof(SwiftBoxMetadataRecord)) != 0 || !mem) {
+    mem = bir::low_alloc(sizeof(SwiftBoxMetadataRecord), kSwiftDefaultAlign);
+    if (!mem) {
         return nullptr;
     }
     memset(mem, 0, sizeof(SwiftBoxMetadataRecord));
@@ -620,7 +991,8 @@ SwiftBoxPair alloc_box_internal(const void* type, size_t align_mask_hint) {
     const size_t total_size  = align_up(val_offset + val_size, alloc_align);
 
     void* mem = nullptr;
-    if (posix_memalign(&mem, alloc_align, total_size) != 0 || !mem) {
+    mem = bir::low_alloc(total_size, alloc_align);
+    if (!mem) {
         return {nullptr, nullptr};
     }
     memset(mem, 0, total_size);
@@ -632,6 +1004,9 @@ SwiftBoxPair alloc_box_internal(const void* type, size_t align_mask_hint) {
                              : builtin_singleton_metadata(3u);
     obj->refcount.store(1, std::memory_order_relaxed);
     void* buf = static_cast<uint8_t*>(mem) + val_offset;
+    bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                 "allocbox obj=%p buf=%p type=%p vwoff=%zu valsize=%zu ra=%p",
+                 obj, buf, type, val_offset, val_size, __builtin_return_address(0));
     return {obj, buf};
 }
 
@@ -665,7 +1040,7 @@ void rt_swift_deallocBox(SwiftHeapObject* obj) {
         g_deallocating_objects.erase(obj);
         g_unowned_counts.erase(obj);
     }
-    free(obj);
+    bir::low_free(obj);
 }
 
 SwiftBoxPair rt_swift_makeBoxUnique(void* buffer, const void* type, size_t align_mask) {
@@ -733,7 +1108,8 @@ SwiftBoxPair rt_swift_allocError(const void* type,
     const size_t total_size  = align_up(val_offset + val_size, alloc_align);
 
     void* mem = nullptr;
-    if (posix_memalign(&mem, alloc_align, total_size) != 0 || !mem) {
+    mem = bir::low_alloc(total_size, alloc_align);
+    if (!mem) {
         return {nullptr, nullptr};
     }
     memset(mem, 0, total_size);
@@ -859,7 +1235,7 @@ void rt_swift_deallocPartialClassInstance(SwiftHeapObject* object,
         g_deallocating_objects.erase(object);
         g_unowned_counts.erase(object);
     }
-    free(object);
+    bir::low_free(object);
 }
 
 void rt_swift_arrayDestroy(void* begin, size_t count, const void* self) {
@@ -1248,6 +1624,9 @@ SwiftMetadataDependency rt_swift_updateClassMetadata2(void* self,
         offset += f_size;
         if (f_align > max_align) max_align = f_align;
     }
+    bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                 "updateClassMetadata2 self=%p num_fields=%zu field_off_words=%zu",
+                 self, num_fields, static_cast<size_t>(0));
     if (self) {
         std::lock_guard<std::mutex> lk(g_full_meta_mu);
         if (g_managed_metadata.count(self) != 0u) {
@@ -1264,6 +1643,23 @@ SwiftMetadataDependency rt_swift_updateClassMetadata2(void* self,
 SwiftMetadataResponse rt_swift_getSingletonMetadata(size_t, const void* description) {
     if (!description) {
         return {nullptr, kMetadataStateComplete};
+    }
+    // Swift 类描述符：按描述符字段布局合成完整类元数据（含 +0x30 实例大小与 vtable）
+    uint32_t desc_flags = 0u;
+    memcpy(&desc_flags, description, sizeof(desc_flags));
+    if ((desc_flags & 0x1Fu) == 0x10u) {
+        {
+            std::lock_guard<std::mutex> lk(g_full_meta_mu);
+            auto cit = g_singleton_class_metadata_ptrs.find(description);
+            if (cit != g_singleton_class_metadata_ptrs.end()) {
+                return {cit->second, kMetadataStateComplete};
+            }
+        }
+        if (const void* synthesized = bir_get_generic_metadata_for_desc(description)) {
+            std::lock_guard<std::mutex> lk(g_full_meta_mu);
+            g_singleton_class_metadata_ptrs[description] = synthesized;
+            return {synthesized, kMetadataStateComplete};
+        }
     }
     std::lock_guard<std::mutex> lk(g_full_meta_mu);
     auto it = g_singleton_metadata.find(description);
@@ -1294,7 +1690,8 @@ const void* rt_swift_getMetatypeMetadata(const void* instance_type) {
         return it->second;
     }
     void* mem = nullptr;
-    if (posix_memalign(&mem, kSwiftDefaultAlign, sizeof(SwiftMetatypeMetadataRecord)) != 0 || !mem) {
+    mem = bir::low_alloc(sizeof(SwiftMetatypeMetadataRecord), kSwiftDefaultAlign);
+    if (!mem) {
         return nullptr;
     }
     memset(mem, 0, sizeof(SwiftMetatypeMetadataRecord));
@@ -1461,70 +1858,900 @@ void builtin_mangled_layout(const std::string& name,
     } else if (name == "yt") {
         out_kind = kMetadataKindTuple;
         out_size = 0u; out_stride = 1u; out_align_mask = 0u;
-    } else if (name == "yp") {
-        out_kind = kMetadataKindExistential;
+    } else if (name == "yp" || name == "ypSg" || name == "ypSgSg") {
+        out_kind = (name == "yp") ? kMetadataKindExistential : kMetadataKindOptional;
         out_size = 32u; out_stride = 32u; out_align_mask = 7u;
+    } else if (name == "SSSg" || name == "SSSgSg" ||
+               (name.size() >= 4u && name.compare(0, 2, "SS") == 0 &&
+                name.compare(name.size() - 2, 2, "Sg") == 0)) {
+        out_kind = kMetadataKindOptional;
+        out_size = 16u; out_stride = 16u; out_align_mask = 7u;
     } else if (name == "yXl") {
         out_kind = kMetadataKindExistential;
         out_size = 8u; out_stride = 8u; out_align_mask = 7u;
     }
 }
 
+static size_t swift_parse_type_extent(const char* s, size_t n) {
+    if (!s || n == 0u) return 0u;
+    size_t len = 0u;
+    if (s[0] == 'y') {
+        if (n >= 2u && s[1] == 'p') {
+            len = 2u;
+        } else if (n >= 3u && s[1] == 'X' && s[2] == 'l') {
+            len = 3u;
+        } else {
+            int depth = 0;
+            size_t i = 0;
+            while (i < n) {
+                if (s[i] == 'y') ++depth;
+                else if (s[i] == 'G') {
+                    if (depth > 0) --depth;
+                    if (depth == 0) { i += 1u; break; }
+                }
+                ++i;
+            }
+            len = i;
+        }
+    } else if ((s[0] == 'S' || s[0] == 's') && n >= 2u) {
+        if (s[0] == 'S' && s[1] == 'S') len = 2u;
+        else if (s[0] == 'S' && (s[1] == 'i' || s[1] == 'b' || s[1] == 'd' ||
+                                 s[1] == 'f' || s[1] == 'u' || s[1] == 'q' ||
+                                 s[1] == 'o' || s[1] == 'c' || s[1] == 'h' ||
+                                 s[1] == 'j' || s[1] == 'p')) len = 2u;
+        else len = 1u;
+    } else if (n >= 2u && s[0] == 'X' && (s[1] == 'l' || s[1] == 'e' || s[1] == 'x')) {
+        len = 2u;
+    } else {
+        len = 1u;
+    }
+    // Optional suffix Sg / implicitly unwrapped Sq? (Sq is base type; Sg is suffix)
+    while (len + 1u < n && s[len] == 'S' && s[len + 1u] == 'g') len += 2u;
+    return len;
+}
+
+
+static bool type_char_is_letter(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static bool type_char_is_digit(unsigned char c) {
+    return c >= '0' && c <= '9';
+}
+
+static const void* dummy_substitution_metadata() {
+    static const void* cached = nullptr;
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lk(mu);
+    if (!cached) {
+        SwiftFullMetadata* f = alloc_managed_full_metadata(
+            kMetadataKindStruct, nullptr, nullptr, sizeof(void*), sizeof(void*),
+            static_cast<uint32_t>(alignof(void*) - 1u), 0u);
+        if (f) cached = &f->kind;
+    }
+    return cached;
+}
+
+static const void* dummy_existential_metadata() {
+    static const void* cached = nullptr;
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lk(mu);
+    if (!cached) {
+        SwiftFullMetadata* f = alloc_managed_full_metadata(
+            kMetadataKindExistential, nullptr, nullptr, 40u, 40u, 7u, 0u);
+        if (f) cached = &f->kind;
+    }
+    return cached;
+}
+
+static const void* dummy_void_metadata() {
+    static const void* cached = nullptr;
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lk(mu);
+    if (!cached) {
+        SwiftFullMetadata* f = alloc_managed_full_metadata(
+            kMetadataKindTuple, nullptr, nullptr, 0u, 1u, 0u, 0u);
+        if (f) cached = &f->kind;
+    }
+    return cached;
+}
+
+static const void* dummy_function_metadata() {
+    static const void* cached = nullptr;
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lk(mu);
+    if (!cached) {
+        SwiftFullMetadata* f = alloc_managed_full_metadata(
+            kMetadataKindFunction, nullptr, nullptr, 2u * sizeof(void*),
+            2u * sizeof(void*), static_cast<uint32_t>(alignof(void*) - 1u), 0u);
+        if (f) {
+            f->owned_vwt.initialize_buffer_with_copy = fn_vwt_buffer_copy;
+            f->owned_vwt.initialize_with_copy = fn_vwt_init_copy;
+            f->owned_vwt.assign_with_copy = fn_vwt_assign_copy;
+            f->owned_vwt.initialize_with_take = fn_vwt_init_copy;
+            f->owned_vwt.assign_with_take = fn_vwt_assign_copy;
+            cached = &f->kind;
+        }
+    }
+    return cached;
+}
+
+static bool function_flag_start(unsigned char c) {
+    return c == 'c' || c == 'X' || c == 'Y' || c == 'K' || c == 'T' || c == 'H';
+}
+
+static bool parse_function_flags(const char* s, size_t limit, size_t& pos) {
+    const size_t start = pos;
+    while (pos < limit) {
+        const unsigned char c = static_cast<unsigned char>(s[pos]);
+        if (c == 'c') { ++pos; break; }
+        if ((c == 'X' || c == 'Y') && pos + 1u < limit &&
+            type_char_is_letter(static_cast<unsigned char>(s[pos + 1u]))) {
+            pos += 2u;
+            continue;
+        }
+        if (c == 'K' || c == 'T' || c == 'H') { ++pos; continue; }
+        break;
+    }
+    return pos > start;
+}
+
+static bool try_parse_function_tail(const char* s, size_t limit, size_t p,
+                                    const void* context, int depth, size_t& out_end);
+
+static void skip_tuple_label(const char* s, size_t limit, size_t& pos) {
+    if (pos >= limit || !type_char_is_digit(static_cast<unsigned char>(s[pos]))) return;
+    size_t len = 0u;
+    size_t p = pos;
+    while (p < limit && type_char_is_digit(static_cast<unsigned char>(s[p]))) {
+        len = len * 10u + static_cast<size_t>(s[p] - '0');
+        ++p;
+        if (len > limit) return;
+    }
+    if (p + len <= limit) pos = p + len;
+}
+
+static bool parse_runtime_type_at(const char* s, size_t limit, size_t& pos,
+                                  const void* context, const void*& out_meta, int depth);
+
+static bool parse_runtime_generic_args(const char* suffix, size_t limit,
+                                       const void* context,
+                                       const void** out_args, size_t max_args,
+                                       size_t& out_nargs, size_t& out_end_after_g) {
+    if (!suffix || limit < 2u || suffix[0] != 'y') return false;
+    size_t p = 1u;
+    size_t n = 0u;
+    while (p < limit && suffix[p] != 'G') {
+        size_t np = p;
+        const void* am = nullptr;
+        if (!parse_runtime_type_at(suffix, limit, np, context, am, 1)) return false;
+        if (np <= p) return false;
+        if (out_args && n < max_args) out_args[n] = am;
+        ++n;
+        p = np;
+    }
+    if (p >= limit || suffix[p] != 'G') return false;
+    out_nargs = n;
+    out_end_after_g = p + 1u;
+    return true;
+}
+
+static bool try_parse_function_tail(const char* s, size_t limit, size_t p,
+                                    const void* context, int depth, size_t& out_end) {
+    if (p >= limit) return false;
+    // 空参数列表：y + function flags
+    if (s[p] == 'y' && p + 1u < limit &&
+        function_flag_start(static_cast<unsigned char>(s[p + 1u]))) {
+        size_t q = p + 1u;
+        if (!parse_function_flags(s, limit, q)) return false;
+        out_end = q;
+        return true;
+    }
+    size_t q = p;
+    const void* pm = nullptr;
+    if (!parse_runtime_type_at(s, limit, q, context, pm, depth + 1)) return false;
+    if (q <= p) return false;
+    if (q < limit && s[q] == '_') {
+        ++q;
+        while (q < limit && s[q] != 't') {
+            size_t np = q;
+            const void* em = nullptr;
+            if (!parse_runtime_type_at(s, limit, np, context, em, depth + 1)) return false;
+            if (np <= q) return false;
+            q = np;
+            skip_tuple_label(s, limit, q);
+        }
+        if (q >= limit || s[q] != 't') return false;
+        ++q;
+    }
+    size_t f = q;
+    if (!parse_function_flags(s, limit, f)) return false;
+    out_end = f;
+    return true;
+}
+
+static bool parse_runtime_type_at(const char* s, size_t limit, size_t& pos,
+                                  const void* context, const void*& out_meta, int depth) {
+    out_meta = nullptr;
+    if (!s || pos >= limit || depth > 24) return false;
+    const size_t start = pos;
+    size_t p = pos;
+    const unsigned char c0 = static_cast<unsigned char>(s[p]);
+    const void* meta = nullptr;
+    bool need_tuple_check = true;
+
+    auto apply_optional_suffixes = [&](size_t& q, const void*& m) -> bool {
+        while (q + 1u < limit && s[q] == 'S' && (s[q + 1u] == 'g' || s[q + 1u] == 'q')) {
+            const void* wrapped = bir_make_optional_metadata(m);
+            if (!wrapped) return false;
+            m = wrapped;
+            q += 2u;
+        }
+        return true;
+    };
+
+    if (c0 == 0x01u || c0 == 0x02u) {
+        if (limit - p < 5u) return false;
+        p += 5u;
+        if (p + 1u < limit && s[p] == '_' && s[p + 1u] == 'p') {
+            const size_t e = p + 2u;
+            meta = rt_swift_getTypeByMangledNameInContext(s + start, e - start, context, nullptr);
+            if (!meta) return false;
+            p = e;
+        } else if (p < limit && s[p] == 'y') {
+            size_t gpos = p + 1u;
+            while (gpos < limit && s[gpos] != 'G') {
+                size_t np = gpos;
+                const void* am = nullptr;
+                if (!parse_runtime_type_at(s, limit, np, context, am, depth + 1)) return false;
+                if (np <= gpos) return false;
+                gpos = np;
+            }
+            if (gpos >= limit) return false;
+            const size_t e = gpos + 1u;
+            meta = rt_swift_getTypeByMangledNameInContext(s + start, e - start, context, nullptr);
+            if (!meta) return false;
+            p = e;
+        } else {
+            meta = rt_swift_getTypeByMangledNameInContext(s + start, 5u, context, nullptr);
+            if (!meta) return false;
+        }
+        if (!apply_optional_suffixes(p, meta)) return false;
+    } else if (c0 == 'S' && p + 1u < limit &&
+               type_char_is_digit(static_cast<unsigned char>(s[p + 1u]))) {
+        // Swift 6 type-list substitution（如 S2S = String,String、S2i = Int,Int）。
+        size_t q = p + 1u;
+        while (q < limit && type_char_is_digit(static_cast<unsigned char>(s[q]))) ++q;
+        if (q >= limit) return false;
+        const size_t e = q + 1u; // 吃掉被重复的类型码（S/i 等）
+        meta = rt_swift_getTypeByMangledNameInContext(s + start, e - start, context, nullptr);
+        if (!meta) return false;
+        p = e;
+        if (!apply_optional_suffixes(p, meta)) return false;
+    } else if (c0 == 'S' && p + 1u < limit) {
+        const unsigned char c1 = static_cast<unsigned char>(s[p + 1u]);
+        if ((c1 == 'a' || c1 == 'D' || c1 == 'h' || c1 == 'n') && p + 2u < limit && s[p + 2u] == 'y') {
+            size_t gpos = p + 3u;
+            while (gpos < limit && s[gpos] != 'G') {
+                size_t np = gpos;
+                const void* am = nullptr;
+                if (!parse_runtime_type_at(s, limit, np, context, am, depth + 1)) return false;
+                if (np <= gpos) return false;
+                gpos = np;
+            }
+            if (gpos >= limit) return false;
+            const size_t e = gpos + 1u;
+            meta = rt_swift_getTypeByMangledNameInContext(s + start, e - start, context, nullptr);
+            if (!meta) return false;
+            p = e;
+        } else if (c1 == 'o') {
+            // Objective-C 类引用：So<len><ClassName>C（如 So16UIViewControllerC）
+            size_t q = p + 2u;
+            size_t nlen = 0u;
+            while (q < limit && s[q] >= '0' && s[q] <= '9') {
+                nlen = nlen * 10u + static_cast<size_t>(s[q] - '0');
+                ++q;
+                if (nlen > 4096u) return false;
+            }
+            if (nlen == 0u || q + nlen >= limit) return false;
+            if (s[q + nlen] != 'C') return false;
+            const std::string cls_name(s + q, nlen);
+            meta = swift_metadata_wrapper_for_objc_class_name(cls_name.c_str());
+            if (!meta) return false;
+            p = q + nlen + 1u;
+        } else if (c1 == 'b' || c1 == 'i' || c1 == 'd' || c1 == 'f' ||
+                   c1 == 'u' || c1 == 'q' || c1 == 'c' ||
+                   c1 == 'h' || c1 == 'j' || c1 == 'p' || c1 == 'S' ||
+                   c1 == 'a' || c1 == 'D' || c1 == 'h' || c1 == 'X') {
+            const size_t e = p + 2u;
+            if (e > limit) return false;
+            meta = rt_swift_getTypeByMangledNameInContext(s + start, e - start, context, nullptr);
+            if (!meta) return false;
+            p = e;
+        } else {
+            return false;
+        }
+        if (!apply_optional_suffixes(p, meta)) return false;
+    } else if (c0 == 'y') {
+        // yp = Swift.Any existential（32B）；yXl = AnyObject 等；yt = 空 tuple；
+        // 单独的 y 为 Void（函数 return/空参数）。
+        if (p + 1u < limit && s[p + 1u] == 'p') {
+            const size_t e = p + 2u;
+            meta = rt_swift_getTypeByMangledNameInContext(s + start, e - start, context, nullptr);
+            if (!meta) return false;
+            p = e;
+        } else if (p + 2u < limit && s[p + 1u] == 'X' && s[p + 2u] == 'l') {
+            const size_t e = p + 3u;
+            meta = rt_swift_getTypeByMangledNameInContext(s + start, e - start, context, nullptr);
+            if (!meta) return false;
+            p = e;
+        } else if (p + 1u < limit && s[p + 1u] == 't') {
+            p += 2u;
+            meta = dummy_void_metadata();
+        } else {
+            p += 1u;
+            meta = dummy_void_metadata();
+        }
+        if (!meta) return false;
+        if (!apply_optional_suffixes(p, meta)) return false;
+    } else if (c0 >= 'A' && c0 <= 'Z') {
+        // Swift substitution code（仅大写字母开头；小写 t/G/y 等是语法终止符/标记）。
+        // Swift 6 符号化名字里常见：
+        //   AD      = 重复/普通替换（A + 替换字母）
+        //   A2D     = 重复 2 次的替换
+        //   AC / AA = 两字母替换码
+        // 运行时只需要布局：普通替换类型按 8 字节占位，协议替换后 _p 走 existential。
+        size_t q = p;
+        if (c0 == 'A') {
+            size_t r = p + 1u;
+            while (r < limit && s[r] >= '0' && s[r] <= '9') ++r;
+            if (r < limit && s[r] >= 'A' && s[r] <= 'Z') {
+                q = r + 1u;
+            } else {
+                q = p + 1u;
+            }
+        } else if (c0 >= 'A' && c0 <= 'Z') {
+            q = p + 1u;
+            if (q < limit && s[q] >= 'A' && s[q] <= 'Z') {
+                // 避免吞掉标准替换（如 Sb / SS）
+                const bool next_is_std = (s[q] == 'S') && (q + 1u < limit) &&
+                    ((s[q + 1u] >= 'a' && s[q + 1u] <= 'z') ||
+                     (s[q + 1u] >= 'A' && s[q + 1u] <= 'Z'));
+                if (!next_is_std) q += 1u;
+            }
+        } else {
+            q = p + 1u;
+        }
+        if (q == p) return false;
+        p = q;
+        if (p < limit && s[p] == 'y') {
+            size_t gpos = p + 1u;
+            while (gpos < limit && s[gpos] != 'G') {
+                size_t np = gpos;
+                const void* am = nullptr;
+                if (!parse_runtime_type_at(s, limit, np, context, am, depth + 1)) return false;
+                if (np <= gpos) return false;
+                gpos = np;
+            }
+            if (gpos >= limit || s[gpos] != 'G') return false;
+            p = gpos + 1u;
+            meta = dummy_substitution_metadata();
+        } else if (p + 1u < limit && s[p] == '_' && s[p + 1u] == 'p') {
+            p += 2u;
+            meta = dummy_existential_metadata();
+        } else {
+            meta = dummy_substitution_metadata();
+        }
+        if (!meta) return false;
+        if (!apply_optional_suffixes(p, meta)) return false;
+    } else {
+        return false;
+    }
+
+    // function type：return-type 后接参数列表与 flags（c / XE / YbXE ...）。
+    if (p < limit) {
+        size_t fn_end = 0u;
+        if (try_parse_function_tail(s, limit, p, context, depth, fn_end)) {
+            meta = dummy_function_metadata();
+            if (!meta) return false;
+            p = fn_end;
+            if (!apply_optional_suffixes(p, meta)) return false;
+        }
+    }
+
+    // tuple 标签（长度前缀 + 名称）出现在元素类型之后。
+    skip_tuple_label(s, limit, p);
+
+    // tuple 可能嵌套：例如 ((A, B)?, [C])? 在关闭内层 tuple 并吞掉 ? 后，
+    // 紧接的 '_' 表示把它作为外层 tuple 的首元素继续包装。
+    while (need_tuple_check && p < limit && s[p] == '_') {
+        ++p;
+        const void* elems[32];
+        size_t ne = 0u;
+        elems[ne++] = meta;
+        bool closed = false;
+        while (p < limit) {
+            if (s[p] == 't') {
+                ++p;
+                if (ne >= 2u) {
+                    meta = bir_tuple_metadata_for_runtime_full(ne, elems);
+                    if (!meta) return false;
+                }
+                if (!apply_optional_suffixes(p, meta)) return false;
+                closed = true;
+                break;
+            }
+            size_t np = p;
+            const void* em = nullptr;
+            if (!parse_runtime_type_at(s, limit, np, context, em, depth + 1)) return false;
+            if (np <= p) return false;
+            if (ne < 32u) elems[ne] = em;
+            ++ne;
+            p = np;
+            skip_tuple_label(s, limit, p);
+        }
+        if (!closed) return false;
+        skip_tuple_label(s, limit, p);
+    }
+
+    pos = p;
+    out_meta = meta;
+    return true;
+}
+
 const void* rt_swift_getTypeByMangledNameInContext(const char* type_name_start,
                                                    size_t type_name_length,
                                                    const void* context,
                                                    const void* const* generic_args) {
+    static thread_local int s_type_call_depth = 0;
+    struct TypeDepthScope {
+        int& d;
+        explicit TypeDepthScope(int& x) : d(x) { ++d; }
+        ~TypeDepthScope() { --d; }
+    } type_depth_scope(s_type_call_depth);
+    if (s_type_call_depth > 64) {
+        unsigned char head[12] = {};
+        if (type_name_start && type_name_length > 0u) {
+            const size_t n = (type_name_length < 12u) ? type_name_length : 12u;
+            memcpy(head, type_name_start, n);
+        }
+        bir_diag_log(BIR_DIAG_WARN, "swiftmeta",
+                     "DEEP depth=%d ptr=%p len=%zu hex=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x",
+                     s_type_call_depth, type_name_start, type_name_length,
+                     head[0], head[1], head[2], head[3], head[4], head[5],
+                     head[6], head[7], head[8], head[9], head[10], head[11]);
+        return builtin_singleton_metadata(0u);
+    }
     if (!type_name_start || type_name_length == 0u || type_name_length > 65536u) {
+        bir_diag_log(BIR_DIAG_WARN, "swiftmeta", "early fallback ptr=%p len=%zu readable=%d",
+                     type_name_start, type_name_length,
+                     pointer_readable(type_name_start) ? 1 : 0);
+        return builtin_singleton_metadata(0u);
+    }
+    if (!pointer_readable(type_name_start)) {
+        bir_diag_log(BIR_DIAG_WARN, "swiftmeta", "entry unreadable ptr=%p len=%zu",
+                     type_name_start, type_name_length);
         return builtin_singleton_metadata(0u);
     }
     const void* arg0 = generic_args ? generic_args[0] : nullptr;
 
     // Swift 6 相对封装名（__swift5_typeref 中的 symbolic reference）：
     // [0x02][int32 相对偏移 -> GOT 槽（值为类型描述符指针）][余下为标准 mangling 后缀，如 ySbG]
-    if (type_name_length >= 5 && static_cast<unsigned char>(type_name_start[0]) == 0x02u) {
+    const unsigned char sym_tag = static_cast<unsigned char>(type_name_start[0]);
+    static thread_local const void* s_forced_sym_target = nullptr;
+    if (type_name_length >= 5 && (sym_tag == 0x01u || sym_tag == 0x02u)) {
         int32_t rel = 0;
         memcpy(&rel, type_name_start + 1, sizeof(rel));
         const uint8_t* cell_addr = reinterpret_cast<const uint8_t*>(type_name_start) + 1 + rel;
         const void* target = nullptr;
-        memcpy(&target, cell_addr, sizeof(target));
+        if (sym_tag == 0x01u) {
+            target = cell_addr;
+        } else if (s_forced_sym_target) {
+            target = s_forced_sym_target;
+        } else {
+            memcpy(&target, cell_addr, sizeof(target));
+        }
         const char* suffix = type_name_start + 5;
         const size_t suffix_len = type_name_length - 5u;
 
+        size_t synth_size = 0u, synth_stride = 0u, synth_align = 8u;
+        int synth_extra = 0;
+        const bool target_is_synth =
+            target && (bir_synthetic_descriptor_layout(target, &synth_size, &synth_stride,
+                                                       &synth_align, &synth_extra) != 0 ||
+                       bir_stdlib_descriptor_layout(target, &synth_size, &synth_stride,
+                                                    &synth_align, &synth_extra) != 0);
+        const bool target_is_module = target && bir_diag_is_module_address(target) != 0;
+
+        // Swift 6 符号化 typeref 的元组后缀：target 描述符给出首元素类型，后缀形如
+        // [Sg|Sq...] <label?> (_ | 数字标签) <后续元素类型...> t
+        // 例：`Account` + "Sg7primary_Say...G8accounts" + "t" => (primary: Account?, accounts: [Account])
+        if (target && (target_is_module || target_is_synth) && suffix_len >= 3u &&
+            suffix[suffix_len - 1u] == 't') {
+            size_t mpos = 0u;
+            while (mpos + 2u <= suffix_len && suffix[mpos] == 'S' &&
+                   (suffix[mpos + 1u] == 'g' || suffix[mpos + 1u] == 'q')) {
+                mpos += 2u;
+            }
+            const bool starts_elem = (mpos < suffix_len) &&
+                (suffix[mpos] == '_' || (suffix[mpos] >= '0' && suffix[mpos] <= '9'));
+            if (starts_elem) {
+                // 先递归解析 target 描述符本身（用线程局部 target 覆盖，避免本地头相对位移越界）
+                const unsigned char hdr[5] = {0x02u, 0u, 0u, 0u, 0u};
+                const void* saved_forced = s_forced_sym_target;
+                s_forced_sym_target = target;
+                const void* first_meta =
+                    rt_swift_getTypeByMangledNameInContext(
+                        reinterpret_cast<const char*>(hdr), 5u, context, generic_args);
+                s_forced_sym_target = saved_forced;
+                if (first_meta) {
+                    size_t mp = 0u;
+                    while (mp + 2u <= suffix_len && suffix[mp] == 'S' &&
+                           (suffix[mp + 1u] == 'g' || suffix[mp + 1u] == 'q')) {
+                        const void* om = bir_make_optional_metadata(first_meta);
+                        if (om) first_meta = om;
+                        mp += 2u;
+                    }
+                    bool ok = true;
+                    const void* elems[32];
+                    size_t ne = 0u;
+                    elems[ne++] = first_meta;
+                    auto consume_label = [&](size_t& q) -> bool {
+                        if (q >= suffix_len) return false;
+                        if (suffix[q] == '_') { ++q; return true; }
+                        if (suffix[q] < '0' || suffix[q] > '9') return false;
+                        uint32_t lab_len = 0u;
+                        while (q < suffix_len && suffix[q] >= '0' && suffix[q] <= '9') {
+                            lab_len = lab_len * 10u + static_cast<uint32_t>(suffix[q] - '0');
+                            if (lab_len > 4096u) return false;
+                            ++q;
+                        }
+                        if (q + lab_len > suffix_len) return false;
+                        q += lab_len;
+                        if (q >= suffix_len || suffix[q] != '_') return false;
+                        ++q;
+                        return true;
+                    };
+                    auto skip_label_no_sep = [&](size_t& q) -> bool {
+                        if (q >= suffix_len) return false;
+                        if (suffix[q] == '_') return false; // unexpected separator
+                        if (suffix[q] >= '0' && suffix[q] <= '9') {
+                            uint32_t lab_len = 0u;
+                            while (q < suffix_len && suffix[q] >= '0' && suffix[q] <= '9') {
+                                lab_len = lab_len * 10u + static_cast<uint32_t>(suffix[q] - '0');
+                                if (lab_len > 4096u) return false;
+                                ++q;
+                            }
+                            if (q + lab_len > suffix_len) return false;
+                            q += lab_len;
+                        }
+                        return true;
+                    };
+                    // 首元素标签 + '_' 分隔符
+                    if (!consume_label(mp)) ok = false;
+                    while (ok && mp < suffix_len) {
+                        if (suffix[mp] == 't') { ++mp; break; }
+                        size_t consumed = 0u;
+                        const void* em = nullptr;
+                        if (!parse_runtime_type_at(suffix + mp, suffix_len - mp, consumed,
+                                                   context, em, 0) ||
+                            consumed == 0u || !em) {
+                            ok = false;
+                            break;
+                        }
+                        mp += consumed;
+                        if (ne < 32u) elems[ne++] = em;
+                        // 该元素可选标签（无分隔符）；随后可能是 '_' 或 't'
+                        if (mp < suffix_len && suffix[mp] != 't' && suffix[mp] != '_') {
+                            if (!skip_label_no_sep(mp)) { ok = false; break; }
+                        }
+                        if (mp >= suffix_len) { ok = false; break; }
+                        if (suffix[mp] == 't') { ++mp; break; }
+                        if (suffix[mp] == '_') { ++mp; continue; }
+                        ok = false;
+                        break;
+                    }
+                    if (ok && mp == suffix_len && ne >= 1u) {
+                        const void* tmeta = (ne == 1u)
+                            ? elems[0]
+                            : bir_tuple_metadata_for_runtime_full(ne, elems);
+                        if (tmeta) {
+                            bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                                         "rel sym-tuple meta=%p n=%zu", tmeta, ne);
+                            return tmeta;
+                        }
+                    }
+                }
+            }
+        }
+
         const void* generic0 = arg0;
-        if (!generic0 && suffix_len >= 3u && suffix[0] == 'y' && suffix[suffix_len - 1u] == 'G') {
-            const char* arg_start = suffix + 1;
-            const size_t arg_len = suffix_len - 2u;
-            generic0 = rt_swift_getTypeByMangledNameInContext(
-                arg_start, arg_len, context, nullptr);
+        const void* generic_extra[4] = {nullptr, nullptr, nullptr, nullptr};
+
+        // 统一处理复合后缀（tuple / existential / labeled tuple / bound generic）。
+        uint32_t early_flags = 0u;
+        const bool early_target_ok = target && (target_is_module || target_is_synth) &&
+                                     pointer_readable(target) &&
+                                     pointer_readable(static_cast<const uint8_t*>(target) + 0x30u - 1u);
+        if (early_target_ok) memcpy(&early_flags, target, sizeof(early_flags));
+        const uint32_t early_kind = early_flags & 0x1Fu;
+        bool suffix_direct = false;
+        if (suffix_len == 0u) {
+            suffix_direct = true;
+        } else if (suffix[0] == 'y') {
+            const void* parsed_args[4] = {nullptr, nullptr, nullptr, nullptr};
+            size_t nargs = 0u, after_g = 0u;
+            if (parse_runtime_generic_args(suffix, suffix_len, context,
+                                           parsed_args, 4u, nargs, after_g) &&
+                after_g == suffix_len) {
+                suffix_direct = true;
+                for (size_t i = 0u; i < 4u; ++i) {
+                    generic_extra[i] = (i < nargs) ? parsed_args[i] : nullptr;
+                }
+                if (nargs > 0u && parsed_args[0]) generic0 = parsed_args[0];
+            }
+        } else if (suffix_len == 2u && suffix[0] == '_' && suffix[1] == 'p') {
+            suffix_direct = true;
+        } else {
+            size_t q = 0u;
+            while (q + 1u < suffix_len && suffix[q] == 'S' &&
+                   (suffix[q + 1u] == 'g' || suffix[q + 1u] == 'q')) q += 2u;
+            if (q == suffix_len) suffix_direct = true;
+        }
+        if (!suffix_direct) {
+            size_t parsed_pos = 0u;
+            const void* parsed_meta = nullptr;
+            if (parse_runtime_type_at(type_name_start, type_name_length, parsed_pos,
+                                      context, parsed_meta, 0) &&
+                parsed_pos == type_name_length && parsed_meta) {
+                bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                             "rel composite meta=%p suffix_len=%zu", parsed_meta, suffix_len);
+                return parsed_meta;
+            }
         }
 
         uint32_t desc_flags = 0u;
-        if (target) memcpy(&desc_flags, target, sizeof(desc_flags));
-        uintptr_t kind = kMetadataKindStruct;
+        const bool target_readable = target && pointer_readable(target) &&
+                                     pointer_readable(static_cast<const uint8_t*>(target) + 0x30u - 1u);
+        if (target_readable) memcpy(&desc_flags, target, sizeof(desc_flags));
         const uint32_t desc_kind = desc_flags & 0x1Fu;
+        const bool desc_looks_context = (desc_kind >= 0x10u && desc_kind <= 0x12u);
+        const bool target_ok = target_readable &&
+                               (target_is_module || target_is_synth || desc_looks_context);
+        if (target && !target_ok) {
+            char hexbuf2[80] = {};
+            static const char* hd2 = "0123456789abcdef";
+            const size_t hn2 = (suffix_len < 24u) ? suffix_len : 24u;
+            for (size_t i = 0; i < hn2; ++i) {
+                const unsigned char c = static_cast<unsigned char>(suffix[i]);
+                hexbuf2[i * 2] = hd2[c >> 4];
+                hexbuf2[i * 2 + 1] = hd2[c & 15];
+            }
+            const char* dbg_cls_name = bir_debug_class_name_for_isa(target);
+            ObjcClass* dbg_cls = objc_class_from_pointer(const_cast<void*>(target));
+            bir_diag_log(BIR_DIAG_WARN, "swiftmeta",
+                         "rel BAD target=%p cell=%p suffix_len=%zu hex=%s len=%zu cls=%p clsname=%s raw=%p",
+                         target, cell_addr, suffix_len, hexbuf2, type_name_length,
+                         (void*)dbg_cls, dbg_cls_name ? dbg_cls_name : "(null)",
+                         (dbg_cls ? dbg_cls->raw_class_obj : nullptr));
+        }
+        uintptr_t kind = kMetadataKindStruct;
         if (desc_kind == 0x10u) kind = kMetadataKindClass;
         else if (desc_kind == 0x12u) kind = kMetadataKindEnum;
         else if (desc_kind == 0x11u) kind = kMetadataKindStruct;
+        const bool target_is_context_descriptor = target_ok && (desc_kind >= 0x10u && desc_kind <= 0x12u);
 
+        {
+            char hexbuf[80] = {};
+            const size_t hn = (suffix_len < 28u) ? suffix_len : 28u;
+            static const char* hd = "0123456789abcdef";
+            for (size_t i = 0; i < hn; ++i) {
+                const unsigned char c = static_cast<unsigned char>(suffix[i]);
+                hexbuf[i * 2] = hd[c >> 4];
+                hexbuf[i * 2 + 1] = hd[c & 15];
+            }
+            bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                         "rel target=%p flags=%08x kind=%u generic0=%p suffix_len=%zu hex=%s",
+                         target, desc_flags, desc_kind, generic0, suffix_len, hexbuf);
+        }
         std::string cache_key("rel:");
         append_raw_u64(cache_key, reinterpret_cast<uintptr_t>(target));
         append_raw_u64(cache_key, reinterpret_cast<uintptr_t>(generic0));
         append_raw_u64(cache_key, static_cast<uint64_t>(kind));
+        cache_key.append(suffix, suffix_len);
         {
             std::lock_guard<std::mutex> lk(g_full_meta_mu);
             auto it = g_mangled_type_cache.find(cache_key);
             if (it != g_mangled_type_cache.end()) return it->second;
         }
+        if (target_is_context_descriptor && (desc_kind == 0x11u || desc_kind == 0x12u) &&
+            generic0 == nullptr && suffix_len == 0u) {
+            if (const void* sm = static_value_metadata_for_descriptor(target)) {
+                bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                             "static value meta=%p desc=%p kind=%u", sm, target, desc_kind);
+                std::lock_guard<std::mutex> lk(g_full_meta_mu);
+                g_mangled_type_cache[cache_key] = sm;
+                return sm;
+            }
+        }
+        if (target_is_context_descriptor && (desc_kind == 0x11u || desc_kind == 0x12u) &&
+            generic0 == nullptr && suffix_len == 2u &&
+            suffix[0] == 'S' && (suffix[1] == 'g' || suffix[1] == 'q')) {
+            if (const void* sm = static_value_metadata_for_descriptor(target)) {
+                const void* om = bir_make_optional_metadata(sm);
+                if (om) {
+                    bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                                 "static optional meta=%p elem=%p desc=%p", om, sm, target);
+                    std::lock_guard<std::mutex> lk(g_full_meta_mu);
+                    g_mangled_type_cache[cache_key] = om;
+                    return om;
+                }
+            }
+        }
+        const bool is_protocol_desc = target_ok && desc_kind == 0x03u && bir_diag_is_module_address(target) != 0;
+        const bool suffix_is_optional =
+            (suffix_len >= 2u && suffix[0] == 'S' && suffix[1] == 'g') ||
+            (suffix_len >= 4u && suffix[0] == '_' && suffix[1] == 'p' &&
+             suffix[2] == 'S' && suffix[3] == 'g');
+        const bool suffix_is_proto_existential =
+            suffix_len >= 2u && suffix[0] == '_' && suffix[1] == 'p';
+
+        uintptr_t final_kind = kind;
+        size_t final_size = sizeof(void*);
+        size_t final_stride = sizeof(void*);
+        size_t final_align = alignof(void*);
+        bool target_has_extra = false;
+        if (suffix_is_proto_existential) {
+            const bool cb = (desc_kind == 0x03u) && ((desc_flags & 0x10000u) == 0u);
+            final_size = cb ? 16u : 40u;
+            final_stride = final_size;
+            final_align = 8u;
+            final_kind = suffix_is_optional ? kMetadataKindOptional : kMetadataKindExistential;
+        }
+
         SwiftFullMetadata* full = alloc_managed_full_metadata(
-            kind, target, generic0, sizeof(void*), sizeof(void*),
-            static_cast<uint32_t>(alignof(void*) - 1u), 0x100u);
+            final_kind, target, generic0, final_size, final_stride,
+            static_cast<uint32_t>(final_align - 1u), 0x100u);
         if (!full) return builtin_singleton_metadata(0u);
+        for (size_t gi = 1u; gi < 4u; ++gi) {
+            if (generic_extra[gi]) {
+                *reinterpret_cast<const void**>(full->abi_extra + 0x30u + gi * 8u) =
+                    generic_extra[gi];
+            }
+        }
 
         // 解析字段类型布局：tag 0x01/0x02 为相对/间接类型描述符引用，其余为内联 mangling。
-        auto field_type_layout = [&](const char* type_ptr, size_t& out_size, size_t& out_align) {
+        std::function<void(const uint8_t*, size_t&, size_t&, int, bool*)> desc_layout;
+        desc_layout = [&](const uint8_t* d, size_t& osz, size_t& oal, int depth, bool* extra_out) {
+            osz = sizeof(void*); oal = alignof(void*);
+            if (extra_out) *extra_out = false;
+            if (!d || depth > 12 || !pointer_readable(d + 0x1c)) return;
+            {
+                size_t ssz = 0u, sst = 0u, sal = 8u; int sex = 0;
+                if (bir_synthetic_descriptor_layout(d, &ssz, &sst, &sal, &sex)) {
+                    osz = ssz; oal = (sal < 1u) ? 1u : sal;
+                    if (extra_out) *extra_out = (sex != 0);
+                    return;
+                }
+            }
+            const uint32_t flags = *reinterpret_cast<const uint32_t*>(d);
+            const uint32_t kind = flags & 0x1Fu;
+            if (kind == 0x10u) { // class reference value
+                osz = sizeof(void*); oal = alignof(void*);
+                if (extra_out) *extra_out = true;
+                return;
+            }
+            if (kind == 0x03u) { // protocol existential payload
+                const bool class_bound = (flags & 0x10000u) == 0u;
+                osz = class_bound ? 16u : 40u;
+                oal = alignof(void*);
+                if (extra_out) *extra_out = true;
+                return;
+            }
+            if (kind != 0x11u && kind != 0x12u) return;
+            const int32_t fields_rel = *reinterpret_cast<const int32_t*>(d + 0x10u);
+            const uint8_t* fp = d + 0x10u + fields_rel;
+            if (!pointer_readable(fp + 16)) return;
+            uint16_t rec_size = 0u; uint32_t num_fields = 0u;
+            memcpy(&rec_size, fp + 10u, sizeof(rec_size));
+            memcpy(&num_fields, fp + 12u, sizeof(num_fields));
+            if (rec_size < 8u || rec_size > 256u || num_fields > 256u) return;
+            if (kind == 0x11u) { // struct
+                size_t off = 0u, max_al = 1u;
+                bool any_extra = false;
+                for (uint32_t i = 0u; i < num_fields; ++i) {
+                    const uint8_t* rec = fp + 16u + static_cast<size_t>(i) * rec_size;
+                    if (!pointer_readable(rec + 8)) break;
+                    int32_t trel = 0; memcpy(&trel, rec + 4u, sizeof(trel));
+                    const uint8_t* tptr = rec + 4u + trel;
+                    size_t fsz = sizeof(void*), fal = alignof(void*);
+                    bool fextra = false;
+                    const uint8_t tag = tptr[0];
+                    if (tag == 0x01u || tag == 0x02u) {
+                        int32_t r2 = 0; memcpy(&r2, tptr + 1u, sizeof(r2));
+                        const uint8_t* cell = tptr + 1u + r2;
+                        const uint8_t* fdesc = cell;
+                        if (tag == 0x02u) { const void* p = nullptr; memcpy(&p, cell, sizeof(p)); fdesc = static_cast<const uint8_t*>(p); }
+                        if (!static_vwt_layout_for_descriptor(fdesc, fsz, fal, fextra)) {
+                            desc_layout(fdesc, fsz, fal, depth + 1, &fextra);
+                        }
+                    } else if (tptr[0] == 'S' && tptr[1] == 'S') {
+                        fsz = 16u; fal = 8u; fextra = true;
+                    } else if (strcmp(reinterpret_cast<const char*>(tptr), "Sb") == 0) {
+                        fsz = 1u; fal = 1u;
+                    } else if (strcmp(reinterpret_cast<const char*>(tptr), "Sd") == 0 ||
+                               strcmp(reinterpret_cast<const char*>(tptr), "Si") == 0 ||
+                               strcmp(reinterpret_cast<const char*>(tptr), "Sq") == 0) {
+                        fsz = 8u; fal = 8u;
+                    } else if (tag == 'S') {
+                        fextra = true;
+                    }
+                    any_extra = any_extra || fextra;
+                    off = (off + fal - 1u) & ~(fal - 1u);
+                    off += fsz;
+                    if (fal > max_al) max_al = fal;
+                }
+                osz = (off + max_al - 1u) & ~(max_al - 1u);
+                oal = max_al;
+                if (extra_out) *extra_out = any_extra;
+                return;
+            }
+            // enum
+            uint32_t payload_cases = 0u, empty_cases = 0u;
+            memcpy(&payload_cases, d + 0x14u, sizeof(payload_cases));
+            payload_cases &= 0x00FFFFFFu;
+            memcpy(&empty_cases, d + 0x18u, sizeof(empty_cases));
+            size_t max_payload = 0u, max_al = 1u;
+            bool payload_extra = false;
+            for (uint32_t i = 0u; i < num_fields; ++i) {
+                const uint8_t* rec = fp + 16u + static_cast<size_t>(i) * rec_size;
+                if (!pointer_readable(rec + 8)) break;
+                int32_t trel = 0; memcpy(&trel, rec + 4u, sizeof(trel));
+                const uint8_t* tptr = rec + 4u + trel;
+                size_t fsz = sizeof(void*), fal = alignof(void*);
+                bool fextra = false;
+                const uint8_t tag = tptr[0];
+                if (tag == 0x01u || tag == 0x02u) {
+                    int32_t r2 = 0; memcpy(&r2, tptr + 1u, sizeof(r2));
+                    const uint8_t* cell = tptr + 1u + r2;
+                    const uint8_t* fdesc = cell;
+                    if (tag == 0x02u) { const void* p = nullptr; memcpy(&p, cell, sizeof(p)); fdesc = static_cast<const uint8_t*>(p); }
+                    if (!static_vwt_layout_for_descriptor(fdesc, fsz, fal, fextra)) {
+                        desc_layout(fdesc, fsz, fal, depth + 1, &fextra);
+                    }
+                } else if (tptr[0] == 'S' && tptr[1] == 'S') {
+                    fsz = 16u; fal = 8u; fextra = true;
+                } else if (strcmp(reinterpret_cast<const char*>(tptr), "Sb") == 0) {
+                    fsz = 1u; fal = 1u;
+                }
+                if (fsz > max_payload) max_payload = fsz;
+                if (fal > max_al) max_al = fal;
+                payload_extra = payload_extra || fextra;
+            }
+            if (max_al < 1u) max_al = 1u;
+            const uint32_t total_cases = payload_cases + empty_cases;
+            if (payload_cases == 0u) {
+                osz = (total_cases > 1u) ? 1u : 0u;
+                oal = 1u;
+            } else if (payload_cases == 1u) {
+                osz = max_payload;
+                if (total_cases > 1u && !payload_extra) osz += 1u;
+                if (osz == 0u) osz = 1u;
+                oal = max_al;
+            } else {
+                osz = max_payload;
+                if (total_cases > 1u && !payload_extra) osz += 1u;
+                if (osz == 0u) osz = 1u;
+                oal = max_al;
+            }
+            if (extra_out) *extra_out = (payload_cases > 0u) && payload_extra;
+        };
+        std::function<void(const char*, size_t&, size_t&, int)> field_type_layout;
+        field_type_layout = [&](const char* type_ptr, size_t& out_size, size_t& out_align, int depth) {
             out_size = sizeof(void*);
             out_align = alignof(void*);
-            if (!type_ptr) return;
+            if (!type_ptr || depth > 12) return;
+            if (!pointer_readable(type_ptr)) return;
             const uint8_t* tp = reinterpret_cast<const uint8_t*>(type_ptr);
             const uint8_t tag = tp[0];
             if (tag == 0x01u || tag == 0x02u) {
@@ -1538,27 +2765,70 @@ const void* rt_swift_getTypeByMangledNameInContext(const char* type_name_start,
                     memcpy(&fdesc, slot, sizeof(fdesc));
                 }
                 if (!fdesc) return;
+                {
+                    size_t ssz = 0u, sst = 0u, sal = 8u; int sex = 0;
+                    if (bir_synthetic_descriptor_layout(static_cast<const void*>(fdesc),
+                                                        &ssz, &sst, &sal, &sex)) {
+                        out_size = ssz; out_align = (sal < 1u) ? 1u : sal; return;
+                    }
+                }
+                {
+                    size_t ssz = 0u, sal = 8u; bool sextra = false;
+                    if (static_vwt_layout_for_descriptor(fdesc, ssz, sal, sextra)) {
+                        out_size = ssz; out_align = sal; return;
+                    }
+                }
                 uint32_t fflags = 0u;
                 memcpy(&fflags, fdesc, sizeof(fflags));
                 const uint32_t fkind = fflags & 0x1Fu;
-                const int32_t name_rel = *reinterpret_cast<const int32_t*>(
-                    static_cast<const uint8_t*>(fdesc) + 8);
-                const char* fname = reinterpret_cast<const char*>(
-                    static_cast<const uint8_t*>(fdesc) + 8) + name_rel;
-                if (fkind == 0x11u) { // struct
-                    if (fname && strstr(fname, "opaque_pthread_mutex_t")) {
-                        out_size = 64u; out_align = 8u;
-                    } else if (fname && strstr(fname, "opaque_pthread_cond_t")) {
-                        out_size = 48u; out_align = 8u;
-                    } else {
-                        out_size = sizeof(void*); out_align = alignof(void*);
-                    }
-                } else if (fkind == 0x03u) { // protocol existential
-                    out_size = 40u; out_align = 8u;
-                } else {
-                    out_size = sizeof(void*); out_align = alignof(void*);
+                if (fkind == 0x10u) { out_size = sizeof(void*); out_align = alignof(void*); return; }
+                if (fkind == 0x03u) {
+                    out_size = ((fflags & 0x10000u) == 0u) ? 16u : 40u;
+                    out_align = alignof(void*);
+                    return;
                 }
+                if (fkind == 0x11u || fkind == 0x12u) {
+                    if (fkind == 0x11u) {
+                        const int32_t name_rel = *reinterpret_cast<const int32_t*>(
+                            static_cast<const uint8_t*>(fdesc) + 8);
+                        const char* fname = reinterpret_cast<const char*>(
+                            static_cast<const uint8_t*>(fdesc) + 8) + name_rel;
+                        if (fname && strstr(fname, "opaque_pthread_mutex_t")) {
+                            out_size = 64u; out_align = 8u; return;
+                        }
+                        if (fname && strstr(fname, "opaque_pthread_cond_t")) {
+                            out_size = 48u; out_align = 8u; return;
+                        }
+                    }
+                    desc_layout(static_cast<const uint8_t*>(fdesc), out_size, out_align, depth + 1, nullptr);
+                    return;
+                }
+                if (fkind == 0x03u) {
+                    out_size = ((fflags & 0x10000u) != 0u) ? 40u : 16u;
+                    out_align = 8u;
+                    return;
+                }
+                out_size = sizeof(void*); out_align = alignof(void*);
                 return;
+            }
+            if (type_ptr[0] == 'x' && type_ptr[1] == '\0' && generic0 &&
+                reinterpret_cast<uintptr_t>(generic0) >= 0x10000u) {
+                const void* const* gm = static_cast<const void* const*>(generic0);
+                const void* vwt = nullptr;
+                if (pointer_readable(gm - 1)) memcpy(&vwt, gm - 1, sizeof(vwt));
+                if (vwt && pointer_readable(vwt)) {
+                    const SwiftTypeLayout* lay = reinterpret_cast<const SwiftTypeLayout*>(
+                        static_cast<const uint8_t*>(vwt) + 0x40u);
+                    if (lay->size > 0u && lay->size <= 4096u) {
+                        out_size = lay->size;
+                        out_align = (lay->flags >= 1u) ? (static_cast<size_t>(lay->flags) + 1u) : 1u;
+                        if (out_align > 8u) out_align = 8u;
+                        return;
+                    }
+                }
+            }
+            if (type_ptr[0] == 'S' && type_ptr[1] == 'S') {
+                out_size = 16u; out_align = 8u; return;
             }
             if (strcmp(type_ptr, "Sb") == 0 || strcmp(type_ptr, "s4BoolV") == 0) {
                 out_size = 1u; out_align = 1u; return;
@@ -1567,52 +2837,200 @@ const void* rt_swift_getTypeByMangledNameInContext(const char* type_name_start,
                 out_size = 16u; out_align = 8u; return;
             }
             if (strcmp(type_ptr, "xSg") == 0 || strcmp(type_ptr, "SbSg") == 0) {
-                // Optional<T>：T 为 Bool 时走单字节额外居民，否则按 T 大小+对齐估算
+                // Optional<T>：额外居民类型（class/function/Bool/enum with extra）size==T，否则 size==T+1
                 size_t arg_size = sizeof(void*);
+                uint32_t arg_flags = 7u;
+                uint32_t arg_extra = 0u;
+                uintptr_t tkind = 0u;
                 if (generic0 && reinterpret_cast<uintptr_t>(generic0) >= 0x10000u) {
+                    tkind = *reinterpret_cast<const uintptr_t*>(generic0);
                     const void* const* gm = static_cast<const void* const*>(generic0);
                     const void* vwt = gm[-1];
                     if (vwt && reinterpret_cast<uintptr_t>(vwt) >= 0x10000u) {
                         const SwiftTypeLayout* lay = reinterpret_cast<const SwiftTypeLayout*>(
                             static_cast<const uint8_t*>(vwt) + 0x40u);
-                        if (lay->size > 0u && lay->size <= 4096u) arg_size = lay->size;
+                        if (lay->size > 0u && lay->size <= 4096u) {
+                            arg_size = lay->size;
+                            arg_flags = lay->flags;
+                            arg_extra = lay->extra_inhabitant_count;
+                        }
                     }
                 }
-                out_size = arg_size;
-                out_align = (arg_size <= 1u) ? 1u : 8u;
+                const bool extra = (strcmp(type_ptr, "SbSg") == 0) || tkind == 0u || tkind == 0x302u ||
+                                   tkind == 0x303u || arg_extra > 0u || (arg_size == 1u);
+                out_size = extra ? arg_size : (arg_size + 1u);
+                const size_t arg_align = (static_cast<size_t>(arg_flags & 0xFFu) + 1u);
+                out_align = (arg_align >= 1u && arg_align <= 8u &&
+                             (arg_align & (arg_align - 1u)) == 0u) ? arg_align : 8u;
                 return;
             }
         };
 
         // 按类描述符的字段偏移向量位置写入每字段偏移（Swift 对象头 16 字节起）。
-        if (target) {
+        // 仅对真正的 Swift context descriptor（class/struct/enum）解析字段；对已合成的
+        // 运行时 metadata / nominal descriptor 记录跳过，避免把自定义字段误读为相对偏移。
+        if (target_is_synth && desc_kind >= 0x10u && desc_kind <= 0x12u) {
+            final_size = synth_size;
+            final_stride = synth_stride;
+            final_align = (synth_align < 1u) ? 1u : synth_align;
+            target_has_extra = (synth_extra != 0);
+            if (desc_kind == 0x10u) final_kind = kMetadataKindClass;
+            else if (desc_kind == 0x12u) final_kind = kMetadataKindEnum;
+            else final_kind = kMetadataKindStruct;
+        } else if (target_is_context_descriptor) {
             const uint8_t* desc = static_cast<const uint8_t*>(target);
+            if (desc_kind == 0x10u) {
+                target_has_extra = true;
+            }
+            if (desc_kind == 0x12u) {
+                size_t esz = 0u, eal = 1u;
+                bool eextra = false;
+                desc_layout(desc, esz, eal, 0, &eextra);
+                target_has_extra = eextra;
+                if (esz > 0u) {
+                    final_size = esz;
+                    final_stride = (esz + eal - 1u) & ~(eal - 1u);
+                    final_align = eal;
+                }
+                final_kind = kMetadataKindEnum;
+                bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                             "enum layout desc=%p size=%zu stride=%zu align=%zu",
+                             desc, esz, final_stride, eal);
+            }
+            if (desc_kind == 0x11u) {
+                size_t ss = 0u, sa = 1u; bool sx = false;
+                desc_layout(desc, ss, sa, 0, &sx);
+                target_has_extra = sx;
+            }
             uint32_t num_fields = 0u, field_off_words = 0u;
-            memcpy(&num_fields, desc + 0x24, sizeof(num_fields));
-            memcpy(&field_off_words, desc + 0x28, sizeof(field_off_words));
+            if (desc_kind == 0x10u) { // class
+                memcpy(&num_fields, desc + 0x24, sizeof(num_fields));
+                memcpy(&field_off_words, desc + 0x28, sizeof(field_off_words));
+            } else if (desc_kind == 0x11u) { // struct
+                memcpy(&num_fields, desc + 0x14, sizeof(num_fields));
+                memcpy(&field_off_words, desc + 0x18, sizeof(field_off_words));
+            }
             int32_t fields_rel = 0;
             memcpy(&fields_rel, desc + 0x10, sizeof(fields_rel));
             const uint8_t* fields = desc + 0x10 + fields_rel;
             uint16_t rec_size = 0u;
-            memcpy(&rec_size, fields + 10, sizeof(rec_size));
-            if (rec_size >= 12u && num_fields > 0u && num_fields <= 24u &&
-                field_off_words >= 10u) {
-                size_t offset = sizeof(void*) * 2u;
+            if (pointer_readable(fields) && pointer_readable(fields + 11)) {
+                memcpy(&rec_size, fields + 10, sizeof(rec_size));
+            }
+            if (rec_size >= 12u && num_fields > 0u && num_fields <= 64u &&
+                field_off_words >= 2u) {
+                size_t offset = (desc_kind == 0x11u) ? 0u : (sizeof(void*) * 2u);
+                size_t max_align = 1u;
                 for (uint32_t i = 0u; i < num_fields; ++i) {
                     const uint8_t* rec = fields + 16u + static_cast<size_t>(i) * rec_size;
+                    if (!pointer_readable(rec) || !pointer_readable(rec + 8)) break;
                     int32_t type_rel = 0;
                     memcpy(&type_rel, rec + 4, sizeof(type_rel));
                     const char* type_name = reinterpret_cast<const char*>(rec + 4) + type_rel;
                     size_t f_size = sizeof(void*), f_align = alignof(void*);
-                    field_type_layout(type_name, f_size, f_align);
+                    field_type_layout(type_name, f_size, f_align, 0);
                     offset = (offset + f_align - 1u) & ~(f_align - 1u);
                     const size_t meta_off = static_cast<size_t>(field_off_words) * sizeof(void*) +
                                             static_cast<size_t>(i) * sizeof(void*);
-                    if (meta_off >= 0x20u && meta_off + sizeof(void*) <= 0x20u + sizeof(full->abi_extra)) {
+                    if (meta_off >= 0x10u && meta_off + sizeof(void*) <= 0x120u) {
                         uint64_t val = static_cast<uint64_t>(offset);
-                        memcpy(full->abi_extra + (meta_off - 0x20u), &val, sizeof(val));
+                        memcpy(reinterpret_cast<uint8_t*>(&full->kind) + meta_off, &val, sizeof(val));
                     }
+                    if (f_align > max_align) max_align = f_align;
                     offset += f_size;
+                }
+                if (desc_kind == 0x11u) {
+                    final_size = align_up(offset, max_align);
+                    final_stride = align_up(final_size, max_align);
+                    final_align = max_align;
+                    final_kind = kMetadataKindStruct;
+                } else if (desc_kind == 0x10u) {
+                    final_size = align_up(offset, max_align);
+                    final_stride = align_up(final_size, max_align);
+                    final_align = max_align;
+                    final_kind = kMetadataKindClass;
+                    const uint32_t inst_size = static_cast<uint32_t>(final_size);
+                    const uint16_t inst_align_mask = static_cast<uint16_t>(
+                        (max_align >= 1u) ? (max_align - 1u) : 0u);
+                    memcpy(reinterpret_cast<uint8_t*>(&full->kind) + 0x30u,
+                           &inst_size, sizeof(inst_size));
+                    memcpy(reinterpret_cast<uint8_t*>(&full->kind) + 0x34u,
+                           &inst_align_mask, sizeof(inst_align_mask));
+                }
+                if (num_fields > 0u) {
+                    bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                                 "fields meta=%p offw=%u num=%u size=%zu",
+                                 reinterpret_cast<void*>(&full->kind), field_off_words,
+                                 num_fields, final_size);
+                }
+            } else {
+                bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                             "fields SKIP meta=%p rec_size=%u num=%u offw=%u",
+                             reinterpret_cast<void*>(&full->kind), rec_size, num_fields,
+                             field_off_words);
+            }
+        }
+
+        if (!suffix_is_proto_existential && suffix_is_optional) {
+            if (desc_kind == 0x10u) {
+                final_size = sizeof(void*);
+                final_stride = sizeof(void*);
+                final_align = alignof(void*);
+            } else {
+                const size_t payload_size = (final_size > 0u) ? final_size : sizeof(void*);
+                const size_t opt_align = (final_align < 1u) ? 1u : final_align;
+                if (target_has_extra) {
+                    final_size = payload_size;
+                } else {
+                    final_size = payload_size + 1u;
+                }
+                final_stride = align_up(final_size, opt_align);
+                final_align = opt_align;
+            }
+            final_kind = kMetadataKindOptional;
+        }
+        full->kind = final_kind;
+        if (final_kind == kMetadataKindClass) {
+            init_default_vwt(full->owned_vwt, sizeof(void*), sizeof(void*),
+                             static_cast<uint32_t>(alignof(void*) - 1u), 0xFFFFu);
+        } else {
+            init_default_vwt(full->owned_vwt, final_size, final_stride,
+                             static_cast<uint32_t>(final_align - 1u));
+        }
+        if (target_has_extra || suffix_is_proto_existential) {
+            full->owned_vwt.layout.extra_inhabitant_count = 0x7FFFFFFFu;
+        }
+        {
+            // Swift Array/Set 的内联存储类是 class metadata；guest 会从 metadata+0x30/0x34
+            // 读取实例大小与对齐，用于 swift_allocObject(metadataSize + capacity*8)。
+            // 对 stdlib 泛型存储类的相对元数据（后缀形如 y...G）补齐 class layout。
+            bool looks_storage_class = false;
+            if (suffix_len >= 3u && suffix[0] == 'y' && suffix[suffix_len - 1u] == 'G') {
+                looks_storage_class = true;
+            }
+            if (!target_ok && suffix_len >= 3u && suffix[0] == 'y') {
+                looks_storage_class = true;
+            }
+            if (looks_storage_class) {
+                const uint32_t inst_size = 0x20u;
+                const uint16_t inst_align_mask = 0x7u;
+                memcpy(reinterpret_cast<uint8_t*>(&full->kind) + 0x30u, &inst_size, sizeof(inst_size));
+                memcpy(reinterpret_cast<uint8_t*>(&full->kind) + 0x34u, &inst_align_mask, sizeof(inst_align_mask));
+            }
+        }
+        if (final_kind == kMetadataKindClass && target_is_context_descriptor) {
+            uintptr_t cls_vtable[64] = {};
+            bir_collect_class_vtable_export(target, cls_vtable, 64u);
+            for (size_t slot = 0u; slot < 64u; ++slot) {
+                if (cls_vtable[slot] != 0u) {
+                    const uintptr_t impl = cls_vtable[slot];
+                    memcpy(reinterpret_cast<uint8_t*>(&full->kind) + slot * 8u,
+                           &impl, sizeof(impl));
+                    if (slot < 32u) {
+                        bir_diag_log(BIR_DIAG_INFO, "vtab",
+                                     "relfill desc=%p meta=%p slot=%zu impl=%p",
+                                     target, &full->kind, slot, reinterpret_cast<void*>(impl));
+                    }
                 }
             }
         }
@@ -1622,15 +3040,80 @@ const void* rt_swift_getTypeByMangledNameInContext(const char* type_name_start,
             g_mangled_type_cache[cache_key] = addr_point;
             g_managed_metadata.insert(addr_point);
         }
+        const void* slot50 = nullptr;
+        memcpy(&slot50, static_cast<const uint8_t*>(addr_point) + 0x50, sizeof(slot50));
+        {
+            char tname[48] = {};
+            if (target_is_context_descriptor) {
+                const int32_t nrel = *reinterpret_cast<const int32_t*>(
+                    static_cast<const uint8_t*>(target) + 8);
+                const char* np = static_cast<const char*>(target) + 8 + nrel;
+                if (np && pointer_readable(np) && np[0]) {
+                    for (size_t i = 0; i < 40; ++i) {
+                        const char c = np[i];
+                        if (!c) break;
+                        tname[i] = (c >= 0x20 && c < 0x7f) ? c : '.';
+                    }
+                }
+            }
+            bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                         "rel alloc name=%s meta=%p kind=%x gen0=%p slot50=%p",
+                         tname, addr_point, static_cast<unsigned>(desc_kind), generic0, slot50);
+        }
         return addr_point;
     }
 
     const std::string mangled(type_name_start, type_name_length);
+    {
+        std::string printable;
+        const size_t maxn = (mangled.size() < 120u) ? mangled.size() : 120u;
+        for (size_t i = 0; i < maxn; ++i) {
+            const unsigned char c = static_cast<unsigned char>(mangled[i]);
+            printable.push_back((c >= 0x20u && c < 0x7fu) ? static_cast<char>(c) : '.');
+        }
+        bir_diag_log(BIR_DIAG_INFO, "swiftmeta", "plain len=%zu name=%s arg0=%p context=%p",
+                     type_name_length, printable.c_str(), arg0, context);
+    }
+
+    // Objective-C 类引用（plain 路径）：So<len><ClassName>C
+    if (mangled.size() >= 4u && mangled[0] == 'S' && mangled[1] == 'o') {
+        size_t q = 2u, nlen = 0u;
+        while (q < mangled.size() && mangled[q] >= '0' && mangled[q] <= '9') {
+            nlen = nlen * 10u + static_cast<size_t>(mangled[q] - '0');
+            ++q;
+            if (nlen > 4096u) break;
+        }
+        if (nlen > 0u && q + nlen == mangled.size() - 1u && mangled[q + nlen] == 'C') {
+            const std::string cls_name = mangled.substr(q, nlen);
+            if (const void* sm = swift_metadata_wrapper_for_objc_class_name(cls_name.c_str())) {
+                bir_diag_log(BIR_DIAG_INFO, "swiftmeta",
+                             "plain objc-class name=%s meta=%p", cls_name.c_str(), sm);
+                return sm;
+            }
+        }
+    }
+
+    // 解析常见复合泛型名称：Array<Element>（Say<Element>G / Sa<Element>G）
+    const void* effective_arg0 = arg0;
+    const bool is_array_mangled =
+        mangled.size() >= 4u && mangled[0] == 'S' && mangled[1] == 'a' &&
+        mangled.back() == 'G' &&
+        (mangled[2] == 'y' ? mangled.size() >= 5u : true);
+    if (is_array_mangled && !effective_arg0) {
+        const size_t begin = (mangled[2] == 'y') ? 3u : 2u;
+        const size_t len = mangled.size() - begin - 1u;
+        if (len > 0u) {
+            // 必须在持有 g_full_meta_mu 之前递归解析，避免死锁
+            const void* elem_meta = rt_swift_getTypeByMangledNameInContext(
+                type_name_start + begin, len, context, nullptr);
+            if (elem_meta) effective_arg0 = elem_meta;
+        }
+    }
 
     std::string cache_key = mangled;
     cache_key.push_back('\0');
     append_raw_u64(cache_key, reinterpret_cast<uintptr_t>(context));
-    append_raw_u64(cache_key, reinterpret_cast<uintptr_t>(arg0));
+    append_raw_u64(cache_key, reinterpret_cast<uintptr_t>(effective_arg0));
 
     std::lock_guard<std::mutex> lk(g_full_meta_mu);
     auto it = g_mangled_type_cache.find(cache_key);
@@ -1645,11 +3128,27 @@ const void* rt_swift_getTypeByMangledNameInContext(const char* type_name_start,
     builtin_mangled_layout(mangled, kind, size, stride, align_mask);
 
     SwiftFullMetadata* full = alloc_managed_full_metadata(
-        kind, context, arg0, size, stride, align_mask, 64u);
+        kind, context, effective_arg0, size, stride, align_mask, 64u);
     if (!full) {
         return builtin_singleton_metadata(0u);
     }
+    if (is_array_mangled) {
+        const uint32_t inst_size = 0x20u;
+        const uint16_t inst_align_mask = 0x7u;
+        memcpy(reinterpret_cast<uint8_t*>(&full->kind) + 0x30u, &inst_size, sizeof(inst_size));
+        memcpy(reinterpret_cast<uint8_t*>(&full->kind) + 0x34u, &inst_align_mask, sizeof(inst_align_mask));
+        full->owned_vwt.layout.extra_inhabitant_count = 0x7FFFFFFFu;
+        const uint32_t marker = swift_refcount::kRefStorageMarker;
+        memcpy(reinterpret_cast<uint8_t*>(&full->kind) + 0x1Cu, &marker, sizeof(marker));
+    }
+    if (mangled.size() >= 4u && mangled[0] == 'S' && mangled.back() == 'G' &&
+        (mangled[1] == 'D' || mangled[1] == 'h')) {
+        // Dictionary / Set 的存储指针也可用 0 表示空，具备额外居民
+        full->owned_vwt.layout.extra_inhabitant_count = 0x7FFFFFFFu;
+    }
     const void* addr_point = &full->kind;
+    bir_diag_log(BIR_DIAG_INFO, "swiftmeta", "plain alloc meta=%p desc_ctx=%p arg0=%p",
+                 addr_point, context, effective_arg0);
     g_mangled_type_cache[cache_key] = addr_point;
     g_managed_metadata.insert(addr_point);
     return addr_point;
@@ -1685,7 +3184,8 @@ const void* get_function_metadata_impl(size_t flags,
     }
 
     void* mem = nullptr;
-    if (posix_memalign(&mem, kSwiftDefaultAlign, sizeof(SwiftFunctionMetadataRecord)) != 0 || !mem) {
+    mem = bir::low_alloc(sizeof(SwiftFunctionMetadataRecord), kSwiftDefaultAlign);
+    if (!mem) {
         return nullptr;
     }
     memset(mem, 0, sizeof(SwiftFunctionMetadataRecord));
@@ -1992,6 +3492,8 @@ bool rt_swift_dynamicCast(void* dest,
             if (s_sz <= 3u * sizeof(void*)) {
                 copy_or_take_value(dest, src, src_type, is_take);
             } else {
+                bir_diag_log(BIR_DIAG_INFO, "swiftmeta", "dyncast box dest=%p src=%p src_type=%p target=%p flags=%zx ra=%p",
+                             dest, src, src_type, target_type, flags, __builtin_return_address(0));
                 SwiftBoxPair boxed = alloc_box_internal(src_type, 0u);
                 if (boxed.object && boxed.buffer) {
                     copy_or_take_value(boxed.buffer, src, src_type, is_take);
@@ -2109,7 +3611,7 @@ void rt_swift_initEnumMetadataSinglePayload(void* self,
         full->kind                    = kMetadataKindEnum;
         full->owned_vwt.layout.size   = total_size;
         full->owned_vwt.layout.stride = total_stride;
-        full->owned_vwt.layout.flags  = static_cast<uint32_t>((p_align - 1u) & 0xFFu);
+        full->owned_vwt.layout.flags  = static_cast<uint32_t>(((p_align - 1u) & 0xFFu) | (total_size > 24u ? 0x20000u : 0u));
     }
 }
 
@@ -2149,7 +3651,7 @@ void rt_swift_initEnumMetadataMultiPayload(void* self,
         full->kind                    = kMetadataKindEnum;
         full->owned_vwt.layout.size   = total_size;
         full->owned_vwt.layout.stride = total_stride;
-        full->owned_vwt.layout.flags  = static_cast<uint32_t>((max_align - 1u) & 0xFFu);
+        full->owned_vwt.layout.flags  = static_cast<uint32_t>(((max_align - 1u) & 0xFFu) | (total_size > 24u ? 0x20000u : 0u));
     }
 }
 
@@ -2330,7 +3832,8 @@ void* rt_swift_getKeyPath(const void* pattern, const void* arguments) {
     }
 
     void* mem = nullptr;
-    if (posix_memalign(&mem, kSwiftDefaultAlign, sizeof(SwiftKeyPathObject)) != 0 || !mem) {
+    mem = bir::low_alloc(sizeof(SwiftKeyPathObject), kSwiftDefaultAlign);
+    if (!mem) {
         return nullptr;
     }
     memset(mem, 0, sizeof(SwiftKeyPathObject));
@@ -2461,7 +3964,8 @@ void* rt_swift_coroFrameAlloc(size_t size, uint64_t) {
     if (size > kSwiftMaxAllocBytes) return nullptr;
     const size_t alloc_size = (size == 0u) ? kSwiftDefaultAlign : align_up(size, kSwiftDefaultAlign);
     void* mem = nullptr;
-    if (posix_memalign(&mem, kSwiftDefaultAlign, alloc_size) != 0 || !mem) {
+    mem = bir::low_alloc(alloc_size, kSwiftDefaultAlign);
+    if (!mem) {
         return nullptr;
     }
     memset(mem, 0, alloc_size);
@@ -2469,7 +3973,7 @@ void* rt_swift_coroFrameAlloc(size_t size, uint64_t) {
 }
 
 void rt_swift_coroFrameDealloc(void* frame) {
-    if (frame) free(frame);
+    if (frame) bir::low_free(frame);
 }
 
 void rt_swift_task_switch(void*, void*, void* new_executor_identity, void*) {
@@ -2593,6 +4097,10 @@ void rt_swift_stdlib_random(void* buf, intptr_t nbytes) {
 }
 
 } // namespace
+extern "C" void* bir_runtime_make_error_object() {
+    SwiftBoxPair p = rt_swift_allocError(nullptr, nullptr, nullptr, false);
+    return p.object;
+}
 } // namespace bir
 
 // ============================================================================
@@ -2603,15 +4111,87 @@ extern "C" void* bir_swift_empty_array_storage() {
     return bir::empty_array_storage_addr();
 }
 
-extern "C" void* bir_swift_empty_dictionary_storage() {
-    return bir::empty_dictionary_storage_addr();
+extern "C" void* bir_swift_empty_set_storage() {
+    bir::ensure_empty_singletons_initialized();
+    return &bir::g_empty_set_singleton;
 }
+
+extern "C" void* bir_swift_empty_dictionary_storage() {
+    void* r = bir::empty_dictionary_storage_addr();
+    bir_diag_log(BIR_DIAG_INFO, "dictinit", "empty_dict ptr=%p ra=%p", r, __builtin_return_address(0));
+    return r;
+}
+
+extern "C" bool bir_swift_isClassType_impl(const void* metadata) {
+    if (!metadata) return false;
+    const uintptr_t bits = reinterpret_cast<uintptr_t>(metadata);
+    const uintptr_t top8 = bits >> 56;
+    if (top8 != 0u && top8 != 0xB4u) return false;
+    const uintptr_t kind = *reinterpret_cast<const uintptr_t*>(metadata);
+    return (kind & 0xFFu) == 0u;
+}
+
+static const void* widgetkit_meta_singleton(uintptr_t kind, size_t size) {
+    bool* dummy = nullptr; (void)dummy;
+    static const void* class_meta = nullptr;
+    static const void* info_meta = nullptr;
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lk(mu);
+    if (kind == 0u) {
+        if (!class_meta) {
+            bir::SwiftFullMetadata* f = bir::alloc_managed_full_metadata(
+                0u, nullptr, nullptr, size, size, 7u, 0x100u);
+            if (f) class_meta = &f->kind;
+        }
+        return class_meta;
+    }
+    if (!info_meta) {
+        bir::SwiftFullMetadata* f = bir::alloc_managed_full_metadata(
+            0x200u, nullptr, nullptr, size, size, 7u, 0x100u);
+        if (f) info_meta = &f->kind;
+    }
+    return info_meta;
+}
+
+struct WidgetKitDummyObject {
+    const void* metadata;
+    long long refcount;
+};
+
+extern "C" const void* bir_widgetkit_info_meta() {
+    return widgetkit_meta_singleton(0x200u, 48u);
+}
+extern "C" const void* bir_widgetkit_center_meta() {
+    return widgetkit_meta_singleton(0u, 16u);
+}
+extern "C" void* bir_widgetkit_center_shared() {
+    static WidgetKitDummyObject obj = {nullptr, (1ll << 50)};
+    if (!obj.metadata) obj.metadata = bir_widgetkit_center_meta();
+    return &obj;
+}
+extern "C" void bir_widgetkit_noop_method() {}
 
 extern "C" void* bir_resolve_swift_full_symbol(const char* sym) {
     if (!sym || sym[0] == '\0') return nullptr;
     const char* s = (sym[0] == '_') ? sym + 1 : sym;
     const char* no_leading = s;
     while (*no_leading == '_') ++no_leading;
+
+    if (strncmp(no_leading, "$s9WidgetKit", 12u) == 0) {
+        if (strcmp(no_leading, "$s9WidgetKit0A4InfoVMa") == 0)
+            return reinterpret_cast<void*>(bir_widgetkit_info_meta);
+        if (strcmp(no_leading, "$s9WidgetKit0A6CenterCMa") == 0)
+            return reinterpret_cast<void*>(bir_widgetkit_center_meta);
+        if (strcmp(no_leading, "$s9WidgetKit0A6CenterC6sharedACvgZ") == 0)
+            return reinterpret_cast<void*>(bir_widgetkit_center_shared);
+        if (strstr(no_leading, "0A6CenterC24getCurrentConfigurations") != nullptr ||
+            strstr(no_leading, "0A6CenterC18reloadAllTimelines") != nullptr)
+            return reinterpret_cast<void*>(bir_widgetkit_noop_method);
+    }
+
+    if (strcmp(no_leading, "swift_isClassType") == 0) {
+        return reinterpret_cast<void*>(&bir_swift_isClassType_impl);
+    }
 
     // 1. 单例存储与 _swift_FORCE_LOAD_$_* 链接锚点
     if (strcmp(no_leading, "swiftEmptyArrayStorage") == 0) {

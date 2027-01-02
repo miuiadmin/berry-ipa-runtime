@@ -4,6 +4,8 @@
 // NSString +stringWithFormat:（完整 %@/%s/%d/%i/%ld/%lld/%u/%lu/%x/%p/%f/%.Nf/%% 解析）、
 // NSMutableString、NSIndexPath 与 NSUUID（RFC 4122 v4）。
 #include "bir/objc.h"
+#include "bir/asm_sym.h"
+#include "bir/diag.h"
 
 #include <ctype.h>
 #include <fcntl.h>
@@ -106,7 +108,8 @@ bool is_string_object(const void* obj) {
     const auto* h = static_cast<const ObjcObject*>(obj);
     if (h->kind == 1) return true;
     if (!h->isa) return false;
-    for (const ObjcClass* c = h->isa; c; c = c->superclass) {
+    ObjcClass* cls = objc_class_from_pointer(h->isa);
+    for (const ObjcClass* c = cls; c; c = c->superclass) {
         if (c->name == "NSString" || c->name == "NSConstantString" || c->name == "NSMutableString") {
             return true;
         }
@@ -117,7 +120,8 @@ bool is_string_object(const void* obj) {
 std::string class_name_of(const void* obj) {
     if (!obj) return "nil";
     const auto* h = static_cast<const ObjcObject*>(obj);
-    if (h->isa && !h->isa->name.empty()) return h->isa->name;
+    ObjcClass* cls = objc_class_from_pointer(h->isa);
+    if (cls && !cls->name.empty()) return cls->name;
     return "NSObject";
 }
 
@@ -381,6 +385,27 @@ void append_printf(std::string& out, const std::string& spec, T val) {
 
 std::string format_objc_object(void* obj) {
     if (!obj) return "(null)";
+    const uintptr_t oa = reinterpret_cast<uintptr_t>(obj);
+    if (oa < 0x10000u || oa > 0x0000FFFFFFFFFFFFull) {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "(invalid %p)", obj);
+        return buf;
+    }
+    const auto* h = static_cast<const ObjcObject*>(obj);
+    const uintptr_t isa_bits = reinterpret_cast<uintptr_t>(h->isa);
+    const uintptr_t isa_top = isa_bits >> 56u;
+    ObjcClass* cls = (h->isa && isa_bits >= 0x10000u &&
+                      (isa_top == 0u || isa_top == 0xB4u))
+                          ? objc_class_from_pointer(h->isa) : nullptr;
+    if (!cls && h->kind != 1) {
+        uint64_t w0 = 0, w1 = 0;
+        memcpy(&w0, obj, sizeof(w0));
+        memcpy(&w1, static_cast<const uint8_t*>(obj) + sizeof(w0), sizeof(w1));
+        bir_diag_log(BIR_DIAG_WARN, "fmt", "unknown obj=%p isa=%p kind=%d w0=%llx w1=%llx",
+                     obj, (void*)h->isa, static_cast<int>(h->kind),
+                     (unsigned long long)w0, (unsigned long long)w1);
+        return "<invalid object>";
+    }
     if (is_string_object(obj)) {
         return nsstring_to_cstr(obj);
     }
@@ -549,6 +574,205 @@ std::string format_nsstring_va(const void* ns_fmt, va_list ap) {
     return out;
 }
 
+double darwin_next_double(const uint8_t*& p) {
+    uint64_t bits = 0;
+    memcpy(&bits, p, 8);
+    p += 8;
+    double d = 0.0;
+    memcpy(&d, &bits, 8);
+    return d;
+}
+
+std::string format_nsstring_darwin_va(const void* ns_fmt, const uint8_t* ap_ptr) {
+    auto next_raw = [&]() -> uint64_t {
+        uint64_t v = 0;
+        memcpy(&v, ap_ptr, 8);
+        ap_ptr += 8;
+        return v;
+    };
+    const char* fmt = nsstring_to_cstr(ns_fmt);
+    if (!fmt || fmt[0] == '\0') return "";
+
+    std::string out;
+    out.reserve(strlen(fmt) + 32);
+
+    for (const char* p = fmt; *p != '\0';) {
+        if (*p != '%') {
+            out.push_back(*p++);
+            continue;
+        }
+        const char* pct = p++;
+        if (*p == '\0') {
+            out.push_back('%');
+            break;
+        }
+        if (*p == '%') {
+            out.push_back('%');
+            ++p;
+            continue;
+        }
+
+        // 解析 [flags][width][.precision][length]conv
+        std::string spec = "%";
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '#' || *p == '0') {
+            spec.push_back(*p++);
+        }
+
+        if (*p == '*') {
+            int w = static_cast<int>(static_cast<int32_t>(next_raw()));
+            spec += std::to_string(w);
+            ++p;
+        } else {
+            while (isdigit(static_cast<unsigned char>(*p))) {
+                spec.push_back(*p++);
+            }
+        }
+
+        if (*p == '.') {
+            spec.push_back(*p++);
+            if (*p == '*') {
+                int prec = static_cast<int>(static_cast<int32_t>(next_raw()));
+                if (prec < 0) prec = 0;
+                spec += std::to_string(prec);
+                ++p;
+            } else {
+                while (isdigit(static_cast<unsigned char>(*p))) {
+                    spec.push_back(*p++);
+                }
+            }
+        }
+
+        enum class LenMod { None, Short, Char, Long, LongLong, SizeT };
+        LenMod len_mod = LenMod::None;
+        if (*p == 'l') {
+            spec.push_back(*p++);
+            if (*p == 'l') {
+                spec.push_back(*p++);
+                len_mod = LenMod::LongLong;
+            } else {
+                len_mod = LenMod::Long;
+            }
+        } else if (*p == 'h') {
+            spec.push_back(*p++);
+            if (*p == 'h') {
+                spec.push_back(*p++);
+                len_mod = LenMod::Char;
+            } else {
+                len_mod = LenMod::Short;
+            }
+        } else if (*p == 'z') {
+            spec.push_back(*p++);
+            len_mod = LenMod::SizeT;
+        } else if (*p == 'q') {
+            spec += "ll";
+            ++p;
+            len_mod = LenMod::LongLong;
+        }
+
+        if (*p == '\0') {
+            out.append(pct, static_cast<size_t>(p - pct));
+            break;
+        }
+
+        char conv = *p++;
+        if (conv == '@') {
+            void* obj = reinterpret_cast<void*>(static_cast<uintptr_t>(next_raw()));
+            out += format_objc_object(obj);
+            continue;
+        }
+
+        spec.push_back(conv);
+        switch (conv) {
+            case 's': {
+                const char* s = reinterpret_cast<const char*>(static_cast<uintptr_t>(next_raw()));
+                append_printf(out, spec, s ? s : "(null)");
+                break;
+            }
+            case 'c': {
+                int ch = static_cast<int>(static_cast<int32_t>(next_raw()));
+                append_printf(out, spec, ch);
+                break;
+            }
+            case 'd':
+            case 'i': {
+                if (len_mod == LenMod::LongLong) {
+                    append_printf(out, spec, static_cast<long long>(next_raw()));
+                } else if (len_mod == LenMod::Long) {
+                    append_printf(out, spec, static_cast<long>(next_raw()));
+                } else if (len_mod == LenMod::SizeT) {
+                    append_printf(out, spec, static_cast<ssize_t>(next_raw()));
+                } else {
+                    append_printf(out, spec, static_cast<int>(static_cast<int32_t>(next_raw())));
+                }
+                break;
+            }
+            case 'u':
+            case 'x':
+            case 'X':
+            case 'o': {
+                if (len_mod == LenMod::LongLong) {
+                    append_printf(out, spec, static_cast<unsigned long long>(next_raw()));
+                } else if (len_mod == LenMod::Long) {
+                    append_printf(out, spec, static_cast<unsigned long>(next_raw()));
+                } else if (len_mod == LenMod::SizeT) {
+                    append_printf(out, spec, static_cast<size_t>(next_raw()));
+                } else {
+                    append_printf(out, spec, static_cast<unsigned int>(static_cast<uint32_t>(next_raw())));
+                }
+                break;
+            }
+            case 'p': {
+                void* ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(next_raw()));
+                append_printf(out, spec, ptr);
+                break;
+            }
+            case 'f':
+            case 'F':
+            case 'e':
+            case 'E':
+            case 'g':
+            case 'G': {
+                double val = darwin_next_double(ap_ptr);
+                append_printf(out, spec, val);
+                break;
+            }
+            default: {
+                out.append(pct, static_cast<size_t>(p - pct));
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+
+// Apple arm64 可变参数位于调用者栈上（[sp] 起 8 字节槽），与 Android va_list ABI 不同。
+// 通过 naked 包装把入口 sp 显式传给 C 函数，再用 format_nsstring_darwin_va 解析。
+extern "C" void* bir_nsstring_stringWithFormat_apple(void* cls, const char*, void* ns_fmt, void* sp_args) {
+    std::string formatted = format_nsstring_darwin_va(ns_fmt, static_cast<const uint8_t*>(sp_args));
+    return make_string_for_class(cls, formatted);
+}
+extern "C" __attribute__((naked)) void* bir_nsstring_stringWithFormat_naked() {
+    __asm__ volatile(
+        "mov x3, sp\n\t"
+        "b " BIR_ASM_SYM("bir_nsstring_stringWithFormat_apple") "\n\t");
+}
+
+extern "C" void* bir_nsstring_initWithFormat_apple(void* self, const char*, void* ns_fmt, void* sp_args) {
+    std::string formatted = format_nsstring_darwin_va(ns_fmt, static_cast<const uint8_t*>(sp_args));
+    if (!self) return make_nsstring(formatted);
+    if (is_string_object(self)) {
+        static_cast<BirStringObj*>(self)->text = formatted;
+        return self;
+    }
+    return make_nsstring(formatted);
+}
+extern "C" __attribute__((naked)) void* bir_nsstring_initWithFormat_naked() {
+    __asm__ volatile(
+        "mov x3, sp\n\t"
+        "b " BIR_ASM_SYM("bir_nsstring_initWithFormat_apple") "\n\t");
+}
+
 void* imp_NSString_stringWithFormat(void* cls, const char*, void* ns_fmt, ...) {
     va_list ap;
     va_start(ap, ns_fmt);
@@ -562,6 +786,26 @@ void* imp_NSString_initWithFormat(void* self, const char*, void* ns_fmt, ...) {
     va_start(ap, ns_fmt);
     std::string formatted = format_nsstring_va(ns_fmt, ap);
     va_end(ap);
+    if (!self) return make_nsstring(formatted);
+    if (is_string_object(self)) {
+        static_cast<BirStringObj*>(self)->text = formatted;
+        return self;
+    }
+    return make_nsstring(formatted);
+}
+
+void* imp_NSString_initWithFormatArguments(void* self, const char*, void* ns_fmt, void* args) {
+    if (!args) {
+        const char* f = nsstring_to_cstr(ns_fmt);
+        std::string formatted = f ? f : "";
+        if (!self) return make_nsstring(formatted);
+        if (is_string_object(self)) {
+            static_cast<BirStringObj*>(self)->text = formatted;
+            return self;
+        }
+        return make_nsstring(formatted);
+    }
+    std::string formatted = format_nsstring_darwin_va(ns_fmt, static_cast<const uint8_t*>(args));
     if (!self) return make_nsstring(formatted);
     if (is_string_object(self)) {
         static_cast<BirStringObj*>(self)->text = formatted;
@@ -616,9 +860,45 @@ void imp_NSMutableString_appendString(void* self, const char*, void* other) {
     static_cast<BirStringObj*>(self)->text += nsstring_to_cstr(other);
 }
 
+void imp_NSMutableString_deleteCharactersInRange(void* self, const char*, uint64_t loc, uint64_t len) {
+    if (!self || !is_string_object(self)) return;
+    std::string& t = static_cast<BirStringObj*>(self)->text;
+    if (loc >= t.size() || len == 0u) return;
+    size_t n = static_cast<size_t>(len);
+    if (n > t.size() - static_cast<size_t>(loc)) n = t.size() - static_cast<size_t>(loc);
+    t.erase(static_cast<size_t>(loc), n);
+}
+void imp_NSMutableString_replaceCharactersInRange(void* self, const char*, uint64_t loc, uint64_t len, void* replacement) {
+    if (!self || !is_string_object(self)) return;
+    std::string& t = static_cast<BirStringObj*>(self)->text;
+    std::string rep = replacement ? nsstring_to_cstr(replacement) : "";
+    if (loc > t.size()) loc = t.size();
+    size_t n = static_cast<size_t>(len);
+    if (n > t.size() - static_cast<size_t>(loc)) n = t.size() - static_cast<size_t>(loc);
+    t.replace(static_cast<size_t>(loc), n, rep);
+}
+void imp_NSMutableString_insertStringAtIndex(void* self, const char*, void* str, uint64_t index) {
+    if (!self || !is_string_object(self)) return;
+    std::string& t = static_cast<BirStringObj*>(self)->text;
+    std::string ins = str ? nsstring_to_cstr(str) : "";
+    if (index > t.size()) index = t.size();
+    t.insert(static_cast<size_t>(index), ins);
+}
+
 void imp_NSMutableString_setString(void* self, const char*, void* other) {
     if (!self) return;
     static_cast<BirStringObj*>(self)->text = other ? nsstring_to_cstr(other) : "";
+}
+
+extern "C" void bir_nsmutablestring_appendFormat_apple(void* self, const char*, void* ns_fmt, void* sp_args) {
+    if (!self) return;
+    std::string piece = format_nsstring_darwin_va(ns_fmt, static_cast<const uint8_t*>(sp_args));
+    static_cast<BirStringObj*>(self)->text += piece;
+}
+extern "C" __attribute__((naked)) void bir_nsmutablestring_appendFormat_naked() {
+    __asm__ volatile(
+        "mov x3, sp\n\t"
+        "b " BIR_ASM_SYM("bir_nsmutablestring_appendFormat_apple") "\n\t");
 }
 
 void imp_NSMutableString_appendFormat(void* self, const char*, void* ns_fmt, ...) {
@@ -855,9 +1135,11 @@ void register_foundation_kvc_classes() {
     // NSString +stringWithFormat: / -initWithFormat: / -description
     g_nsstring_cls = objc_register_builtin_class("NSString", nsObj);
     objc_add_class_method(g_nsstring_cls, "stringWithFormat:",
-                          reinterpret_cast<void*>(imp_NSString_stringWithFormat));
+                          reinterpret_cast<void*>(bir_nsstring_stringWithFormat_naked));
     objc_add_instance_method(g_nsstring_cls, "initWithFormat:",
-                             reinterpret_cast<void*>(imp_NSString_initWithFormat));
+                             reinterpret_cast<void*>(bir_nsstring_initWithFormat_naked));
+    objc_add_instance_method(g_nsstring_cls, "initWithFormat:arguments:",
+                             reinterpret_cast<void*>(imp_NSString_initWithFormatArguments));
     objc_add_instance_method(g_nsstring_cls, "description",
                              reinterpret_cast<void*>(imp_NSString_description));
 
@@ -883,8 +1165,14 @@ void register_foundation_kvc_classes() {
                              reinterpret_cast<void*>(imp_NSMutableString_appendString));
     objc_add_instance_method(g_nsmutablestring_cls, "setString:",
                              reinterpret_cast<void*>(imp_NSMutableString_setString));
+    objc_add_instance_method(g_nsmutablestring_cls, "deleteCharactersInRange:",
+                             reinterpret_cast<void*>(imp_NSMutableString_deleteCharactersInRange));
+    objc_add_instance_method(g_nsmutablestring_cls, "replaceCharactersInRange:withString:",
+                             reinterpret_cast<void*>(imp_NSMutableString_replaceCharactersInRange));
+    objc_add_instance_method(g_nsmutablestring_cls, "insertString:atIndex:",
+                             reinterpret_cast<void*>(imp_NSMutableString_insertStringAtIndex));
     objc_add_instance_method(g_nsmutablestring_cls, "appendFormat:",
-                             reinterpret_cast<void*>(imp_NSMutableString_appendFormat));
+                             reinterpret_cast<void*>(bir_nsmutablestring_appendFormat_naked));
 
     // NSIndexPath
     g_indexpath_cls = objc_register_builtin_class("NSIndexPath", nsObj);
